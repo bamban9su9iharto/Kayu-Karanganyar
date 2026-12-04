@@ -148,7 +148,7 @@ fun DashboardScreen(
         DashboardMenuItem(
             id = "teli_bayur",
             title = "Input Teli Bayur",
-            subtitle = "Catat penerimaan log Bayur",
+            subtitle = "Catat Penerimaan Log Bayur",
             icon = Icons.Rounded.Park,
             accentColor = ext.systemGreen,
             enabled = canPenerimaan,
@@ -158,7 +158,7 @@ fun DashboardScreen(
         DashboardMenuItem(
             id = "teli_mahoni",
             title = "Input Teli Mahoni",
-            subtitle = "Catat penerimaan log Mahoni",
+            subtitle = "Catat Penerimaan Log Mahoni",
             icon = Icons.Rounded.Forest,
             accentColor = ext.teakAmber,
             enabled = canPenerimaan,
@@ -168,7 +168,7 @@ fun DashboardScreen(
         DashboardMenuItem(
             id = "teli_jati",
             title = "Input Teli Jati",
-            subtitle = "Catat penerimaan log Jati",
+            subtitle = "Catat Penerimaan Log Jati",
             icon = Icons.Rounded.Park,
             accentColor = ext.systemOrange,
             enabled = canPenerimaan,
@@ -178,7 +178,7 @@ fun DashboardScreen(
         DashboardMenuItem(
             id = "daftar_kayu",
             title = "Penerimaan Kayu",
-            subtitle = "Daftar kayu & kirim data",
+            subtitle = "Daftar Kayu & Kirim Data",
             icon = Icons.Rounded.ViewList,
             accentColor = ext.systemBlue,
             enabled = canPenerimaan,
@@ -218,7 +218,7 @@ fun DashboardScreen(
         DashboardMenuItem(
             id = "rebusan",
             title = "Aktivitas Rebusan",
-            subtitle = "Departemen rebusan kayu/papan",
+            subtitle = "Departemen Rebusan Kayu/Papan",
             icon = Icons.Rounded.LocalFireDepartment,
             accentColor = ext.systemRed,
             enabled = canRebusan,
@@ -228,7 +228,7 @@ fun DashboardScreen(
         DashboardMenuItem(
             id = "jual_kayu",
             title = "Penjualan Kayu",
-            subtitle = "Daftar penjualan kayu log",
+            subtitle = "Daftar Penjualan Kayu Log",
             icon = Icons.Rounded.PointOfSale,
             accentColor = ext.systemGreen,
             enabled = canPenjualan,
@@ -238,7 +238,7 @@ fun DashboardScreen(
         DashboardMenuItem(
             id = "jual_papan",
             title = "Penjualan Papan",
-            subtitle = "Dijual atau pemakaian pabrik",
+            subtitle = "Dijual atau Pemakaian Gudang",
             icon = Icons.Rounded.Sell,
             accentColor = ext.systemTeal,
             enabled = canPenjualan,
@@ -248,7 +248,7 @@ fun DashboardScreen(
         DashboardMenuItem(
             id = "jual_mdf",
             title = "Penjualan MDF",
-            subtitle = "Pemakaian & jual per lembar",
+            subtitle = "Pemakaian & Jual Per Lembar",
             icon = Icons.Rounded.Sell,
             accentColor = ext.systemOrange,
             enabled = canPenjualan,
@@ -258,7 +258,7 @@ fun DashboardScreen(
         DashboardMenuItem(
             id = "settings",
             title = "Settings",
-            subtitle = "Alamat, admin & koneksi",
+            subtitle = "Alamat, Admin & Koneksi",
             icon = Icons.Rounded.Settings,
             accentColor = MaterialTheme.colorScheme.primary,
             enabled = canSettings,
