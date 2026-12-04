@@ -198,6 +198,10 @@ class MainActivity : ComponentActivity() {
                             }
 
                             composable(AppRoutes.ROUTE_TIMBER_LIST) {
+                                LaunchedEffect(Unit) {
+                                    mainVm.refreshTimberList()
+                                }
+
                                 TimberListScreen(
                                     session = session,
                                     connectionState = connectionState,

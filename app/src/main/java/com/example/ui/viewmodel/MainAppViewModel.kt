@@ -173,6 +173,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     private val _isRefreshingPapan = MutableStateFlow(false)
     val isRefreshingPapan: StateFlow<Boolean> = _isRefreshingPapan.asStateFlow()
 
+    private var timberRefreshJob: Job? = null
     private var moduleRefreshJob: Job? = null
     private var galaranRefreshJob: Job? = null
     private var papanRefreshJob: Job? = null
@@ -353,26 +354,34 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshTimberList() {
-        viewModelScope.launch {
+        timberRefreshJob?.cancel()
+        timberRefreshJob = viewModelScope.launch {
             _isRefreshingList.value = true
-            _connectionState.value = authRepository.probeConnection()
-            var period = _selectedPeriod.value
-            if (period == null || periodsState.value.isEmpty()) {
-                val periodRes = timberRepository.refreshSepekanPeriods()
-                val list = periodRes.getOrDefault(emptyList())
-                if (_selectedPeriod.value == null && list.isNotEmpty()) {
-                    _selectedPeriod.value = list.first()
-                    period = _selectedPeriod.value
+            try {
+                _connectionState.value = authRepository.probeConnection()
+                var period = _selectedPeriod.value
+                if (period == null || periodsState.value.isEmpty()) {
+                    val periodRes = timberRepository.refreshSepekanPeriods()
+                    val list = periodRes.getOrDefault(emptyList())
+                    if (_selectedPeriod.value == null && list.isNotEmpty()) {
+                        _selectedPeriod.value = list.first()
+                        period = _selectedPeriod.value
+                    }
                 }
-            }
-            val activePeriod = period
-            if (activePeriod != null) {
-                val res = timberRepository.refreshTimberListFromServer(activePeriod.tglAwal, activePeriod.tglAkhir)
-                if (res.isFailure) {
-                    _statusBanner.value = "Menampilkan data yang tersimpan di perangkat."
+                val activePeriod = period
+                if (activePeriod != null) {
+                    val res = timberRepository.refreshTimberListFromServer(activePeriod.tglAwal, activePeriod.tglAkhir)
+                    if (res.isFailure) {
+                        _statusBanner.value = "Menampilkan data yang tersimpan di perangkat."
+                    }
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _statusBanner.value = "Menampilkan data yang tersimpan di perangkat."
+            } finally {
+                _isRefreshingList.value = false
             }
-            _isRefreshingList.value = false
         }
     }
 

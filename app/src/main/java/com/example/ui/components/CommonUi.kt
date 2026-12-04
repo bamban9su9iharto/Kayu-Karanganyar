@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -35,6 +36,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,6 +45,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.PopupProperties
 import com.example.data.local.SepekanPeriodEntity
 import com.example.data.local.SyncStatus
 import com.example.helpers.AppHelpers
@@ -339,16 +342,24 @@ fun SepekanPeriodComboBox(
     onSelectPeriod: (SepekanPeriodEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val canExpand = periods.isNotEmpty()
+    LaunchedEffect(canExpand, expanded) {
+        if (!canExpand && expanded) {
+            onExpandedChange(false)
+        }
+    }
+
     Box(modifier = modifier) {
         OutlinedButton(
-            onClick = { onExpandedChange(true) },
+            onClick = { if (canExpand) onExpandedChange(true) },
+            enabled = canExpand,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
                 .testTag("period_combobox")
         ) {
             Text(
-                text = selectedPeriod?.wulan ?: "Pilih Bulan + Tahun",
+                text = selectedPeriod?.wulan ?: if (canExpand) "Pilih Bulan + Tahun" else "Belum ada periode",
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -356,8 +367,14 @@ fun SepekanPeriodComboBox(
             Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Pilih periode")
         }
         DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { onExpandedChange(false) }
+            expanded = expanded && canExpand,
+            onDismissRequest = { onExpandedChange(false) },
+            properties = PopupProperties(
+                focusable = true,
+                dismissOnBackPress = true,
+                dismissOnClickOutside = true
+            ),
+            modifier = Modifier.heightIn(max = 360.dp)
         ) {
             periods.forEach { period ->
                 DropdownMenuItem(

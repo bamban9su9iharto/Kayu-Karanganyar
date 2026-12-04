@@ -2,7 +2,11 @@ package com.example
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -15,6 +19,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.local.GalaranItemEntity
 import com.example.data.local.GalaranPaletEntity
+import com.example.data.local.KayuLogEntity
+import com.example.data.local.KayuMasukEntity
 import com.example.data.local.ModuleNoteEntity
 import com.example.data.local.PapanItemEntity
 import com.example.data.local.PapanPaletEntity
@@ -25,6 +31,7 @@ import com.example.data.repository.ActiveUserSession
 import com.example.data.repository.GalaranPaletWithItems
 import com.example.data.repository.PapanPaletWithItems
 import com.example.helpers.DatabaseHelpers
+import com.example.ui.components.SepekanPeriodComboBox
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.GalaranListScreen
 import com.example.ui.screens.OperationalModuleScreen
@@ -737,5 +744,150 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         assertTrue(savedCalled)
+    }
+
+    @Test
+    fun sepekanPeriodComboBox_emptyPeriods_doesNotExpandPopup() {
+        var expanded by mutableStateOf(false)
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                SepekanPeriodComboBox(
+                    selectedPeriod = null,
+                    periods = emptyList(),
+                    expanded = expanded,
+                    onExpandedChange = { expanded = it },
+                    onSelectPeriod = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("period_combobox").assertIsNotEnabled()
+        composeTestRule.onNodeWithText("Belum ada periode").assertIsDisplayed()
+        assertEquals(false, expanded)
+    }
+
+    @Test
+    fun timberDao_deleteAllLogsForNota_preventsDuplicateLogsOnSyncUpdate() = runBlocking {
+        val dao = db.timberDao()
+        val notaId = dao.insertNota(
+            KayuMasukEntity(
+                serverId = 99L,
+                kodeNota = "TK26095-0099",
+                tgl = "2026-12-03",
+                weekNumber = 49,
+                hariLabel = "03/12 Kamis",
+                wulanLabel = "Desember 2026",
+                idSup = 2012000000091L,
+                namaSup = "Supplier Uji",
+                kodeSup3Digit = "095",
+                lokasi = "KECAPI",
+                gudang = "KARANG ANYAR",
+                asal = "Jepara",
+                adminTeli = "Budi Teli",
+                syncStatus = SyncStatus.SYNCED_LOCKED
+            )
+        )
+        dao.insertLogs(
+            listOf(
+                KayuLogEntity(
+                    serverId = 1L,
+                    notaLocalId = notaId,
+                    kodeLog = "Y0001",
+                    nomerBarcode = "2600000000018",
+                    kayu = "Bayur",
+                    tipeLog = "A5",
+                    panjang = 2.6,
+                    diameter = 24.0,
+                    cbmLog = 0.118,
+                    rpBeli = 150000.0,
+                    syncStatus = SyncStatus.SYNCED_LOCKED
+                )
+            )
+        )
+
+        // Simulasikan sinkron ulang saat server bertambah menjadi 2 batang
+        dao.deleteAllLogsForNota(notaId)
+        dao.insertLogs(
+            listOf(
+                KayuLogEntity(
+                    serverId = 1L,
+                    notaLocalId = notaId,
+                    kodeLog = "Y0001",
+                    nomerBarcode = "2600000000018",
+                    kayu = "Bayur",
+                    tipeLog = "A5",
+                    panjang = 2.6,
+                    diameter = 24.0,
+                    cbmLog = 0.118,
+                    rpBeli = 150000.0,
+                    syncStatus = SyncStatus.SYNCED_LOCKED
+                ),
+                KayuLogEntity(
+                    serverId = 2L,
+                    notaLocalId = notaId,
+                    kodeLog = "Y0002",
+                    nomerBarcode = "2600000000025",
+                    kayu = "Bayur",
+                    tipeLog = "A5",
+                    panjang = 2.6,
+                    diameter = 25.0,
+                    cbmLog = 0.128,
+                    rpBeli = 160000.0,
+                    syncStatus = SyncStatus.SYNCED_LOCKED
+                )
+            )
+        )
+
+        val storedLogs = dao.getLogsForNota(notaId)
+        assertEquals(2, storedLogs.size)
+    }
+
+    @Test
+    fun papanListScreen_togglingRefreshingAndSelectingPeriod_completesCleanly() {
+        val periods = listOf(
+            SepekanPeriodEntity("November 2026", "2026-11-01", "2026-11-30", 0),
+            SepekanPeriodEntity("Desember 2026", "2026-12-01", "2026-12-31", 1)
+        )
+        var refreshing by mutableStateOf(false)
+        var selectedPeriod by mutableStateOf(periods.first())
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                PapanListScreen(
+                    session = ActiveUserSession(isLoggedIn = true, nama = "Afid", nik = "001", permPenerimaan = true),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Jaringan Kantor"
+                    ),
+                    selectedPapanType = PapanSubType.BASAH,
+                    periods = periods,
+                    selectedPeriod = selectedPeriod,
+                    paletsWithItems = emptyList(),
+                    isRefreshing = refreshing,
+                    onSelectPapanType = {},
+                    onSelectPeriod = {
+                        selectedPeriod = it
+                        refreshing = true
+                    },
+                    onRefresh = { refreshing = !refreshing },
+                    onSyncAllReady = {},
+                    onSavePalet = { _, _, _ -> },
+                    onDeletePalet = {},
+                    onHomeClick = {},
+                    onLogoutClick = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("period_combobox").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Desember 2026 (2026-12-01 .. 2026-12-31)").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("Desember 2026", selectedPeriod.wulan)
+        assertTrue(refreshing)
     }
 }

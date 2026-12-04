@@ -126,6 +126,9 @@ interface TimberDao {
     @Query("DELETE FROM kayu_log WHERE notaLocalId = :notaLocalId AND syncStatus != 'SYNCED_LOCKED'")
     suspend fun deleteUnlockedLogsForNota(notaLocalId: Long): Int
 
+    @Query("DELETE FROM kayu_log WHERE notaLocalId = :notaLocalId")
+    suspend fun deleteAllLogsForNota(notaLocalId: Long): Int
+
     @Query("SELECT MAX(CAST(SUBSTR(kodeLog, 2) AS INTEGER)) FROM kayu_log WHERE SUBSTR(kodeLog, 1, 1) = :initial AND LENGTH(kodeLog) = 5")
     suspend fun getMaxKodeLogSeq(initial: String): Int?
 

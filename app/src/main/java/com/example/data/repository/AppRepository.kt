@@ -101,7 +101,7 @@ class TimberRepository(
             select concat(bulan, ' ', tahun) wulan, min(tgl) awal, max(tgl) akhir
             from produksi.sepekan
             group by bulan, tahun
-            order by tgl desc
+            order by max(tgl) desc
         """.trimIndent()
 
         val res = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql)
@@ -341,6 +341,9 @@ class TimberRepository(
                     )
                 }
                 if (mappedLogs.isNotEmpty()) {
+                    if (existingLogs.isNotEmpty()) {
+                        timberDao.deleteAllLogsForNota(notaLocalId)
+                    }
                     timberDao.insertLogs(mappedLogs)
                 }
             }

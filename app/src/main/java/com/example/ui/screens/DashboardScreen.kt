@@ -520,7 +520,10 @@ private fun UserReferenceDialog(
         title = { Text("Profil Pengguna") },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
@@ -609,7 +612,10 @@ private fun ChangePasswordDialog(
         title = { Text("Ganti Kata Sandi") },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
@@ -723,6 +729,7 @@ private fun TimberProofMessageDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 120.dp, max = 380.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
