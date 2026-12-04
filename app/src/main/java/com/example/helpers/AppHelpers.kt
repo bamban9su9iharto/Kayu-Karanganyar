@@ -1,0 +1,425 @@
+package com.example.helpers
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.print.PrintAttributes
+import android.print.PrintManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.core.content.ContextCompat
+import com.example.data.local.KayuLogEntity
+import com.example.data.local.KayuMasukEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.pow
+import kotlin.math.roundToLong
+
+/**
+ * ============================================================================
+ * KATEGORI 2: HELPER NON-DATABASE
+ * Kumpulan fungsi utilitas kalkulasi volume kayu, format angka tabular,
+ * generator kode nota/log/barcode 13 digit, validasi isian wajib (*),
+ * serta pencetakan Struk Thermal (58mm/80mm) dan Dokumen A4 PDF.
+ * ============================================================================
+ */
+object AppHelpers {
+
+    private val indonesianLocale = Locale("in", "ID")
+    private val decimalSymbols = DecimalFormatSymbols(indonesianLocale).apply {
+        groupingSeparator = '.'
+        decimalSeparator = ','
+    }
+
+    val TIPE_LOG_OPTIONS: List<String> = (2..10).map { "A$it" }
+    val JENIS_KAYU_OPTIONS: List<String> = listOf("Bayur", "Mahoni", "Jati")
+    val GUDANG_OPTIONS: List<String> = listOf("KARANG ANYAR", "KECAPI")
+
+    /**
+     * Rumus resmi volume log PT Pijar Sukma:
+     * cbm_log = round((0.7854 * pow(D, 2) * P) / 1000000, 3)
+     *
+     * @param panjangM Panjang kayu dalam satuan sesuai konfigurasi teli (P)
+     * @param diameterCm Diameter kayu (D)
+     * @return Volume CBM dibulatkan 3 angka di belakang koma
+     */
+    fun calculateCbmLog(panjangM: Double, diameterCm: Double): Double {
+        if (panjangM <= 0.0 || diameterCm <= 0.0) return 0.0
+        val raw = (0.7854 * diameterCm.pow(2.0) * panjangM) / 1_000_000.0
+        return (raw * 1000.0).roundToLong() / 1000.0
+    }
+
+    /**
+     * Memformat angka dengan pemisah ribuan (.) dan koma desimal (,) yang mudah dibedakan pada grid.
+     */
+    fun formatDecimalId(value: Double, decimals: Int = 3): String {
+        val pattern = buildString {
+            append("#,##0")
+            if (decimals > 0) {
+                append('.')
+                repeat(decimals) { append('0') }
+            }
+        }
+        return DecimalFormat(pattern, decimalSymbols).format(value)
+    }
+
+    /**
+     * Memformat nilai integer dengan pemisah ribuan (.).
+     */
+    fun formatIntId(value: Int): String {
+        return DecimalFormat("#,##0", decimalSymbols).format(value)
+    }
+
+    /**
+     * Memformat nominal Rupiah dengan pemisah ribuan Indonesia.
+     */
+    fun formatRupiahId(value: Double): String {
+        return "Rp ${DecimalFormat("#,##0", decimalSymbols).format(value.roundToLong())}"
+    }
+
+    /**
+     * Mengonversi tanggal yyyy-MM-dd menjadi informasi minggu (w53), label hari ("dd/MM Hari"),
+     * dan label bulan ("Oktober 2026") untuk pengelompokan HAS-Grid.
+     */
+    data class DateGroupingInfo(
+        val weekNumber: Int,
+        val hariLabel: String,
+        val wulanLabel: String
+    )
+
+    fun deriveDateGrouping(isoDate: String): DateGroupingInfo {
+        return try {
+            val parser = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val date = parser.parse(isoDate) ?: Date()
+            val cal = Calendar.getInstance(indonesianLocale).apply { time = date }
+            val week = cal.get(Calendar.WEEK_OF_YEAR)
+            val ddMm = SimpleDateFormat("dd/MM", Locale.US).format(date)
+            val hari = SimpleDateFormat("EEEE", indonesianLocale).format(date)
+                .replaceFirstChar { it.uppercase(indonesianLocale) }
+            val wulan = SimpleDateFormat("MMMM yyyy", indonesianLocale).format(date)
+                .replaceFirstChar { it.uppercase(indonesianLocale) }
+            DateGroupingInfo(weekNumber = week, hariLabel = "$ddMm $hari", wulanLabel = wulan)
+        } catch (_: Exception) {
+            DateGroupingInfo(weekNumber = 1, hariLabel = isoDate, wulanLabel = "Periode Aktif")
+        }
+    }
+
+    fun todayIsoDate(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    fun currentTwoDigitYear(): String = SimpleDateFormat("yy", Locale.US).format(Date())
+
+    /**
+     * Menghasilkan nomor nota format resmi:
+     * "TK" + 2 digit tahun + 3 digit nomor supplier + "-" + 4 digit nomor urut.
+     */
+    fun buildNotaCode(yearTwoDigits: String, supplierThreeDigits: String, nextSequence: Int): String {
+        val supPadded = supplierThreeDigits.filter { it.isDigit() }.padStart(3, '0').takeLast(3)
+        val seqPadded = nextSequence.coerceAtLeast(1).toString().padStart(4, '0')
+        return "TK${yearTwoDigits.takeLast(2)}$supPadded-$seqPadded"
+    }
+
+    /**
+     * Menghasilkan kode_log 5 digit:
+     * Inisial ("Y" = Bayur, "Z" = Mahoni, "J" = Jati) + 4 digit nomor urut.
+     */
+    fun kayuInitial(kayu: String): String = when (kayu.trim().lowercase(Locale.ROOT)) {
+        "bayur" -> "Y"
+        "mahoni" -> "Z"
+        "jati" -> "J"
+        else -> "Y"
+    }
+
+    fun buildKodeLog(kayu: String, nextSeq: Int): String {
+        val init = kayuInitial(kayu)
+        val padded = nextSeq.coerceAtLeast(1).toString().padStart(4, '0')
+        return "$init$padded"
+    }
+
+    /**
+     * Menghasilkan barcode 13 digit numerik standar EAN-13 (contoh: 2500000500790)
+     * menggunakan prefix 2 digit tahun + 10 digit sequence + 1 digit checksum EAN-13.
+     */
+    fun generateBarcode13Digit(yearTwoDigits: String, sequenceSeed: Long): String {
+        val yy = yearTwoDigits.filter { it.isDigit() }.padStart(2, '0').takeLast(2)
+        val body10 = (sequenceSeed.coerceAtLeast(1L) % 10_000_000_000L).toString().padStart(10, '0')
+        val first12 = "$yy$body10"
+        var sum = 0
+        first12.forEachIndexed { idx, ch ->
+            val digit = ch.digitToInt()
+            sum += if (idx % 2 == 0) digit else digit * 3
+        }
+        val checkDigit = (10 - (sum % 10)) % 10
+        return "$first12$checkDigit"
+    }
+
+    /**
+     * Memvalidasi apakah seluruh field bertanda bintang (*) pada nota sudah lengkap.
+     * Jika tidak lengkap, nota hanya disimpan di SQLite lokal dan tidak boleh disetor ke MySQL.
+     */
+    data class NotaValidationResult(
+        val isCompleteForServer: Boolean,
+        val missingFields: List<String>
+    )
+
+    fun validateNotaMandatoryFields(
+        nota: KayuMasukEntity,
+        logs: List<KayuLogEntity>
+    ): NotaValidationResult {
+        val missing = mutableListOf<String>()
+        if (nota.idSup <= 0 || nota.namaSup.isBlank()) missing.add("Supplier (*)")
+        if (nota.lokasi.isBlank()) missing.add("Lokasi (*)")
+        if (nota.gudang.isBlank()) missing.add("Penerima / Gudang (*)")
+        if (nota.tgl.isBlank()) missing.add("Tanggal (*)")
+        if (nota.asal.isBlank()) missing.add("Asal Kayu (*)")
+        if (logs.isEmpty()) missing.add("Minimal 1 Detail Kayu Log (*)")
+        val invalidLog = logs.any { it.panjang <= 0.0 || it.diameter <= 0.0 || it.tipeLog.isBlank() }
+        if (invalidLog) missing.add("Ukuran P, D, & Tipe pada detail log (*)")
+        return NotaValidationResult(
+            isCompleteForServer = missing.isEmpty(),
+            missingFields = missing
+        )
+    }
+
+    /**
+     * Memformat sisa masa berlaku tiket Port Knocking WAN (8 jam) menjadi teks ramah pengguna.
+     */
+    fun formatRemainingTicket(remainingMs: Long): String {
+        if (remainingMs <= 0L) return "Menunggu koneksi"
+        val totalMinutes = remainingMs / 60_000L
+        val hours = totalMinutes / 60L
+        val minutes = totalMinutes % 60L
+        return "${hours}j ${minutes}m"
+    }
+
+    private fun statusLabel(syncStatus: com.example.data.local.SyncStatus): String = when (syncStatus) {
+        com.example.data.local.SyncStatus.SYNCED_LOCKED -> "Terkunci"
+        com.example.data.local.SyncStatus.READY_TO_SYNC -> "Siap Kirim"
+        com.example.data.local.SyncStatus.LOCAL_DRAFT -> "Draf"
+    }
+
+    /**
+     * Menyusun teks struk thermal (58mm = 32 kolom atau 80mm = 48 kolom)
+     * yang memuat nomor nota, teli, ringkasan pcs & volume, serta daftar nomor barcode batang.
+     */
+    fun buildThermalReceiptText(
+        nota: KayuMasukEntity,
+        logs: List<KayuLogEntity>,
+        companyAddress: String,
+        paperChars: Int = 32
+    ): String {
+        val line = "-".repeat(paperChars)
+        return buildString {
+            appendLine("PT PIJAR SUKMA")
+            appendLine(companyAddress.take(paperChars))
+            appendLine(line)
+            appendLine("NOTA  : ${nota.kodeNota}")
+            appendLine("TGL   : ${nota.tgl}")
+            appendLine("SUP   : ${nota.namaSup.take(paperChars - 8)}")
+            appendLine("GUDANG: ${nota.gudang}")
+            appendLine("LOKASI: ${nota.lokasi}")
+            appendLine("ASAL  : ${nota.asal}")
+            appendLine("TELI  : ${nota.adminTeli.ifBlank { "-" }}")
+            appendLine(line)
+            appendLine("KODE  TIPE   P x D     CBM")
+            logs.forEach { item ->
+                val dim = "${formatDecimalId(item.panjang, 1)}x${formatDecimalId(item.diameter, 1)}"
+                val cbm = formatDecimalId(item.cbmLog, 3)
+                appendLine("${item.kodeLog.padEnd(5)} ${item.tipeLog.padEnd(4)} ${dim.padEnd(9)} $cbm")
+                appendLine("  BC: ${item.nomerBarcode}")
+            }
+            appendLine(line)
+            appendLine("TOTAL PCS : ${formatIntId(nota.jmlPcs)} btg")
+            appendLine("TOTAL CBM : ${formatDecimalId(nota.totalCbm, 3)} m3")
+            appendLine("TOTAL RP  : ${formatRupiahId(nota.totalRp)}")
+            appendLine(line)
+            appendLine("Status: ${statusLabel(nota.syncStatus)}")
+            appendLine("\n\n")
+        }
+    }
+
+    /**
+     * Mencetak dokumen arsip resmi A4 (PDF via Android PrintManager).
+     */
+    fun printA4NotaDocument(
+        context: Context,
+        nota: KayuMasukEntity,
+        logs: List<KayuLogEntity>,
+        companyAddress: String
+    ) {
+        val htmlRows = logs.mapIndexed { index, log ->
+            """
+            <tr>
+              <td style="text-align:center;">${index + 1}</td>
+              <td>${log.kodeLog}</td>
+              <td style="font-family:monospace;">${log.nomerBarcode}</td>
+              <td>${log.kayu}</td>
+              <td style="text-align:center;">${log.tipeLog}</td>
+              <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.panjang, 2)}</td>
+              <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.diameter, 4)}</td>
+              <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.cbmLog, 3)}</td>
+              <td style="text-align:right;font-family:monospace;">${formatRupiahId(log.rpBeli)}</td>
+            </tr>
+            """.trimIndent()
+        }.joinToString("\n")
+
+        val html = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta charset="utf-8"/>
+              <style>
+                body { font-family: sans-serif; color: #1c1c1e; padding: 24px; font-size: 12px; }
+                h1 { margin: 0 0 4px 0; font-size: 18px; color: #193B2A; }
+                .sub { color: #555; margin-bottom: 16px; }
+                .grid-meta { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+                .grid-meta td { padding: 4px 8px; border: 1px solid #d1d1d6; }
+                table.logs { width: 100%; border-collapse: collapse; }
+                table.logs th { background: #193B2A; color: #fff; padding: 6px; text-align: left; }
+                table.logs td { padding: 6px; border-bottom: 1px solid #e5e5ea; }
+                .summary { margin-top: 16px; text-align: right; font-size: 13px; }
+              </style>
+            </head>
+            <body>
+              <h1>PT PIJAR SUKMA — BUKTI PENERIMAAN KAYU LOG (A4)</h1>
+              <div class="sub">$companyAddress</div>
+              <table class="grid-meta">
+                <tr>
+                  <td><b>No. Nota:</b> ${nota.kodeNota}</td>
+                  <td><b>Tanggal:</b> ${nota.tgl}</td>
+                  <td><b>Status Audit:</b> ${statusLabel(nota.syncStatus)}</td>
+                </tr>
+                <tr>
+                  <td><b>Supplier:</b> ${nota.namaSup}</td>
+                  <td><b>Gudang:</b> ${nota.gudang}</td>
+                  <td><b>Lokasi / Asal:</b> ${nota.lokasi} / ${nota.asal}</td>
+                </tr>
+                <tr>
+                  <td colspan="3"><b>Admin Teli:</b> ${nota.adminTeli.ifBlank { "-" }}</td>
+                </tr>
+              </table>
+              <table class="logs">
+                <thead>
+                  <tr>
+                    <th>No</th><th>Kode</th><th>Barcode</th><th>Kayu</th><th>Tipe</th>
+                    <th style="text-align:right;">P</th><th style="text-align:right;">D</th>
+                    <th style="text-align:right;">CBM</th><th style="text-align:right;">Harga</th>
+                  </tr>
+                </thead>
+                <tbody>$htmlRows</tbody>
+              </table>
+              <div class="summary">
+                <b>Total Batang:</b> ${formatIntId(nota.jmlPcs)} pcs &nbsp;|&nbsp;
+                <b>Total Volume:</b> ${formatDecimalId(nota.totalCbm, 3)} m³ &nbsp;|&nbsp;
+                <b>Total Nilai:</b> ${formatRupiahId(nota.totalRp)}
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+
+        triggerHtmlPrintJob(
+            context = context,
+            jobName = "Arsip_A4_${nota.kodeNota}",
+            htmlContent = html,
+            mediaSize = PrintAttributes.MediaSize.ISO_A4
+        )
+    }
+
+    /**
+     * Mencetak versi struk thermal melalui layanan Print Android (PDF/Preview 58mm atau 80mm).
+     */
+    fun printThermalViaSystem(
+        context: Context,
+        nota: KayuMasukEntity,
+        logs: List<KayuLogEntity>,
+        companyAddress: String,
+        paperMm: Int
+    ) {
+        val chars = if (paperMm >= 80) 48 else 32
+        val text = buildThermalReceiptText(nota, logs, companyAddress, chars)
+        val escaped = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        val html = """
+            <!DOCTYPE html>
+            <html><body style="font-family:monospace;font-size:10px;white-space:pre;">$escaped</body></html>
+        """.trimIndent()
+        val media = if (paperMm >= 80) {
+            PrintAttributes.MediaSize.ISO_C7
+        } else {
+            PrintAttributes.MediaSize.ISO_C8
+        }
+        triggerHtmlPrintJob(
+            context = context,
+            jobName = "Struk_${paperMm}mm_${nota.kodeNota}",
+            htmlContent = html,
+            mediaSize = media
+        )
+    }
+
+    private fun triggerHtmlPrintJob(
+        context: Context,
+        jobName: String,
+        htmlContent: String,
+        mediaSize: PrintAttributes.MediaSize
+    ) {
+        val webView = WebView(context)
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+            override fun onPageFinished(view: WebView?, url: String?) {
+                val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+                val adapter = webView.createPrintDocumentAdapter(jobName)
+                val attrs = PrintAttributes.Builder().setMediaSize(mediaSize).build()
+                printManager?.print(jobName, adapter, attrs)
+            }
+        }
+        webView.loadDataWithBaseURL(null, htmlContent, "text/html", "UTF-8", null)
+    }
+
+    /**
+     * Mengirim perintah cetak ESC/POS langsung ke printer thermal Bluetooth terpasang.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun sendEscPosBluetooth(
+        context: Context,
+        macAddress: String,
+        receiptText: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                return@withContext Result.failure(SecurityException("Izin Bluetooth Connect diperlukan untuk printer thermal."))
+            }
+        }
+        return@withContext try {
+            val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            val adapter = btManager?.adapter
+                ?: return@withContext Result.failure(IllegalStateException("Perangkat tidak mendukung Bluetooth."))
+            val device = adapter.getRemoteDevice(macAddress)
+            val sppUuid = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+            device.createRfcommSocketToServiceRecord(sppUuid).use { socket ->
+                socket.connect()
+                val escInit = byteArrayOf(0x1B, 0x40)
+                val cutPaper = byteArrayOf(0x1D, 0x56, 0x41, 0x10)
+                socket.outputStream.write(escInit)
+                socket.outputStream.write(receiptText.toByteArray(Charsets.UTF_8))
+                socket.outputStream.write(cutPaper)
+                socket.outputStream.flush()
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+}

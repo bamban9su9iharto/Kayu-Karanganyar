@@ -1,0 +1,102 @@
+package com.example
+
+import com.example.data.local.KayuLogEntity
+import com.example.data.local.KayuMasukEntity
+import com.example.helpers.AppHelpers
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Pengujian unit untuk helper kalkulasi kubikasi kayu, penomoran nota/log,
+ * barcode 13 digit, dan validasi isian wajib (*) sebelum sinkronisasi MySQL.
+ */
+class ExampleUnitTest {
+
+    @Test
+    fun cbmCalculation_matchesPijarSukmaFormula() {
+        // D = 24 cm, P = 260 cm -> 0.7854 * 576 * 260 / 1_000_000 = 0.1176 -> 0.118
+        val cbm = AppHelpers.calculateCbmLog(panjangM = 260.0, diameterCm = 24.0)
+        assertEquals(0.118, cbm, 0.0001)
+    }
+
+    @Test
+    fun notaAndKodeLogFormatting_areCorrect() {
+        assertEquals("TK26015-0007", AppHelpers.buildNotaCode("26", "15", 7))
+        assertEquals("Y0042", AppHelpers.buildKodeLog("Bayur", 42))
+        assertEquals("Z0009", AppHelpers.buildKodeLog("Mahoni", 9))
+        assertEquals("J0123", AppHelpers.buildKodeLog("Jati", 123))
+    }
+
+    @Test
+    fun barcode13Digit_isNumericAndLength13() {
+        val barcode = AppHelpers.generateBarcode13Digit("26", 50079L)
+        assertEquals(13, barcode.length)
+        assertTrue(barcode.all { it.isDigit() })
+    }
+
+    @Test
+    fun mandatoryValidation_blocksIncompleteNotaFromServerSync() {
+        val incompleteNota = KayuMasukEntity(
+            kodeNota = "TK26000-0001",
+            tgl = "2026-11-26",
+            weekNumber = 48,
+            hariLabel = "26/11 Kamis",
+            wulanLabel = "November 2026",
+            idSup = 0L,
+            namaSup = "",
+            kodeSup3Digit = "000",
+            lokasi = "",
+            gudang = "KARANG ANYAR",
+            asal = "",
+            adminTeli = "Budi"
+        )
+        val res = AppHelpers.validateNotaMandatoryFields(incompleteNota, emptyList())
+        assertFalse(res.isCompleteForServer)
+        assertTrue(res.missingFields.isNotEmpty())
+
+        val completeNota = incompleteNota.copy(
+            idSup = 2012000000091L,
+            namaSup = "Barokah (SUPA'AT) 095",
+            lokasi = "KECAPI",
+            asal = "Jepara"
+        )
+        val validLog = KayuLogEntity(
+            notaLocalId = 1L,
+            kodeLog = "Y0001",
+            nomerBarcode = "2600000000018",
+            kayu = "Bayur",
+            tipeLog = "A5",
+            panjang = 260.0,
+            diameter = 24.0,
+            cbmLog = 0.118,
+            rpBeli = 150000.0
+        )
+        val okRes = AppHelpers.validateNotaMandatoryFields(completeNota, listOf(validLog))
+        assertTrue(okRes.isCompleteForServer)
+    }
+
+    @Test
+    fun moduleNoteEntity_preservesSyncAndPeriodMetadata() {
+        val grouping = AppHelpers.deriveDateGrouping("2026-12-02")
+        assertTrue(grouping.wulanLabel.contains("2026"))
+        val note = com.example.data.local.ModuleNoteEntity(
+            serverId = 77L,
+            moduleType = "PENJUALAN_KAYU",
+            kodeDokumen = "JLK-00077",
+            tanggal = "2026-12-02",
+            pihakTerkait = "PT Mebel Nusantara",
+            spesifikasi = "Bayur A5",
+            jumlah = 12.5,
+            satuan = "m³",
+            nilaiRp = 25000000.0,
+            catatan = "Muat armada 1",
+            operatorNama = "Budi",
+            syncStatus = com.example.data.local.SyncStatus.SYNCED_LOCKED
+        )
+        assertEquals(77L, note.serverId)
+        assertEquals("PENJUALAN_KAYU", note.moduleType)
+        assertTrue(note.tanggal in "2026-12-01".."2026-12-31")
+    }
+}

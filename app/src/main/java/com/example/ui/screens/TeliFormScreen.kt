@@ -1,0 +1,1175 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Print
+import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.local.KayuLogEntity
+import com.example.data.local.SessionAndConfigEntity
+import com.example.data.local.SupplierEntity
+import com.example.data.repository.ActiveUserSession
+import com.example.helpers.AppHelpers
+import com.example.helpers.DatabaseHelpers
+import com.example.ui.components.AppleSectionCard
+import com.example.ui.components.KayuTopBar
+import com.example.ui.components.NotaSyncBadge
+import com.example.ui.components.RequiredFieldLabel
+import com.example.ui.theme.LocalKayuColors
+import com.example.ui.theme.TabularNumberStyle
+import com.example.ui.viewmodel.TeliFormUiState
+import com.example.ui.viewmodel.TeliFormViewModel
+import kotlinx.coroutines.launch
+
+/**
+ * Layar Insert / Modify / Audit Teli Kayu Log (Bayur, Mahoni, Jati).
+ * - Mendukung mode Insert dan Modified dengan caption adaptif
+ * - Validasi field wajib (*) agar nota tak lengkap tertahan di SQLite lokal
+ * - Penguncian Penuh (`SYNCED_LOCKED`) setelah Sync Online ke MySQL
+ * - ComboBox Supplier lazy-scroll per 7 baris dengan auto-fill Lokasi & Asal terakhir
+ * - Cetak dua versi: Struk Thermal (58mm/80mm + Bluetooth) dan Dokumen Arsip A4 (PDF)
+ */
+@Composable
+fun TeliFormScreen(
+    notaLocalId: Long,
+    initialKayu: String,
+    session: ActiveUserSession,
+    config: SessionAndConfigEntity,
+    connectionState: DatabaseHelpers.ConnectionProbeResult,
+    onHomeClick: () -> Unit,
+    onLogoutClick: () -> Unit,
+    onBackToList: () -> Unit,
+    teliViewModel: TeliFormViewModel? = if (LocalInspectionMode.current) null else viewModel()
+) {
+    BackHandler { onBackToList() }
+
+    if (teliViewModel == null) {
+        val previewState = remember(initialKayu, session.nama) {
+            TeliFormUiState(
+                defaultKayu = initialKayu,
+                nota = com.example.data.local.KayuMasukEntity(
+                    kodeNota = "TK26095-0001",
+                    tgl = AppHelpers.todayIsoDate(),
+                    weekNumber = 49,
+                    hariLabel = "03/12 Kamis",
+                    wulanLabel = "Desember 2026",
+                    idSup = 2012000000091L,
+                    namaSup = "Barokah (SUPA'AT) 095",
+                    kodeSup3Digit = "095",
+                    lokasi = "KECAPI",
+                    gudang = "KARANG ANYAR",
+                    asal = "Jepara",
+                    adminTeli = session.nama,
+                    jmlPcs = 1,
+                    totalCbm = 0.118,
+                    totalRp = 155000.0
+                ),
+                logs = listOf(
+                    KayuLogEntity(
+                        notaLocalId = 0L,
+                        kodeLog = "Y0001",
+                        nomerBarcode = "2600000000018",
+                        kayu = initialKayu.ifBlank { "Bayur" },
+                        tipeLog = "A5",
+                        panjang = 260.0,
+                        diameter = 24.0,
+                        cbmLog = 0.118,
+                        rpBeli = 155000.0
+                    )
+                )
+            )
+        }
+        TeliFormContent(
+            uiState = previewState,
+            session = session,
+            config = config,
+            connectionState = connectionState,
+            onHomeClick = onHomeClick,
+            onLogoutClick = onLogoutClick,
+            onOpenSupplierPicker = {},
+            onUpdateHeaderFields = { _, _, _, _ -> },
+            onSaveLocal = {},
+            onSyncOnline = {},
+            onDeleteNota = {},
+            onAddLogItem = { _, _, _, _, _ -> },
+            onRemoveLogItem = {},
+            onLookupPrice = { _, _ -> 0.0 },
+            onSearchSuppliers = {},
+            onLoadMoreSuppliers = {},
+            onRefreshSuppliers = {},
+            onSelectSupplier = {},
+            onClearMessage = {}
+        )
+        return
+    }
+
+    val uiState by teliViewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(notaLocalId, initialKayu) {
+        teliViewModel.initializeForm(notaLocalId, initialKayu, session.nama)
+    }
+
+    LaunchedEffect(uiState.deletedSuccessfully) {
+        if (uiState.deletedSuccessfully) {
+            onBackToList()
+        }
+    }
+
+    TeliFormContent(
+        uiState = uiState,
+        session = session,
+        config = config,
+        connectionState = connectionState,
+        onHomeClick = onHomeClick,
+        onLogoutClick = onLogoutClick,
+        onOpenSupplierPicker = teliViewModel::openSupplierPicker,
+        onUpdateHeaderFields = teliViewModel::updateHeaderFields,
+        onSaveLocal = teliViewModel::saveToLocalSqlite,
+        onSyncOnline = teliViewModel::syncOnlineAndLock,
+        onDeleteNota = teliViewModel::deleteNota,
+        onAddLogItem = { kayu, tipe, p, d, rp -> teliViewModel.addLogItem(kayu, tipe, p, d, rp) },
+        onRemoveLogItem = teliViewModel::removeLogItem,
+        onLookupPrice = { kayu, tipe -> teliViewModel.previewNextPrice(kayu, tipe) },
+        onSearchSuppliers = teliViewModel::searchSuppliers,
+        onLoadMoreSuppliers = teliViewModel::loadMoreSuppliers,
+        onRefreshSuppliers = { teliViewModel.refreshSuppliersList(keepQuery = true) },
+        onSelectSupplier = teliViewModel::selectSupplier,
+        onClearMessage = teliViewModel::clearMessage
+    )
+}
+
+@Composable
+private fun TeliFormContent(
+    uiState: TeliFormUiState,
+    session: ActiveUserSession,
+    config: SessionAndConfigEntity,
+    connectionState: DatabaseHelpers.ConnectionProbeResult,
+    onHomeClick: () -> Unit,
+    onLogoutClick: () -> Unit,
+    onOpenSupplierPicker: () -> Unit,
+    onUpdateHeaderFields: (tgl: String?, lokasi: String?, gudang: String?, asal: String?) -> Unit,
+    onSaveLocal: () -> Unit,
+    onSyncOnline: () -> Unit,
+    onDeleteNota: () -> Unit,
+    onAddLogItem: (kayu: String, tipe: String, p: Double, d: Double, rp: Double) -> Unit,
+    onRemoveLogItem: (Int) -> Unit,
+    onLookupPrice: suspend (kayu: String, tipe: String) -> Double,
+    onSearchSuppliers: (String) -> Unit,
+    onLoadMoreSuppliers: () -> Unit,
+    onRefreshSuppliers: () -> Unit,
+    onSelectSupplier: (SupplierEntity) -> Unit,
+    onClearMessage: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val ext = LocalKayuColors.current
+
+    var showSupplierDialog by remember { mutableStateOf(false) }
+    var addLogKayuTarget by remember { mutableStateOf<String?>(null) }
+    var showPrintDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var btStatusMessage by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        KayuTopBar(
+            title = uiState.formCaption,
+            subtitle = "Teli Kayu Log • Admin: ${uiState.nota.adminTeli.ifBlank { session.nama }}",
+            showHomeButton = true,
+            isLoggedIn = session.isLoggedIn,
+            connectionState = connectionState,
+            onHomeClick = onHomeClick,
+            onLogoutClick = onLogoutClick
+        )
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            val isWide = maxWidth >= 720.dp
+
+            if (isWide) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(0.95f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        TeliLockBannerIfAny(uiState = uiState)
+                        TeliMasterCard(
+                            uiState = uiState,
+                            onPickSupplier = {
+                                onOpenSupplierPicker()
+                                showSupplierDialog = true
+                            },
+                            onUpdateHeader = onUpdateHeaderFields
+                        )
+                        TeliSummaryAndActions(
+                            uiState = uiState,
+                            onSaveLocal = onSaveLocal,
+                            onSyncOnline = onSyncOnline,
+                            onPrint = { showPrintDialog = true },
+                            onDelete = { showDeleteConfirm = true }
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        TeliAddKayuButtonsRow(
+                            isLocked = uiState.isLocked,
+                            onAddKayu = { addLogKayuTarget = it }
+                        )
+                        TeliLogListPanel(
+                            logs = uiState.logs,
+                            isLocked = uiState.isLocked,
+                            onRemoveLog = onRemoveLogItem,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item { TeliLockBannerIfAny(uiState = uiState) }
+                    item {
+                        TeliMasterCard(
+                            uiState = uiState,
+                            onPickSupplier = {
+                                onOpenSupplierPicker()
+                                showSupplierDialog = true
+                            },
+                            onUpdateHeader = onUpdateHeaderFields
+                        )
+                    }
+                    item {
+                        TeliAddKayuButtonsRow(
+                            isLocked = uiState.isLocked,
+                            onAddKayu = { addLogKayuTarget = it }
+                        )
+                    }
+                    if (uiState.logs.isEmpty()) {
+                        item {
+                            AppleSectionCard {
+                                Text(
+                                    text = "Belum ada batang log. Pilih +Bayur, +Mahoni, atau +Jati di atas.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = ext.textSecondary
+                                )
+                            }
+                        }
+                    } else {
+                        itemsIndexed(uiState.logs, key = { idx, item -> "${item.kodeLog}_$idx" }) { index, log ->
+                            TeliLogRowCard(
+                                index = index,
+                                log = log,
+                                isLocked = uiState.isLocked,
+                                onDelete = { onRemoveLogItem(index) }
+                            )
+                        }
+                    }
+                    item {
+                        TeliSummaryAndActions(
+                            uiState = uiState,
+                            onSaveLocal = onSaveLocal,
+                            onSyncOnline = onSyncOnline,
+                            onPrint = { showPrintDialog = true },
+                            onDelete = { showDeleteConfirm = true }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSupplierDialog) {
+        SupplierPickerDialog(
+            suppliers = uiState.suppliersPage,
+            query = uiState.supplierQuery,
+            canLoadMore = uiState.canLoadMoreSuppliers,
+            isLoading = uiState.isLoadingSuppliers,
+            errorMessage = uiState.supplierLoadError,
+            onQueryChange = onSearchSuppliers,
+            onLoadMore = onLoadMoreSuppliers,
+            onRefresh = onRefreshSuppliers,
+            onSelect = {
+                onSelectSupplier(it)
+                showSupplierDialog = false
+            },
+            onDismiss = { showSupplierDialog = false }
+        )
+    }
+
+    addLogKayuTarget?.let { targetKayu ->
+        AddLogDialog(
+            kayu = targetKayu,
+            onLookupPrice = { tipe -> onLookupPrice(targetKayu, tipe) },
+            onConfirm = { tipe, p, d, rp ->
+                onAddLogItem(targetKayu, tipe, p, d, rp)
+                addLogKayuTarget = null
+            },
+            onDismiss = { addLogKayuTarget = null }
+        )
+    }
+
+    if (showPrintDialog) {
+        val companyAddr = config.alamatPerusahaan.ifBlank { "PT Pijar Sukma — Karanganyar" }
+        PrintOptionsDialog(
+            uiState = uiState,
+            companyAddress = companyAddr,
+            btStatusMessage = btStatusMessage,
+            onPrintThermal58 = {
+                AppHelpers.printThermalViaSystem(context, uiState.nota, uiState.logs, companyAddr, 58)
+            },
+            onPrintThermal80 = {
+                AppHelpers.printThermalViaSystem(context, uiState.nota, uiState.logs, companyAddr, 80)
+            },
+            onPrintA4 = {
+                AppHelpers.printA4NotaDocument(context, uiState.nota, uiState.logs, companyAddr)
+            },
+            onSendBluetooth = { mac ->
+                scope.launch {
+                    val text = AppHelpers.buildThermalReceiptText(uiState.nota, uiState.logs, companyAddr, 32)
+                    val res = AppHelpers.sendEscPosBluetooth(context, mac, text)
+                    btStatusMessage = if (res.isSuccess) "Struk berhasil dikirim ke printer Bluetooth."
+                    else res.exceptionOrNull()?.message
+                }
+            },
+            onDismiss = { showPrintDialog = false }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Hapus Nota Lokal?") },
+            text = { Text("Penghapusan akan menghapus seluruh detail log terlebih dahulu, lalu menghapus nota ${uiState.nota.kodeNota}.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteNota()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Hapus") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Batal") }
+            }
+        )
+    }
+
+    uiState.message?.let { msg ->
+        AlertDialog(
+            onDismissRequest = onClearMessage,
+            title = { Text("Informasi Nota") },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = onClearMessage) { Text("Tutup") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun TeliLockBannerIfAny(uiState: TeliFormUiState) {
+    val ext = LocalKayuColors.current
+    if (uiState.isLocked) {
+        Surface(
+            color = ext.systemGreen.copy(alpha = 0.14f),
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, ext.systemGreen.copy(alpha = 0.4f), MaterialTheme.shapes.medium)
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Lock, contentDescription = "Terkunci", tint = ext.systemGreen)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "Nota telah tercatat di pusat data perusahaan dan TERKUNCI PENUH untuk menjaga integritas audit pabrik.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    } else if (!uiState.validation.isCompleteForServer) {
+        Surface(
+            color = ext.systemOrange.copy(alpha = 0.14f),
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, ext.systemOrange.copy(alpha = 0.4f), MaterialTheme.shapes.medium)
+        ) {
+            Text(
+                text = "Isian bertanda (*) wajib lengkap sebelum dikirim ke pusat data: ${uiState.validation.missingFields.joinToString(", ")}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(12.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TeliMasterCard(
+    uiState: TeliFormUiState,
+    onPickSupplier: () -> Unit,
+    onUpdateHeader: (tgl: String?, lokasi: String?, gudang: String?, asal: String?) -> Unit
+) {
+    val nota = uiState.nota
+    val locked = uiState.isLocked
+
+    AppleSectionCard(title = "Data Master Penerimaan") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text("NO. NOTA (AUTO)", style = MaterialTheme.typography.labelSmall)
+                Text(
+                    text = nota.kodeNota,
+                    style = TabularNumberStyle.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = MaterialTheme.typography.titleLarge.fontSize
+                    ),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            NotaSyncBadge(status = nota.syncStatus)
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        RequiredFieldLabel("Supplier (Urutan Tersering)")
+        Spacer(modifier = Modifier.height(4.dp))
+        OutlinedButton(
+            onClick = onPickSupplier,
+            enabled = !locked,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("pick_supplier_button")
+        ) {
+            Text(
+                text = nota.namaSup.ifBlank { "Pilih Supplier..." },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Pilih Supplier")
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        RequiredFieldLabel("Penerima / Gudang")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AppHelpers.GUDANG_OPTIONS.forEach { g ->
+                FilterChip(
+                    selected = nota.gudang.equals(g, ignoreCase = true),
+                    onClick = { if (!locked) onUpdateHeader(null, null, g, null) },
+                    enabled = !locked,
+                    label = { Text(g) }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
+                RequiredFieldLabel("Tanggal (yyyy-MM-dd)")
+                OutlinedTextField(
+                    value = nota.tgl,
+                    onValueChange = { if (!locked) onUpdateHeader(it, null, null, null) },
+                    enabled = !locked,
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("teli_tgl_input")
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                RequiredFieldLabel("Lokasi Penerimaan")
+                OutlinedTextField(
+                    value = nota.lokasi,
+                    onValueChange = { if (!locked) onUpdateHeader(null, it, null, null) },
+                    enabled = !locked,
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("teli_lokasi_input")
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        RequiredFieldLabel("Asal Kayu")
+        OutlinedTextField(
+            value = nota.asal,
+            onValueChange = { if (!locked) onUpdateHeader(null, null, null, it) },
+            enabled = !locked,
+            singleLine = true,
+            placeholder = { Text("Otomatis dari transaksi supplier sebelumnya") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("teli_asal_input")
+        )
+    }
+}
+
+@Composable
+private fun TeliAddKayuButtonsRow(
+    isLocked: Boolean,
+    onAddKayu: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        AppHelpers.JENIS_KAYU_OPTIONS.forEach { kayu ->
+            Button(
+                onClick = { onAddKayu(kayu) },
+                enabled = !isLocked,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("add_${kayu.lowercase()}_button")
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = "Tambah $kayu", modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(kayu, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeliLogListPanel(
+    logs: List<KayuLogEntity>,
+    isLocked: Boolean,
+    onRemoveLog: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AppleSectionCard(title = "Detail Batang Log (${logs.size} Pcs)", modifier = modifier) {
+        if (logs.isEmpty()) {
+            Text(
+                text = "Belum ada detail kayu log. Tekan +Bayur, +Mahoni, atau +Jati.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                itemsIndexed(logs, key = { idx, item -> "${item.kodeLog}_$idx" }) { index, log ->
+                    TeliLogRowCard(
+                        index = index,
+                        log = log,
+                        isLocked = isLocked,
+                        onDelete = { onRemoveLog(index) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeliLogRowCard(
+    index: Int,
+    log: KayuLogEntity,
+    isLocked: Boolean,
+    onDelete: () -> Unit
+) {
+    val ext = LocalKayuColors.current
+    val bg = if (index % 2 == 0) ext.zebraEven else ext.zebraOdd
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .border(1.dp, ext.hairlineDivider.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "${log.kodeLog} • ${log.kayu} (${log.tipeLog})",
+                    style = TabularNumberStyle.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = MaterialTheme.typography.bodyMedium.fontSize
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Text(
+                text = "P: ${AppHelpers.formatDecimalId(log.panjang, 2)} | D: ${AppHelpers.formatDecimalId(log.diameter, 4)} | CBM: ${AppHelpers.formatDecimalId(log.cbmLog, 3)}",
+                style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = "BC: ${log.nomerBarcode} • ${AppHelpers.formatRupiahId(log.rpBeli)}",
+                style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                color = ext.textSecondary
+            )
+        }
+        if (!isLocked) {
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("delete_log_$index")
+            ) {
+                Icon(Icons.Rounded.Delete, contentDescription = "Hapus log", tint = ext.systemRed)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeliSummaryAndActions(
+    uiState: TeliFormUiState,
+    onSaveLocal: () -> Unit,
+    onSyncOnline: () -> Unit,
+    onPrint: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val nota = uiState.nota
+    val ext = LocalKayuColors.current
+
+    AppleSectionCard(title = "Ringkasan & Audit") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text("Total Pcs", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                Text(
+                    text = "${AppHelpers.formatIntId(nota.jmlPcs)} btg",
+                    style = TabularNumberStyle.copy(fontWeight = FontWeight.Bold, fontSize = MaterialTheme.typography.titleMedium.fontSize)
+                )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Total Volume", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                Text(
+                    text = "${AppHelpers.formatDecimalId(nota.totalCbm, 3)} m³",
+                    style = TabularNumberStyle.copy(fontWeight = FontWeight.Bold, fontSize = MaterialTheme.typography.titleMedium.fontSize),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text("Total Harga", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                Text(
+                    text = AppHelpers.formatRupiahId(nota.totalRp),
+                    style = TabularNumberStyle.copy(fontWeight = FontWeight.Bold, fontSize = MaterialTheme.typography.titleMedium.fontSize),
+                    color = ext.teakAmber
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (!uiState.isLocked) {
+                OutlinedButton(
+                    onClick = onSaveLocal,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("save_local_button")
+                ) {
+                    Icon(Icons.Rounded.Save, contentDescription = "Simpan Sementara", modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Simpan", maxLines = 1)
+                }
+
+                Button(
+                    onClick = onSyncOnline,
+                    enabled = !uiState.isSyncing,
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .height(48.dp)
+                        .testTag("sync_lock_button")
+                ) {
+                    if (uiState.isSyncing) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    } else {
+                        Icon(Icons.Rounded.CloudUpload, contentDescription = "Kirim & Kunci", modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Text("Kirim & Kunci", maxLines = 1)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onPrint,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("print_nota_button")
+            ) {
+                Icon(Icons.Rounded.Print, contentDescription = "Cetak Nota", modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Print Thermal / A4", maxLines = 1)
+            }
+            if (!uiState.isLocked) {
+                OutlinedButton(
+                    onClick = onDelete,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.systemRed),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("delete_nota_button")
+                ) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Hapus Nota")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Hapus")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SupplierPickerDialog(
+    suppliers: List<SupplierEntity>,
+    query: String,
+    canLoadMore: Boolean,
+    isLoading: Boolean,
+    errorMessage: String?,
+    onQueryChange: (String) -> Unit,
+    onLoadMore: () -> Unit,
+    onRefresh: () -> Unit,
+    onSelect: (SupplierEntity) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val ext = LocalKayuColors.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Pilih Supplier", style = MaterialTheme.typography.titleLarge)
+                IconButton(
+                    onClick = onRefresh,
+                    enabled = !isLoading,
+                    modifier = Modifier.testTag("refresh_suppliers_button")
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Muat ulang daftar supplier")
+                }
+            }
+        },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    label = { Text("Cari nama supplier...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (isLoading) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                when {
+                    suppliers.isEmpty() && isLoading -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text("Memuat data supplier terakhir...", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    suppliers.isEmpty() -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = errorMessage ?: "Data supplier belum tersedia.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ext.textSecondary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(onClick = onRefresh) {
+                                Text("Muat Ulang Supplier")
+                            }
+                        }
+                    }
+                    else -> {
+                        LazyColumn(modifier = Modifier.height(260.dp)) {
+                            itemsIndexed(suppliers, key = { _, s -> s.idSup }) { _, sup ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onSelect(sup) }
+                                        .padding(vertical = 10.dp, horizontal = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "${sup.namaSup} (${sup.kodeSup3Digit})",
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    val metaParts = listOfNotNull(
+                                        sup.lastLokasi.takeIf { it.isNotBlank() }?.let { "Lokasi: $it" },
+                                        sup.lastAsal.takeIf { it.isNotBlank() }?.let { "Asal: $it" }
+                                    )
+                                    if (metaParts.isNotEmpty()) {
+                                        Text(
+                                            text = metaParts.joinToString(" • "),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ext.textSecondary
+                                        )
+                                    }
+                                }
+                                HorizontalDivider()
+                            }
+                            if (canLoadMore) {
+                                item {
+                                    TextButton(
+                                        onClick = onLoadMore,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("Muat 7 Supplier Berikutnya...")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Tutup") }
+        }
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AddLogDialog(
+    kayu: String,
+    onLookupPrice: suspend (String) -> Double,
+    onConfirm: (tipeLog: String, p: Double, d: Double, rpBeli: Double) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedTipe by remember { mutableStateOf("A5") }
+    var panjangText by remember { mutableStateOf("2.60") }
+    var diameterText by remember { mutableStateOf("24.0000") }
+    var hargaText by remember { mutableStateOf("0") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(selectedTipe, kayu) {
+        val histPrice = onLookupPrice(selectedTipe)
+        if (histPrice > 0.0) {
+            hargaText = histPrice.toLong().toString()
+        }
+    }
+
+    val pVal = panjangText.replace(",", ".").toDoubleOrNull() ?: 0.0
+    val dVal = diameterText.replace(",", ".").toDoubleOrNull() ?: 0.0
+    val previewCbm = AppHelpers.calculateCbmLog(pVal, dVal)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Tambah Kayu $kayu") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RequiredFieldLabel("Tipe Log (A2 – A10)")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AppHelpers.TIPE_LOG_OPTIONS.forEach { tipe ->
+                        FilterChip(
+                            selected = selectedTipe == tipe,
+                            onClick = { selectedTipe = tipe },
+                            label = { Text(tipe) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = panjangText,
+                    onValueChange = { panjangText = it },
+                    label = { Text("Panjang P (2 desimal) *") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = diameterText,
+                    onValueChange = { diameterText = it },
+                    label = { Text("Diameter D (4 desimal) *") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = hargaText,
+                    onValueChange = { hargaText = it },
+                    label = { Text("Harga Beli (Rp)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "Estimasi CBM: ${AppHelpers.formatDecimalId(previewCbm, 3)} m³",
+                    style = TabularNumberStyle.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (errorText != null) {
+                    Text(errorText!!, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val p = panjangText.replace(",", ".").toDoubleOrNull() ?: 0.0
+                val d = diameterText.replace(",", ".").toDoubleOrNull() ?: 0.0
+                val rp = hargaText.replace(",", ".").toDoubleOrNull() ?: 0.0
+                if (p <= 0.0 || d <= 0.0) {
+                    errorText = "Panjang dan Diameter wajib bernilai positif."
+                } else {
+                    onConfirm(selectedTipe, p, d, rp)
+                }
+            }) {
+                Text("Tambah Log")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Batal") }
+        }
+    )
+}
+
+@Composable
+private fun PrintOptionsDialog(
+    uiState: TeliFormUiState,
+    companyAddress: String,
+    btStatusMessage: String?,
+    onPrintThermal58: () -> Unit,
+    onPrintThermal80: () -> Unit,
+    onPrintA4: () -> Unit,
+    onSendBluetooth: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var btMac by remember { mutableStateOf("") }
+    var btPermissionGranted by remember { mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.S) }
+
+    val btLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        btPermissionGranted = granted
+        if (granted && btMac.isNotBlank()) {
+            onSendBluetooth(btMac.trim())
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Cetak Dokumen Nota") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Pilih format cetak resmi atau struk thermal lapangan:",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Button(onClick = onPrintThermal58, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    Icon(Icons.Rounded.ReceiptLong, contentDescription = "Struk 58mm")
+                    Spacer(Modifier.width(8.dp))
+                    Text("Struk Thermal 58mm (PDF/Print)")
+                }
+                Button(onClick = onPrintThermal80, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    Icon(Icons.Rounded.ReceiptLong, contentDescription = "Struk 80mm")
+                    Spacer(Modifier.width(8.dp))
+                    Text("Struk Thermal 80mm (PDF/Print)")
+                }
+                OutlinedButton(onClick = onPrintA4, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    Icon(Icons.Rounded.Description, contentDescription = "Arsip A4")
+                    Spacer(Modifier.width(8.dp))
+                    Text("Dokumen Resmi Arsip Kantor (A4)")
+                }
+                HorizontalDivider()
+                OutlinedTextField(
+                    value = btMac,
+                    onValueChange = { btMac = it },
+                    label = { Text("MAC Printer Bluetooth (opsional)") },
+                    placeholder = { Text("Contoh: 00:11:22:33:44:55") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !btPermissionGranted) {
+                            btLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+                        } else if (btMac.isNotBlank()) {
+                            onSendBluetooth(btMac.trim())
+                        }
+                    },
+                    enabled = btMac.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
+                    Icon(Icons.Rounded.Bluetooth, contentDescription = "Kirim ESC/POS")
+                    Spacer(Modifier.width(8.dp))
+                    Text("Kirim Langsung ESC/POS Bluetooth")
+                }
+                if (!btStatusMessage.isNullOrBlank()) {
+                    Text(btStatusMessage, style = MaterialTheme.typography.labelMedium)
+                }
+                Text(
+                    text = AppHelpers.buildThermalReceiptText(uiState.nota, uiState.logs, companyAddress, 32),
+                    style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .padding(8.dp)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Tutup") }
+        }
+    )
+}
+
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Preview Teli Form Screen",
+    showBackground = true,
+    showSystemUi = true
+)
+@Composable
+private fun TeliFormScreenPreview() {
+    com.example.ui.theme.KayuKaranganyarTheme {
+        TeliFormScreen(
+            notaLocalId = 0L,
+            initialKayu = "Bayur",
+            session = ActiveUserSession(
+                isLoggedIn = true,
+                nama = "Budi Teli",
+                nik = "TL01",
+                permPenerimaan = true
+            ),
+            config = SessionAndConfigEntity(),
+            connectionState = DatabaseHelpers.ConnectionProbeResult(
+                routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                detailMessage = "Terkoneksi (LAN)"
+            ),
+            onHomeClick = {},
+            onLogoutClick = {},
+            onBackToList = {}
+        )
+    }
+}
+

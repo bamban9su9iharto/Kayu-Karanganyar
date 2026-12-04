@@ -1,0 +1,282 @@
+package com.example.data.local
+
+import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+/**
+ * Status sinkronisasi & penguncian audit nota:
+ * - LOCAL_DRAFT: Masih tersimpan di SQLite lokal (isian * belum lengkap atau belum di-sync), bebas diedit/dihapus.
+ * - READY_TO_SYNC: Isian * sudah lengkap di lokal dan siap dikirim ke MySQL, masih bebas diedit/dihapus.
+ * - SYNCED_LOCKED: Berhasil disinkronkan ke server MySQL -> TERKUNCI PENUH (tidak dapat diubah/dihapus).
+ */
+enum class SyncStatus {
+    LOCAL_DRAFT,
+    READY_TO_SYNC,
+    SYNCED_LOCKED
+}
+
+/**
+ * Tabel konfigurasi non-kredensial lokal (alamat perusahaan, nama admin operasional,
+ * dan stempel waktu tiket Port Knocking WAN 8 jam).
+ * CATATAN KEAMANAN: Dilarang keras menyimpan user_id login, password, atau salinan
+ * tabel login_app.mlebu di SQLite.
+ */
+@Entity(tableName = "session_and_config")
+data class SessionAndConfigEntity(
+    @PrimaryKey val id: Int = 1,
+    val lastWanKnockEpochMs: Long = 0L,
+    val alamatPerusahaan: String = "PT Pijar Sukma — Karanganyar",
+    val adminPenjualan: String = "",
+    val adminTeliKayu: String = "",
+    val adminTeliPapan: String = ""
+)
+
+/**
+ * Cache daftar supplier agar ComboBox dapat menampilkan data per 7 baris secara cepat
+ * dan tetap berfungsi saat offline, diurutkan berdasarkan frekuensi pengiriman 1 tahun terakhir.
+ */
+@Entity(tableName = "suppliers")
+data class SupplierEntity(
+    @PrimaryKey val idSup: Long,
+    val namaSup: String,
+    val kodeSup3Digit: String,
+    val lastLokasi: String,
+    val lastAsal: String,
+    val frequencyRank: Int
+)
+
+/**
+ * Cache daftar periode Bulan + Tahun dari produksi.sepekan beserta tanggal min/max
+ * serta mapping tanggal ke nomor minggu (w53) dan nama hari.
+ */
+@Entity(tableName = "sepekan_periods")
+data class SepekanPeriodEntity(
+    @PrimaryKey val wulan: String,
+    val tglAwal: String,
+    val tglAkhir: String,
+    val sortOrder: Int
+)
+
+/**
+ * Tabel master penerimaan kayu log (produksi.kayu_masuk) di SQLite lokal.
+ * Mendukung alur Insert/Modified lokal dan mengunci nota setelah Sync Online ke MySQL.
+ */
+@Entity(tableName = "kayu_masuk")
+data class KayuMasukEntity(
+    @PrimaryKey(autoGenerate = true) val localId: Long = 0L,
+    val serverId: Long? = null,
+    val kodeNota: String,
+    val tgl: String, // Format yyyy-MM-dd
+    val weekNumber: Int,
+    val hariLabel: String, // Format dd/MM Hari
+    val wulanLabel: String, // Format Bulan Tahun
+    val idSup: Long,
+    val namaSup: String,
+    val kodeSup3Digit: String,
+    val lokasi: String,
+    val gudang: String, // KARANG ANYAR atau KECAPI
+    val asal: String,
+    val adminTeli: String,
+    val jmlPcs: Int = 0,
+    val totalCbm: Double = 0.0,
+    val totalRp: Double = 0.0,
+    val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT,
+    val lastSyncError: String? = null,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Tabel detail kayu log per batang (produksi.kayu_log) yang terhubung ke KayuMasukEntity.
+ */
+@Entity(
+    tableName = "kayu_log",
+    foreignKeys = [
+        ForeignKey(
+            entity = KayuMasukEntity::class,
+            parentColumns = ["localId"],
+            childColumns = ["notaLocalId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["notaLocalId"])]
+)
+data class KayuLogEntity(
+    @PrimaryKey(autoGenerate = true) val localId: Long = 0L,
+    val serverId: Long? = null,
+    val notaLocalId: Long,
+    val idMasukServer: Long? = null,
+    val kodeLog: String,
+    val nomerBarcode: String,
+    val kayu: String, // Bayur, Mahoni, atau Jati
+    val tipeLog: String, // A2 .. A10
+    val panjang: Double, // Meter, 2 digit desimal
+    val diameter: Double, // Cm, 4 digit desimal
+    val cbmLog: Double, // Kalkulasi otomatis
+    val rpBeli: Double, // Harga satuan per m3 atau per log sesuai histori
+    val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT
+)
+
+/**
+ * Entitas pencatatan operasional untuk modul Papan, Galaran, MDF, Rebusan,
+ * dan Penjualan agar semua menu dashboard mendukung sinkronisasi MySQL,
+ * filter periode bulanan, dan audit lock.
+ */
+@Entity(
+    tableName = "module_notes",
+    indices = [Index(value = ["moduleType", "tanggal"])]
+)
+data class ModuleNoteEntity(
+    @PrimaryKey(autoGenerate = true) val localId: Long = 0L,
+    val serverId: Long? = null,
+    val moduleType: String, // MDF_MASUK, REBUSAN, PENJUALAN_KAYU, PENJUALAN_PAPAN, PENJUALAN_MDF
+    val kodeDokumen: String,
+    val tanggal: String,
+    val pihakTerkait: String,
+    val spesifikasi: String,
+    val jumlah: Double,
+    val satuan: String, // Palet, Lembar, m3, Batch
+    val nilaiRp: Double,
+    val catatan: String,
+    val operatorNama: String,
+    val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT,
+    val lastSyncError: String? = null,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Tabel master palet penerimaan galaran (produksi.papan_palet + produksi.sepekan + ringkasan d)
+ * di SQLite lokal untuk tampilan HAS-Grid setara Penerimaan Kayu.
+ */
+@Entity(
+    tableName = "galaran_palet",
+    indices = [Index(value = ["tglPalet", "kodePalet"])]
+)
+data class GalaranPaletEntity(
+    @PrimaryKey(autoGenerate = true) val localId: Long = 0L,
+    val serverId: Long? = null, // id_detail (a.id_palet / b.ID)
+    val kodePalet: String, // b.kode
+    val tglPalet: String, // b.tgl_palet (yyyy-MM-dd)
+    val namaDisplay: String = "", // concat(b.kode, ..., d.jml, ..., b.admin)
+    val bulan: String = "", // upper(c.bulan)
+    val wk: Int = 1, // c.wk
+    val wik: String = "", // c.wik
+    val wln: String = "01", // lpad(c.bln, 2, "0")
+    val hariLabel: String = "", // dd/MM Hari
+    val admin: String = "", // b.admin
+    val jmlPcs: Int = 0, // d.jml
+    val totalCbm: Double = 0.0, // d.cbm
+    val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT,
+    val lastSyncError: String? = null,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Tabel detail papan/lembar galaran (produksi.papan_graji dengan kayu='galaran' dan id_jual=0).
+ */
+@Entity(
+    tableName = "galaran_graji",
+    foreignKeys = [
+        ForeignKey(
+            entity = GalaranPaletEntity::class,
+            parentColumns = ["localId"],
+            childColumns = ["paletLocalId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["paletLocalId"])]
+)
+data class GalaranItemEntity(
+    @PrimaryKey(autoGenerate = true) val localId: Long = 0L,
+    val serverId: Long? = null, // a.ID
+    val paletLocalId: Long,
+    val idPaletServer: Long? = null, // a.id_palet
+    val kodePapan: String, // a.kode_papan
+    val tValue: Double = 0.0, // a.T
+    val la: Double = 0.0, // a.LA
+    val lb: Double = 0.0, // a.LB
+    val ta: Double = 0.0, // a.TA
+    val tb: Double = 0.0, // a.TB
+    val hargaRibuan: Double = 0.0, // round(a.harga/1000)
+    val ukuran: String = "", // p_jadi x l_jadi x t_jadi
+    val cbm: Double = 0.0, // round(a.volum, 3)
+    val kayu: String = "galaran", // a.kayu
+    val urutU1: Int = 0, // round(replace(a.kode_papan, b.kode, ""))
+    val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT
+)
+
+/**
+ * 3 sub-kategori filter untuk modul Penerimaan Papan (`produksi.papan_graji` dengan `a.kayu <> 'galaran'`).
+ */
+enum class PapanSubType(val key: String, val label: String) {
+    BASAH("BASAH", "Papan Basah"),
+    KERING("KERING", "Papan Kering"),
+    SIAP_PAKAI("SIAP_PAKAI", "Papan Siap Pakai")
+}
+
+/**
+ * Tabel master palet/oven penerimaan papan (`produksi.papan_palet`, `produksi.papan_oven`, `produksi.sepekan`)
+ * di SQLite lokal untuk tampilan HAS-Grid dengan filter sub-tipe Papan Basah / Kering / Siap Pakai.
+ */
+@Entity(
+    tableName = "papan_palet",
+    indices = [Index(value = ["papanType", "tglFilter", "kode"])]
+)
+data class PapanPaletEntity(
+    @PrimaryKey(autoGenerate = true) val localId: Long = 0L,
+    val serverId: Long? = null, // id_detail (id_palet untuk BASAH/SIAP_PAKAI, id_oven untuk KERING)
+    val papanType: String, // BASAH, KERING, SIAP_PAKAI
+    val kode: String, // b.kode / b.nama (oven) / d.kode
+    val tglFilter: String, // tanggal range query (`tgl_palet` yyyy-MM-dd)
+    val tglDisplay: String, // `b.tgl_palet` / `b.tgl_keluar` / `d.tgl_palet`
+    val namaDisplay: String = "",
+    val bulan: String = "", // upper(c.bulan)
+    val wk: Int = 1, // c.wk
+    val wik: String = "", // c.wik
+    val wln: String = "01", // lpad(c.bln, 2, "0")
+    val hariLabel: String = "", // dd/MM Hari
+    val admin: String = "",
+    val jmlPcs: Int = 0,
+    val totalCbm: Double = 0.0,
+    val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT,
+    val lastSyncError: String? = null,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Tabel detail papan gergajian (`produksi.papan_graji` dengan `a.kayu <> 'galaran'` dan `a.id_jual = 0`).
+ */
+@Entity(
+    tableName = "papan_graji",
+    foreignKeys = [
+        ForeignKey(
+            entity = PapanPaletEntity::class,
+            parentColumns = ["localId"],
+            childColumns = ["paletLocalId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["paletLocalId"])]
+)
+data class PapanItemEntity(
+    @PrimaryKey(autoGenerate = true) val localId: Long = 0L,
+    val serverId: Long? = null, // a.ID
+    val paletLocalId: Long,
+    val idDetailServer: Long? = null, // id_detail
+    val idOvenServer: Long? = null, // a.id_oven
+    val kodePapan: String, // a.kode_papan
+    val tValue: Double = 0.0, // a.T
+    val la: Double = 0.0, // a.LA
+    val lb: Double = 0.0, // a.LB
+    val ta: Double = 0.0, // a.TA
+    val tb: Double = 0.0, // a.TB
+    val hargaRibuan: Double = 0.0, // round(a.harga/1000)
+    val ukuran: String = "", // p_jadi x l_jadi x t_jadi
+    val cbm: Double = 0.0, // round(a.volum, 3)
+    val kayu: String = "", // a.kayu
+    val urutU1: Int = 0, // round(replace(a.kode_papan, kode_palet, ""))
+    val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT
+)
+
+

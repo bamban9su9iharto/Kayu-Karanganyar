@@ -1,0 +1,6 @@
+{
+  "name": "Kayu Karanganyar",
+  "description": "Aplikasi operasional teli kayu log PT Pijar Sukma dengan HAS-Grid, SQLite-MySQL Smart Sync (LAN/WAN Port Knocking), dan asisten AI Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

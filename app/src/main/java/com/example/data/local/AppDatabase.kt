@@ -1,0 +1,354 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.TypeConverter
+import androidx.room.TypeConverters
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * Konverter enum SyncStatus untuk penyimpanan aman di SQLite Room.
+ */
+class KayuTypeConverters {
+    @TypeConverter
+    fun fromSyncStatus(status: SyncStatus): String = status.name
+
+    @TypeConverter
+    fun toSyncStatus(value: String): SyncStatus =
+        runCatching { SyncStatus.valueOf(value) }.getOrDefault(SyncStatus.LOCAL_DRAFT)
+}
+
+@Dao
+interface SessionDao {
+    @Query("SELECT * FROM session_and_config WHERE id = 1")
+    fun observeConfig(): Flow<SessionAndConfigEntity?>
+
+    @Query("SELECT * FROM session_and_config WHERE id = 1")
+    suspend fun getConfig(): SessionAndConfigEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertConfig(config: SessionAndConfigEntity)
+
+    @Query("UPDATE session_and_config SET lastWanKnockEpochMs = :epochMs WHERE id = 1")
+    suspend fun updateWanKnockTimestamp(epochMs: Long)
+}
+
+@Dao
+interface SupplierDao {
+    @Query("SELECT * FROM suppliers ORDER BY frequencyRank ASC, namaSup ASC")
+    fun observeAllSuppliers(): Flow<List<SupplierEntity>>
+
+    @Query("SELECT * FROM suppliers ORDER BY frequencyRank ASC, namaSup ASC LIMIT :limit OFFSET :offset")
+    suspend fun getSuppliersPaged(limit: Int, offset: Int): List<SupplierEntity>
+
+    @Query("SELECT * FROM suppliers WHERE namaSup LIKE '%' || :query || '%' OR kodeSup3Digit LIKE '%' || :query || '%' ORDER BY frequencyRank ASC LIMIT :limit")
+    suspend fun searchSuppliers(query: String, limit: Int): List<SupplierEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSuppliers(items: List<SupplierEntity>)
+
+    @Query("DELETE FROM suppliers")
+    suspend fun clearSuppliers()
+
+    @androidx.room.Transaction
+    suspend fun replaceAllSuppliers(items: List<SupplierEntity>) {
+        clearSuppliers()
+        upsertSuppliers(items)
+    }
+
+    @Query("SELECT * FROM sepekan_periods ORDER BY sortOrder ASC")
+    fun observePeriods(): Flow<List<SepekanPeriodEntity>>
+
+    @Query("SELECT * FROM sepekan_periods ORDER BY sortOrder ASC")
+    suspend fun getPeriods(): List<SepekanPeriodEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPeriods(periods: List<SepekanPeriodEntity>)
+}
+
+@Dao
+interface TimberDao {
+    @Query(
+        """
+        SELECT * FROM kayu_masuk
+        WHERE (:tglAwal = '' OR tgl >= :tglAwal) AND (:tglAkhir = '' OR tgl <= :tglAkhir)
+        ORDER BY tgl DESC, kodeNota DESC, localId DESC
+        """
+    )
+    fun observeNotasInRange(tglAwal: String, tglAkhir: String): Flow<List<KayuMasukEntity>>
+
+    @Query("SELECT * FROM kayu_masuk WHERE localId = :localId")
+    fun observeNotaById(localId: Long): Flow<KayuMasukEntity?>
+
+    @Query("SELECT * FROM kayu_masuk WHERE localId = :localId")
+    suspend fun getNotaById(localId: Long): KayuMasukEntity?
+
+    @Query("SELECT * FROM kayu_masuk WHERE serverId = :serverId LIMIT 1")
+    suspend fun getNotaByServerId(serverId: Long): KayuMasukEntity?
+
+    @Query("SELECT * FROM kayu_masuk WHERE syncStatus != 'SYNCED_LOCKED' ORDER BY updatedAtMs ASC")
+    suspend fun getPendingNotas(): List<KayuMasukEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertNota(nota: KayuMasukEntity): Long
+
+    @Update
+    suspend fun updateNota(nota: KayuMasukEntity)
+
+    @Query("DELETE FROM kayu_masuk WHERE localId = :localId AND syncStatus != 'SYNCED_LOCKED'")
+    suspend fun deleteUnlockedNota(localId: Long): Int
+
+    @Query("SELECT * FROM kayu_log WHERE notaLocalId = :notaLocalId ORDER BY kayu ASC, CASE WHEN tipeLog = 'A10' THEN 1 ELSE 0 END ASC, tipeLog ASC, localId ASC")
+    fun observeLogsForNota(notaLocalId: Long): Flow<List<KayuLogEntity>>
+
+    @Query("SELECT * FROM kayu_log WHERE notaLocalId = :notaLocalId ORDER BY kayu ASC, CASE WHEN tipeLog = 'A10' THEN 1 ELSE 0 END ASC, tipeLog ASC, localId ASC")
+    suspend fun getLogsForNota(notaLocalId: Long): List<KayuLogEntity>
+
+    @Query("SELECT * FROM kayu_log")
+    fun observeAllLogs(): Flow<List<KayuLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLog(log: KayuLogEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLogs(logs: List<KayuLogEntity>)
+
+    @Query("DELETE FROM kayu_log WHERE localId = :logLocalId AND syncStatus != 'SYNCED_LOCKED'")
+    suspend fun deleteUnlockedLog(logLocalId: Long): Int
+
+    @Query("DELETE FROM kayu_log WHERE notaLocalId = :notaLocalId AND syncStatus != 'SYNCED_LOCKED'")
+    suspend fun deleteUnlockedLogsForNota(notaLocalId: Long): Int
+
+    @Query("SELECT MAX(CAST(SUBSTR(kodeLog, 2) AS INTEGER)) FROM kayu_log WHERE SUBSTR(kodeLog, 1, 1) = :initial AND LENGTH(kodeLog) = 5")
+    suspend fun getMaxKodeLogSeq(initial: String): Int?
+
+    @Query("SELECT rpBeli FROM kayu_log l INNER JOIN kayu_masuk m ON l.notaLocalId = m.localId WHERE l.kayu = :kayu AND l.tipeLog = :tipeLog AND m.idSup = :idSup ORDER BY m.tgl DESC, l.localId DESC LIMIT 1")
+    suspend fun getLastLocalHarga(kayu: String, tipeLog: String, idSup: Long): Double?
+}
+
+@Dao
+interface ModuleNoteDao {
+    @Query("SELECT * FROM module_notes WHERE moduleType = :moduleType ORDER BY tanggal DESC, kodeDokumen DESC, localId DESC")
+    fun observeByModule(moduleType: String): Flow<List<ModuleNoteEntity>>
+
+    @Query(
+        """
+        SELECT * FROM module_notes
+        WHERE moduleType = :moduleType
+          AND (:tglAwal = '' OR tanggal >= :tglAwal)
+          AND (:tglAkhir = '' OR tanggal <= :tglAkhir)
+        ORDER BY tanggal DESC, kodeDokumen DESC, localId DESC
+        """
+    )
+    fun observeByModuleInRange(
+        moduleType: String,
+        tglAwal: String,
+        tglAkhir: String
+    ): Flow<List<ModuleNoteEntity>>
+
+    @Query("SELECT * FROM module_notes WHERE localId = :localId LIMIT 1")
+    suspend fun getById(localId: Long): ModuleNoteEntity?
+
+    @Query("SELECT * FROM module_notes WHERE moduleType = :moduleType AND serverId = :serverId LIMIT 1")
+    suspend fun getByServerId(moduleType: String, serverId: Long): ModuleNoteEntity?
+
+    @Query("SELECT * FROM module_notes WHERE moduleType = :moduleType AND serverId IS NOT NULL")
+    suspend fun getAllWithServerId(moduleType: String): List<ModuleNoteEntity>
+
+    @Query("SELECT * FROM module_notes WHERE moduleType = :moduleType AND syncStatus != 'SYNCED_LOCKED' ORDER BY updatedAtMs ASC")
+    suspend fun getPendingByModule(moduleType: String): List<ModuleNoteEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(note: ModuleNoteEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(notes: List<ModuleNoteEntity>)
+
+    @Query("DELETE FROM module_notes WHERE localId = :localId AND syncStatus != 'SYNCED_LOCKED'")
+    suspend fun deleteUnlocked(localId: Long): Int
+}
+
+@Dao
+interface GalaranDao {
+    @Query(
+        """
+        SELECT * FROM galaran_palet
+        WHERE (:tglAwal = '' OR tglPalet >= :tglAwal) AND (:tglAkhir = '' OR tglPalet <= :tglAkhir)
+        ORDER BY tglPalet DESC, wk DESC, kodePalet DESC, localId DESC
+        """
+    )
+    fun observePaletsInRange(tglAwal: String, tglAkhir: String): Flow<List<GalaranPaletEntity>>
+
+    @Query("SELECT * FROM galaran_graji ORDER BY urutU1 ASC, kodePapan ASC, localId ASC")
+    fun observeAllItems(): Flow<List<GalaranItemEntity>>
+
+    @Query("SELECT * FROM galaran_palet WHERE localId = :localId LIMIT 1")
+    suspend fun getPaletById(localId: Long): GalaranPaletEntity?
+
+    @Query("SELECT * FROM galaran_palet WHERE serverId IS NOT NULL")
+    suspend fun getAllWithServerId(): List<GalaranPaletEntity>
+
+    @Query("SELECT * FROM galaran_palet WHERE syncStatus != 'SYNCED_LOCKED' ORDER BY updatedAtMs ASC")
+    suspend fun getPendingPalets(): List<GalaranPaletEntity>
+
+    @Query("SELECT * FROM galaran_graji WHERE paletLocalId = :paletLocalId ORDER BY urutU1 ASC, kodePapan ASC, localId ASC")
+    suspend fun getItemsForPalet(paletLocalId: Long): List<GalaranItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPalet(palet: GalaranPaletEntity): Long
+
+    @Update
+    suspend fun updatePalet(palet: GalaranPaletEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertItems(items: List<GalaranItemEntity>)
+
+    @Query("DELETE FROM galaran_graji WHERE paletLocalId = :paletLocalId")
+    suspend fun deleteItemsForPalet(paletLocalId: Long)
+
+    @Query("DELETE FROM galaran_graji WHERE paletLocalId = :paletLocalId AND syncStatus != 'SYNCED_LOCKED'")
+    suspend fun deleteUnlockedItemsForPalet(paletLocalId: Long): Int
+
+    @Query("DELETE FROM galaran_palet WHERE localId = :localId AND syncStatus != 'SYNCED_LOCKED'")
+    suspend fun deleteUnlockedPalet(localId: Long): Int
+
+    @androidx.room.Transaction
+    suspend fun replaceSyncedPaletsBatch(entries: List<Pair<GalaranPaletEntity, List<GalaranItemEntity>>>) {
+        for ((palet, items) in entries) {
+            val savedId = if (palet.localId > 0L) {
+                updatePalet(palet)
+                deleteItemsForPalet(palet.localId)
+                palet.localId
+            } else {
+                insertPalet(palet)
+            }
+            if (items.isNotEmpty()) {
+                insertItems(items.map { it.copy(localId = 0L, paletLocalId = savedId) })
+            }
+        }
+    }
+}
+
+@Dao
+interface PapanDao {
+    @Query(
+        """
+        SELECT * FROM papan_palet
+        WHERE papanType = :papanType
+          AND (:tglAwal = '' OR tglFilter >= :tglAwal)
+          AND (:tglAkhir = '' OR tglFilter <= :tglAkhir)
+        ORDER BY tglDisplay DESC, wk DESC, kode DESC, localId DESC
+        """
+    )
+    fun observePaletsInRange(
+        papanType: String,
+        tglAwal: String,
+        tglAkhir: String
+    ): Flow<List<PapanPaletEntity>>
+
+    @Query("SELECT * FROM papan_graji ORDER BY urutU1 ASC, kodePapan ASC, localId ASC")
+    fun observeAllItems(): Flow<List<PapanItemEntity>>
+
+    @Query("SELECT * FROM papan_palet WHERE localId = :localId LIMIT 1")
+    suspend fun getPaletById(localId: Long): PapanPaletEntity?
+
+    @Query("SELECT * FROM papan_palet WHERE papanType = :papanType AND syncStatus != 'SYNCED_LOCKED' ORDER BY updatedAtMs ASC")
+    suspend fun getPendingPalets(papanType: String): List<PapanPaletEntity>
+
+    @Query("SELECT * FROM papan_graji WHERE paletLocalId = :paletLocalId ORDER BY urutU1 ASC, kodePapan ASC, localId ASC")
+    suspend fun getItemsForPalet(paletLocalId: Long): List<PapanItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPalet(palet: PapanPaletEntity): Long
+
+    @Update
+    suspend fun updatePalet(palet: PapanPaletEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertItems(items: List<PapanItemEntity>)
+
+    @Query("DELETE FROM papan_graji WHERE paletLocalId = :paletLocalId AND syncStatus != 'SYNCED_LOCKED'")
+    suspend fun deleteUnlockedItemsForPalet(paletLocalId: Long): Int
+
+    @Query("DELETE FROM papan_palet WHERE localId = :localId AND syncStatus != 'SYNCED_LOCKED'")
+    suspend fun deleteUnlockedPalet(localId: Long): Int
+
+    @Query(
+        """
+        DELETE FROM papan_palet
+        WHERE papanType = :papanType
+          AND syncStatus = 'SYNCED_LOCKED'
+          AND (:tglAwal = '' OR tglFilter >= :tglAwal)
+          AND (:tglAkhir = '' OR tglFilter <= :tglAkhir)
+        """
+    )
+    suspend fun deleteSyncedPaletsInRange(
+        papanType: String,
+        tglAwal: String,
+        tglAkhir: String
+    )
+
+    @androidx.room.Transaction
+    suspend fun replaceSyncedPaletsInRange(
+        papanType: String,
+        tglAwal: String,
+        tglAkhir: String,
+        entries: List<Pair<PapanPaletEntity, List<PapanItemEntity>>>
+    ) {
+        deleteSyncedPaletsInRange(papanType, tglAwal, tglAkhir)
+        for ((palet, items) in entries) {
+            val savedId = insertPalet(palet.copy(localId = 0L, papanType = papanType))
+            if (items.isNotEmpty()) {
+                insertItems(items.map { it.copy(localId = 0L, paletLocalId = savedId) })
+            }
+        }
+    }
+}
+
+@Database(
+    entities = [
+        SessionAndConfigEntity::class,
+        SupplierEntity::class,
+        SepekanPeriodEntity::class,
+        KayuMasukEntity::class,
+        KayuLogEntity::class,
+        ModuleNoteEntity::class,
+        GalaranPaletEntity::class,
+        GalaranItemEntity::class,
+        PapanPaletEntity::class,
+        PapanItemEntity::class
+    ],
+    version = 6,
+    exportSchema = false
+)
+@TypeConverters(KayuTypeConverters::class)
+abstract class AppDatabase : RoomDatabase() {
+    abstract fun sessionDao(): SessionDao
+    abstract fun supplierDao(): SupplierDao
+    abstract fun timberDao(): TimberDao
+    abstract fun moduleNoteDao(): ModuleNoteDao
+    abstract fun galaranDao(): GalaranDao
+    abstract fun papanDao(): PapanDao
+
+    companion object {
+        @Volatile
+        private var INSTANCE: AppDatabase? = null
+
+        fun getInstance(context: Context): AppDatabase {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: Room.databaseBuilder(
+                    context.applicationContext,
+                    AppDatabase::class.java,
+                    "kayu_karanganyar.db"
+                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+            }
+        }
+    }
+}

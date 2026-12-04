@@ -1,0 +1,713 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.AppDatabase
+import com.example.data.local.GalaranItemEntity
+import com.example.data.local.GalaranPaletEntity
+import com.example.data.local.ModuleNoteEntity
+import com.example.data.local.PapanItemEntity
+import com.example.data.local.PapanPaletEntity
+import com.example.data.local.PapanSubType
+import com.example.data.local.SepekanPeriodEntity
+import com.example.data.local.SessionAndConfigEntity
+import com.example.data.repository.ActiveUserSession
+import com.example.data.repository.AuthAndSettingsRepository
+import com.example.data.repository.GalaranPaletWithItems
+import com.example.data.repository.NotaWithLogs
+import com.example.data.repository.PapanPaletWithItems
+import com.example.data.repository.TimberProofReport
+import com.example.data.repository.TimberRepository
+import com.example.helpers.DatabaseHelpers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+sealed interface LoginUiState {
+    data object Idle : LoginUiState
+    data class Progress(val stepMessage: String) : LoginUiState
+    data object Success : LoginUiState
+    data class Error(val message: String) : LoginUiState
+}
+
+sealed interface ChangePasswordUiState {
+    data object Idle : ChangePasswordUiState
+    data object Loading : ChangePasswordUiState
+    data class Success(val message: String) : ChangePasswordUiState
+    data class Error(val message: String) : ChangePasswordUiState
+}
+
+sealed interface TimberProofUiState {
+    data object Idle : TimberProofUiState
+    data object Loading : TimberProofUiState
+    data class Success(val report: TimberProofReport) : TimberProofUiState
+    data class Error(val routeDetail: String, val message: String) : TimberProofUiState
+}
+
+/**
+ * ViewModel utama untuk Dashboard, Sesi Login/Ganti Password murni MySQL, Pengaturan,
+ * Status Jaringan (LAN/WAN + Knocking), Daftar Kayu Log (HAS-Grid),
+ * dan modul operasional Papan/Galaran/MDF/Rebusan/Penjualan.
+ */
+class MainAppViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val db = AppDatabase.getInstance(application)
+    val authRepository = AuthAndSettingsRepository(application, db.sessionDao())
+    val timberRepository = TimberRepository(
+        application,
+        db.sessionDao(),
+        db.supplierDao(),
+        db.timberDao(),
+        db.moduleNoteDao(),
+        db.galaranDao(),
+        db.papanDao()
+    )
+
+    val sessionState: StateFlow<ActiveUserSession> = authRepository.activeSessionFlow
+
+    val configState: StateFlow<SessionAndConfigEntity> = authRepository.configFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SessionAndConfigEntity())
+
+    private val _connectionState = MutableStateFlow(
+        DatabaseHelpers.ConnectionProbeResult(
+            routeMode = DatabaseHelpers.NetworkRouteMode.OFFLINE,
+            activeIpAddress = null,
+            knockTicketRemainingMs = 0L,
+            detailMessage = "Memeriksa jaringan..."
+        )
+    )
+    val connectionState: StateFlow<DatabaseHelpers.ConnectionProbeResult> = _connectionState.asStateFlow()
+
+    private val _loginState = MutableStateFlow<LoginUiState>(LoginUiState.Idle)
+    val loginState: StateFlow<LoginUiState> = _loginState.asStateFlow()
+
+    private val _changePasswordState = MutableStateFlow<ChangePasswordUiState>(ChangePasswordUiState.Idle)
+    val changePasswordState: StateFlow<ChangePasswordUiState> = _changePasswordState.asStateFlow()
+
+    private val _timberProofState = MutableStateFlow<TimberProofUiState>(TimberProofUiState.Idle)
+    val timberProofState: StateFlow<TimberProofUiState> = _timberProofState.asStateFlow()
+
+    private val _showProofDialog = MutableStateFlow(false)
+    val showProofDialog: StateFlow<Boolean> = _showProofDialog.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    val periodsState: StateFlow<List<SepekanPeriodEntity>> = timberRepository.periodsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _selectedPeriod = MutableStateFlow<SepekanPeriodEntity?>(null)
+    val selectedPeriod: StateFlow<SepekanPeriodEntity?> = _selectedPeriod.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val notasWithLogsState: StateFlow<List<NotaWithLogs>> = _selectedPeriod
+        .flatMapLatest { period ->
+            timberRepository.observeNotasWithLogs(
+                tglAwal = period?.tglAwal.orEmpty(),
+                tglAkhir = period?.tglAkhir.orEmpty()
+            )
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _activeModuleType = MutableStateFlow("REBUSAN")
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val moduleNotesState: StateFlow<List<ModuleNoteEntity>> = combine(
+        _activeModuleType,
+        _selectedPeriod
+    ) { moduleType, period ->
+        Triple(moduleType, period?.tglAwal.orEmpty(), period?.tglAkhir.orEmpty())
+    }.flatMapLatest { (moduleType, tglAwal, tglAkhir) ->
+        timberRepository.observeModuleNotes(moduleType, tglAwal, tglAkhir)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val galaranWithItemsState: StateFlow<List<GalaranPaletWithItems>> = _selectedPeriod
+        .flatMapLatest { period ->
+            timberRepository.observeGalaranWithItems(
+                tglAwal = period?.tglAwal.orEmpty(),
+                tglAkhir = period?.tglAkhir.orEmpty()
+            )
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _selectedPapanType = MutableStateFlow(PapanSubType.BASAH)
+    val selectedPapanType: StateFlow<PapanSubType> = _selectedPapanType.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val papanWithItemsState: StateFlow<List<PapanPaletWithItems>> = combine(
+        _selectedPapanType,
+        _selectedPeriod
+    ) { papanType, period ->
+        papanType to period
+    }.flatMapLatest { (papanType, period) ->
+        timberRepository.observePapanWithItems(
+            papanType = papanType,
+            tglAwal = period?.tglAwal.orEmpty(),
+            tglAkhir = period?.tglAkhir.orEmpty()
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _isProbingNetwork = MutableStateFlow(false)
+    val isProbingNetwork: StateFlow<Boolean> = _isProbingNetwork.asStateFlow()
+
+    private val _isRefreshingList = MutableStateFlow(false)
+    val isRefreshingList: StateFlow<Boolean> = _isRefreshingList.asStateFlow()
+
+    private val _isRefreshingModule = MutableStateFlow(false)
+    val isRefreshingModule: StateFlow<Boolean> = _isRefreshingModule.asStateFlow()
+
+    private val _isRefreshingGalaran = MutableStateFlow(false)
+    val isRefreshingGalaran: StateFlow<Boolean> = _isRefreshingGalaran.asStateFlow()
+
+    private val _isRefreshingPapan = MutableStateFlow(false)
+    val isRefreshingPapan: StateFlow<Boolean> = _isRefreshingPapan.asStateFlow()
+
+    private var moduleRefreshJob: Job? = null
+    private var galaranRefreshJob: Job? = null
+    private var papanRefreshJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            authRepository.ensureInitialConfigReady()
+            refreshConnectionProbe()
+            startAutomaticAccessRenewalLoop()
+        }
+    }
+
+    /**
+     * Menjamin perpanjangan akses jaringan berjalan otomatis sebelum batas 8 jam (diperbarui pada 7 jam 30 menit)
+     * secara senyap di latar belakang tanpa diketahui pengguna.
+     */
+    private fun startAutomaticAccessRenewalLoop() {
+        viewModelScope.launch {
+            while (isActive) {
+                val msUntilRenewal = authRepository.millisUntilNextWanRenewal()
+                if (msUntilRenewal <= 0L) {
+                    _connectionState.value = authRepository.ensureAutoRenewIfNeeded()
+                    // Jika perangkat masih offline atau baru saja diperbarui, tunggu interval aman sebelum cek ulang
+                    val nextWait = authRepository.millisUntilNextWanRenewal().coerceAtLeast(5L * 60L * 1000L)
+                    delay(minOf(nextWait, 15L * 60L * 1000L))
+                } else {
+                    // Bangun minimal setiap 15 menit agar waktu tidur perangkat tetap terhitung akurat
+                    delay(minOf(msUntilRenewal, 15L * 60L * 1000L))
+                }
+            }
+        }
+    }
+
+    /**
+     * Dipanggil otomatis saat aplikasi kembali dibuka dari latar belakang (ON_RESUME)
+     * untuk memastikan masa akses 8 jam segera diperbarui bila hampir habis.
+     */
+    fun ensureConnectionReadyOnResume() {
+        viewModelScope.launch {
+            _connectionState.value = authRepository.ensureAutoRenewIfNeeded()
+        }
+    }
+
+    fun clearBanner() {
+        _statusBanner.value = null
+    }
+
+    fun resetLoginState() {
+        _loginState.value = LoginUiState.Idle
+    }
+
+    fun resetChangePasswordState() {
+        _changePasswordState.value = ChangePasswordUiState.Idle
+    }
+
+    fun refreshConnectionProbe() {
+        viewModelScope.launch {
+            _isProbingNetwork.value = true
+            _connectionState.value = authRepository.probeConnection()
+            _isProbingNetwork.value = false
+        }
+    }
+
+    fun login(userId: String, password: String) {
+        viewModelScope.launch {
+            _loginState.value = LoginUiState.Progress("Menghubungkan ke server perusahaan...")
+            val result = authRepository.loginDirectMySql(
+                userIdInput = userId,
+                passwordInput = password,
+                onStepProgress = { stepMsg ->
+                    _loginState.value = LoginUiState.Progress(stepMsg)
+                }
+            )
+            _connectionState.value = authRepository.probeConnection()
+            if (result.isSuccess) {
+                _loginState.value = LoginUiState.Success
+                runTimberProofCheck(openDialog = true)
+                loadInitialPeriodsAndSuppliers()
+            } else {
+                _loginState.value = LoginUiState.Error(
+                    result.exceptionOrNull()?.message ?: "Login gagal."
+                )
+            }
+        }
+    }
+
+    /**
+     * Menjalankan pembuktian live query `produksi.kayu_log` langsung ke MySQL (tanpa SQLite)
+     * dan menampilkan hasilnya pada popup pesan otomatis atau saat tombol uji ulang ditekan.
+     */
+    fun runTimberProofCheck(openDialog: Boolean = true) {
+        viewModelScope.launch {
+            if (openDialog) {
+                _showProofDialog.value = true
+            }
+            _timberProofState.value = TimberProofUiState.Loading
+            val probe = authRepository.probeConnection()
+            _connectionState.value = probe
+            val proofRes = authRepository.fetchTimberLogProofDirectMySql()
+            if (proofRes.isSuccess) {
+                _timberProofState.value = TimberProofUiState.Success(proofRes.getOrThrow())
+            } else {
+                _timberProofState.value = TimberProofUiState.Error(
+                    routeDetail = probe.detailMessage,
+                    message = proofRes.exceptionOrNull()?.message ?: "Gagal memuat ringkasan data kayu."
+                )
+            }
+        }
+    }
+
+    fun dismissProofDialog() {
+        _showProofDialog.value = false
+    }
+
+    fun changePassword(oldPassword: String, newPassword: String, confirmPassword: String) {
+        viewModelScope.launch {
+            _changePasswordState.value = ChangePasswordUiState.Loading
+            val res = authRepository.changePasswordDirectMySql(oldPassword, newPassword, confirmPassword)
+            if (res.isSuccess) {
+                _changePasswordState.value = ChangePasswordUiState.Success(
+                    res.getOrDefault("Kata sandi berhasil diperbarui.")
+                )
+            } else {
+                _changePasswordState.value = ChangePasswordUiState.Error(
+                    res.exceptionOrNull()?.message ?: "Gagal memperbarui kata sandi."
+                )
+            }
+        }
+    }
+
+    fun logout() {
+        authRepository.logout()
+        _loginState.value = LoginUiState.Idle
+        _timberProofState.value = TimberProofUiState.Idle
+        _showProofDialog.value = false
+        _statusBanner.value = "Anda telah keluar dari aplikasi."
+    }
+
+    fun loadSettings() {
+        viewModelScope.launch {
+            authRepository.loadSettingsFromServer()
+            _connectionState.value = authRepository.probeConnection()
+        }
+    }
+
+    fun saveSettings(
+        alamat: String,
+        adminPenjualan: String,
+        adminTeliKayu: String,
+        adminTeliPapan: String
+    ) {
+        viewModelScope.launch {
+            val res = authRepository.saveSettings(
+                alamat = alamat,
+                adminPenjualan = adminPenjualan,
+                adminTeliKayu = adminTeliKayu,
+                adminTeliPapan = adminTeliPapan
+            )
+            _statusBanner.value = res.getOrNull() ?: res.exceptionOrNull()?.message
+        }
+    }
+
+    private suspend fun loadInitialPeriodsAndSuppliers() {
+        val periodRes = timberRepository.refreshSepekanPeriods()
+        val list = periodRes.getOrDefault(emptyList())
+        if (_selectedPeriod.value == null && list.isNotEmpty()) {
+            _selectedPeriod.value = list.first()
+        }
+        timberRepository.refreshSuppliers()
+        _selectedPeriod.value?.let { p ->
+            timberRepository.refreshTimberListFromServer(p.tglAwal, p.tglAkhir)
+        }
+    }
+
+    fun selectPeriod(period: SepekanPeriodEntity) {
+        _selectedPeriod.value = period
+        refreshTimberList()
+    }
+
+    fun refreshTimberList() {
+        viewModelScope.launch {
+            _isRefreshingList.value = true
+            _connectionState.value = authRepository.probeConnection()
+            var period = _selectedPeriod.value
+            if (period == null || periodsState.value.isEmpty()) {
+                val periodRes = timberRepository.refreshSepekanPeriods()
+                val list = periodRes.getOrDefault(emptyList())
+                if (_selectedPeriod.value == null && list.isNotEmpty()) {
+                    _selectedPeriod.value = list.first()
+                    period = _selectedPeriod.value
+                }
+            }
+            val activePeriod = period
+            if (activePeriod != null) {
+                val res = timberRepository.refreshTimberListFromServer(activePeriod.tglAwal, activePeriod.tglAkhir)
+                if (res.isFailure) {
+                    _statusBanner.value = "Menampilkan data yang tersimpan di perangkat."
+                }
+            }
+            _isRefreshingList.value = false
+        }
+    }
+
+    fun syncAllReadyNotas() {
+        viewModelScope.launch {
+            _isRefreshingList.value = true
+            _connectionState.value = authRepository.probeConnection()
+            val (ok, fail) = timberRepository.syncAllReadyNotas()
+            _statusBanner.value = when {
+                ok == 0 && fail == 0 -> "Semua nota yang lengkap sudah terkirim dan terkunci."
+                fail == 0 -> "$ok nota berhasil dikirim ke server & dikunci."
+                else -> "$ok nota terkirim & terkunci, $fail nota masih tersimpan aman di perangkat."
+            }
+            _isRefreshingList.value = false
+        }
+    }
+
+    fun observeModuleNotes(moduleType: String, tglAwal: String = "", tglAkhir: String = "") =
+        timberRepository.observeModuleNotes(moduleType, tglAwal, tglAkhir)
+
+    fun openOperationalModule(moduleType: String) {
+        _activeModuleType.value = moduleType
+        refreshModuleNotes(moduleType)
+    }
+
+    fun selectPeriodForModule(period: SepekanPeriodEntity, moduleType: String) {
+        _activeModuleType.value = moduleType
+        _selectedPeriod.value = period
+        refreshModuleNotes(moduleType)
+    }
+
+    fun refreshModuleNotes(moduleType: String) {
+        _activeModuleType.value = moduleType
+        moduleRefreshJob?.cancel()
+        moduleRefreshJob = viewModelScope.launch {
+            _isRefreshingModule.value = true
+            try {
+                var period = _selectedPeriod.value
+                if (period == null || periodsState.value.isEmpty()) {
+                    val periodRes = timberRepository.refreshSepekanPeriods()
+                    val list = periodRes.getOrDefault(emptyList())
+                    if (_selectedPeriod.value == null && list.isNotEmpty()) {
+                        _selectedPeriod.value = list.first()
+                        period = _selectedPeriod.value
+                    }
+                }
+                val res = timberRepository.refreshModuleNotesFromServer(
+                    moduleType = moduleType,
+                    tglAwal = period?.tglAwal.orEmpty(),
+                    tglAkhir = period?.tglAkhir.orEmpty()
+                )
+                if (res.isSuccess) {
+                    val info = res.getOrThrow()
+                    if (!info.tableMatched) {
+                        _statusBanner.value = "Menampilkan data lokal (tabel modul belum tersedia di server)."
+                    }
+                } else {
+                    _statusBanner.value = "Menampilkan data yang tersimpan di perangkat."
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _statusBanner.value = "Menampilkan data yang tersimpan di perangkat."
+            } finally {
+                _isRefreshingModule.value = false
+            }
+        }
+    }
+
+    fun saveModuleNote(note: ModuleNoteEntity) {
+        viewModelScope.launch {
+            val res = timberRepository.saveModuleNote(note)
+            _statusBanner.value = if (res.isSuccess) {
+                val saved = res.getOrThrow()
+                if (saved.syncStatus == com.example.data.local.SyncStatus.READY_TO_SYNC) {
+                    "Catatan tersimpan di perangkat dan siap dikirim."
+                } else {
+                    "Catatan tersimpan sebagai draf (lengkapi tanggal, pihak, dan jumlah)."
+                }
+            } else {
+                res.exceptionOrNull()?.message
+            }
+        }
+    }
+
+    fun lockModuleNoteOnline(note: ModuleNoteEntity) {
+        viewModelScope.launch {
+            _isRefreshingModule.value = true
+            _connectionState.value = authRepository.probeConnection()
+            val res = timberRepository.lockModuleNoteAfterServerCheck(note)
+            _statusBanner.value = if (res.isSuccess) {
+                "Catatan ${note.kodeDokumen} berhasil dikirim ke server & terkunci."
+            } else {
+                res.exceptionOrNull()?.message
+            }
+            _isRefreshingModule.value = false
+        }
+    }
+
+    fun syncAllReadyModuleNotes(moduleType: String) {
+        viewModelScope.launch {
+            _isRefreshingModule.value = true
+            _connectionState.value = authRepository.probeConnection()
+            val (ok, fail) = timberRepository.syncAllReadyModuleNotes(moduleType)
+            _statusBanner.value = when {
+                ok == 0 && fail == 0 -> "Semua catatan yang lengkap sudah terkirim dan terkunci."
+                fail == 0 -> "$ok catatan berhasil dikirim ke server & dikunci."
+                else -> "$ok catatan terkirim & terkunci, $fail catatan masih tersimpan aman di perangkat."
+            }
+            _isRefreshingModule.value = false
+        }
+    }
+
+    fun deleteModuleNote(localId: Long) {
+        viewModelScope.launch {
+            val res = timberRepository.deleteModuleNote(localId)
+            _statusBanner.value = if (res.isSuccess) {
+                "Catatan lokal berhasil dihapus."
+            } else {
+                res.exceptionOrNull()?.message
+            }
+        }
+    }
+
+    // --- Penerimaan Galaran (`produksi.papan_graji` + `produksi.papan_palet`) ---
+
+    fun openGalaranModule() {
+        refreshGalaranList()
+    }
+
+    fun selectPeriodForGalaran(period: SepekanPeriodEntity) {
+        _selectedPeriod.value = period
+        refreshGalaranList()
+    }
+
+    fun refreshGalaranList() {
+        galaranRefreshJob?.cancel()
+        galaranRefreshJob = viewModelScope.launch {
+            _isRefreshingGalaran.value = true
+            try {
+                var period = _selectedPeriod.value
+                if (period == null || periodsState.value.isEmpty()) {
+                    val periodRes = timberRepository.refreshSepekanPeriods()
+                    val list = periodRes.getOrDefault(emptyList())
+                    if (_selectedPeriod.value == null && list.isNotEmpty()) {
+                        _selectedPeriod.value = list.first()
+                        period = _selectedPeriod.value
+                    }
+                }
+                val activePeriod = period
+                if (activePeriod != null) {
+                    val res = timberRepository.refreshGalaranFromServer(
+                        tglAwal = activePeriod.tglAwal,
+                        tglAkhir = activePeriod.tglAkhir
+                    )
+                    if (res.isFailure) {
+                        _statusBanner.value = "Menampilkan data galaran yang tersimpan di perangkat."
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _statusBanner.value = "Menampilkan data galaran yang tersimpan di perangkat."
+            } finally {
+                _isRefreshingGalaran.value = false
+            }
+        }
+    }
+
+    fun saveGalaranPalet(
+        palet: GalaranPaletEntity,
+        items: List<GalaranItemEntity>,
+        syncAfterSave: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val saveRes = timberRepository.saveLocalGalaranPalet(palet, items)
+            if (saveRes.isFailure) {
+                _statusBanner.value = saveRes.exceptionOrNull()?.message
+                return@launch
+            }
+            val saved = saveRes.getOrThrow()
+            if (syncAfterSave) {
+                _isRefreshingGalaran.value = true
+                _connectionState.value = authRepository.probeConnection()
+                val syncRes = timberRepository.syncGalaranPaletToMySql(saved.localId)
+                _statusBanner.value = if (syncRes.isSuccess) {
+                    "Palet ${saved.kodePalet} berhasil dikirim ke server & dikunci."
+                } else {
+                    syncRes.exceptionOrNull()?.message ?: "Data tersimpan aman di perangkat."
+                }
+                _isRefreshingGalaran.value = false
+            } else {
+                _statusBanner.value = if (saved.syncStatus == com.example.data.local.SyncStatus.READY_TO_SYNC) {
+                    "Palet ${saved.kodePalet} tersimpan & siap dikirim."
+                } else {
+                    "Palet ${saved.kodePalet} tersimpan sebagai draf."
+                }
+            }
+        }
+    }
+
+    fun syncAllReadyGalaran() {
+        viewModelScope.launch {
+            _isRefreshingGalaran.value = true
+            _connectionState.value = authRepository.probeConnection()
+            val (ok, fail) = timberRepository.syncAllReadyGalaranPalets()
+            _statusBanner.value = when {
+                ok == 0 && fail == 0 -> "Semua palet galaran yang lengkap sudah terkirim dan terkunci."
+                fail == 0 -> "$ok palet galaran berhasil dikirim ke server & dikunci."
+                else -> "$ok palet galaran terkirim & terkunci, $fail palet masih tersimpan aman di perangkat."
+            }
+            _isRefreshingGalaran.value = false
+        }
+    }
+
+    fun deleteGalaranPalet(localId: Long) {
+        viewModelScope.launch {
+            val res = timberRepository.deleteLocalGalaranPalet(localId)
+            _statusBanner.value = if (res.isSuccess) {
+                "Palet galaran lokal berhasil dihapus."
+            } else {
+                res.exceptionOrNull()?.message
+            }
+        }
+    }
+
+    // --- Penerimaan Papan (`Papan Basah`, `Papan Kering`, `Papan Siap Pakai`) ---
+
+    fun openPapanModule() {
+        refreshPapanList()
+    }
+
+    fun selectPapanType(type: PapanSubType) {
+        if (_selectedPapanType.value != type) {
+            _selectedPapanType.value = type
+        }
+        refreshPapanList()
+    }
+
+    fun selectPeriodForPapan(period: SepekanPeriodEntity) {
+        _selectedPeriod.value = period
+        refreshPapanList()
+    }
+
+    fun refreshPapanList() {
+        val activeType = _selectedPapanType.value
+        papanRefreshJob?.cancel()
+        papanRefreshJob = viewModelScope.launch {
+            _isRefreshingPapan.value = true
+            try {
+                var period = _selectedPeriod.value
+                if (period == null || periodsState.value.isEmpty()) {
+                    val periodRes = timberRepository.refreshSepekanPeriods()
+                    val list = periodRes.getOrDefault(emptyList())
+                    if (_selectedPeriod.value == null && list.isNotEmpty()) {
+                        _selectedPeriod.value = list.first()
+                        period = _selectedPeriod.value
+                    }
+                }
+                val activePeriod = period
+                if (activePeriod != null) {
+                    val res = timberRepository.refreshPapanFromServer(
+                        papanType = activeType,
+                        tglAwal = activePeriod.tglAwal,
+                        tglAkhir = activePeriod.tglAkhir
+                    )
+                    if (res.isFailure) {
+                        _statusBanner.value = "Menampilkan data ${activeType.label.lowercase()} yang tersimpan di perangkat."
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _statusBanner.value = "Menampilkan data ${activeType.label.lowercase()} yang tersimpan di perangkat."
+            } finally {
+                _isRefreshingPapan.value = false
+            }
+        }
+    }
+
+    fun savePapanPalet(
+        palet: PapanPaletEntity,
+        items: List<PapanItemEntity>,
+        syncAfterSave: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val saveRes = timberRepository.saveLocalPapanPalet(palet, items)
+            if (saveRes.isFailure) {
+                _statusBanner.value = saveRes.exceptionOrNull()?.message
+                return@launch
+            }
+            val saved = saveRes.getOrThrow()
+            if (syncAfterSave) {
+                _isRefreshingPapan.value = true
+                _connectionState.value = authRepository.probeConnection()
+                val syncRes = timberRepository.syncPapanPaletToMySql(saved.localId)
+                _statusBanner.value = if (syncRes.isSuccess) {
+                    "Palet ${saved.kode} berhasil dikirim ke server & dikunci."
+                } else {
+                    syncRes.exceptionOrNull()?.message ?: "Data tersimpan aman di perangkat."
+                }
+                _isRefreshingPapan.value = false
+            } else {
+                _statusBanner.value = if (saved.syncStatus == com.example.data.local.SyncStatus.READY_TO_SYNC) {
+                    "Palet ${saved.kode} tersimpan & siap dikirim."
+                } else {
+                    "Palet ${saved.kode} tersimpan sebagai draf."
+                }
+            }
+        }
+    }
+
+    fun syncAllReadyPapan() {
+        val activeType = _selectedPapanType.value
+        viewModelScope.launch {
+            _isRefreshingPapan.value = true
+            _connectionState.value = authRepository.probeConnection()
+            val (ok, fail) = timberRepository.syncAllReadyPapanPalets(activeType)
+            _statusBanner.value = when {
+                ok == 0 && fail == 0 -> "Semua palet ${activeType.label.lowercase()} yang lengkap sudah terkirim dan terkunci."
+                fail == 0 -> "$ok palet ${activeType.label.lowercase()} berhasil dikirim ke server & dikunci."
+                else -> "$ok palet terkirim & terkunci, $fail palet masih tersimpan aman di perangkat."
+            }
+            _isRefreshingPapan.value = false
+        }
+    }
+
+    fun deletePapanPalet(localId: Long) {
+        viewModelScope.launch {
+            val res = timberRepository.deleteLocalPapanPalet(localId)
+            _statusBanner.value = if (res.isSuccess) {
+                "Palet papan lokal berhasil dihapus."
+            } else {
+                res.exceptionOrNull()?.message
+            }
+        }
+    }
+}
