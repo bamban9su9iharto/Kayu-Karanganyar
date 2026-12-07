@@ -51,7 +51,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.local.ModuleNoteEntity
+import com.example.data.local.PenjualanEntity
+import com.example.data.local.PenjualanJenis
 import com.example.data.local.SepekanPeriodEntity
 import com.example.data.local.SyncStatus
 import com.example.data.repository.ActiveUserSession
@@ -65,90 +66,74 @@ import com.example.ui.theme.LocalKayuColors
 import com.example.ui.theme.TabularNumberStyle
 
 /**
- * Layar operasional untuk modul Penerimaan MDF, Aktivitas Rebusan,
- * serta Penjualan/Pemakaian Kayu, Papan, dan MDF dengan filter per bulan (`produksi.sepekan`),
- * sinkronisasi MySQL online, penyimpanan SQLite lokal, dan penguncian audit.
+ * Layar khusus modul Penjualan / Pemakaian Kayu Log, Papan, dan MDF
+ * menggunakan entitas `PenjualanEntity` dan query MySQL terpisah serta filter bulanan (`produksi.sepekan`).
  */
 @Composable
-fun OperationalModuleScreen(
-    moduleType: String,
+fun PenjualanListScreen(
+    jenisPenjualan: String,
     moduleTitle: String,
     session: ActiveUserSession,
     connectionState: DatabaseHelpers.ConnectionProbeResult,
     periods: List<SepekanPeriodEntity>,
     selectedPeriod: SepekanPeriodEntity?,
-    notes: List<ModuleNoteEntity>,
+    items: List<PenjualanEntity>,
     isRefreshing: Boolean,
     onSelectPeriod: (SepekanPeriodEntity) -> Unit,
     onRefresh: () -> Unit,
     onSyncAllReady: () -> Unit,
-    onSaveNote: (ModuleNoteEntity) -> Unit,
-    onLockNote: (ModuleNoteEntity) -> Unit,
-    onDeleteNote: (Long) -> Unit,
+    onSaveItem: (PenjualanEntity) -> Unit,
+    onLockItem: (PenjualanEntity) -> Unit,
+    onDeleteItem: (Long) -> Unit,
     onHomeClick: () -> Unit,
     onLogoutClick: () -> Unit
 ) {
     BackHandler { onHomeClick() }
 
-    OperationalModuleContent(
-        moduleType = moduleType,
+    PenjualanListContent(
+        jenisPenjualan = jenisPenjualan,
         moduleTitle = moduleTitle,
         session = session,
         connectionState = connectionState,
         periods = periods,
         selectedPeriod = selectedPeriod,
-        notes = notes,
+        items = items,
         isRefreshing = isRefreshing,
         onSelectPeriod = onSelectPeriod,
         onRefresh = onRefresh,
         onSyncAllReady = onSyncAllReady,
-        onSaveNote = onSaveNote,
-        onLockNote = onLockNote,
-        onDeleteNote = onDeleteNote,
+        onSaveItem = onSaveItem,
+        onLockItem = onLockItem,
+        onDeleteItem = onDeleteItem,
         onHomeClick = onHomeClick,
         onLogoutClick = onLogoutClick
     )
 }
 
 @Composable
-private fun OperationalModuleContent(
-    moduleType: String,
+private fun PenjualanListContent(
+    jenisPenjualan: String,
     moduleTitle: String,
     session: ActiveUserSession,
     connectionState: DatabaseHelpers.ConnectionProbeResult,
     periods: List<SepekanPeriodEntity>,
     selectedPeriod: SepekanPeriodEntity?,
-    notes: List<ModuleNoteEntity>,
+    items: List<PenjualanEntity>,
     isRefreshing: Boolean,
     onSelectPeriod: (SepekanPeriodEntity) -> Unit,
     onRefresh: () -> Unit,
     onSyncAllReady: () -> Unit,
-    onSaveNote: (ModuleNoteEntity) -> Unit,
-    onLockNote: (ModuleNoteEntity) -> Unit,
-    onDeleteNote: (Long) -> Unit,
+    onSaveItem: (PenjualanEntity) -> Unit,
+    onLockItem: (PenjualanEntity) -> Unit,
+    onDeleteItem: (Long) -> Unit,
     onHomeClick: () -> Unit,
     onLogoutClick: () -> Unit
 ) {
     var periodMenuExpanded by remember { mutableStateOf(false) }
     var showFormDialog by remember { mutableStateOf(false) }
-    var activeEditingNote by remember { mutableStateOf<ModuleNoteEntity?>(null) }
+    var activeEditingItem by remember { mutableStateOf<PenjualanEntity?>(null) }
     val ext = LocalKayuColors.current
-
-    val defaultUnit = when (moduleType) {
-        "MDF_MASUK" -> "Palet"
-        "PENJUALAN_MDF" -> "Lembar"
-        "REBUSAN" -> "Batch"
-        else -> "m³"
-    }
-
-    val defaultPrefix = when (moduleType) {
-        "MDF_MASUK" -> "MDF"
-        "REBUSAN" -> "RBS"
-        "PENJUALAN_KAYU" -> "JLK"
-        "PENJUALAN_PAPAN" -> "JLP"
-        "PENJUALAN_MDF" -> "JLM"
-        else -> moduleType.take(3).uppercase()
-    }
+    val jenisMeta = remember(jenisPenjualan) { PenjualanJenis.fromKey(jenisPenjualan) }
 
     Column(
         modifier = Modifier
@@ -157,7 +142,7 @@ private fun OperationalModuleContent(
     ) {
         KayuTopBar(
             title = moduleTitle,
-            subtitle = "Operasional PT Pijar Sukma",
+            subtitle = "Penjualan PT Pijar Sukma",
             showHomeButton = true,
             isLoggedIn = session.isLoggedIn,
             connectionState = connectionState,
@@ -204,9 +189,9 @@ private fun OperationalModuleContent(
                             onClick = onSyncAllReady,
                             modifier = Modifier
                                 .height(48.dp)
-                                .testTag("module_sync_all_button")
+                                .testTag("penjualan_sync_all_button")
                         ) {
-                            Icon(Icons.Rounded.CloudSync, contentDescription = "Kirim Semua Data")
+                            Icon(Icons.Rounded.CloudSync, contentDescription = "Kirim Semua Data Penjualan")
                             Spacer(Modifier.width(6.dp))
                             Text("Kirim Data")
                         }
@@ -214,20 +199,20 @@ private fun OperationalModuleContent(
                             onClick = onRefresh,
                             modifier = Modifier
                                 .size(48.dp)
-                                .testTag("module_refresh_button")
+                                .testTag("penjualan_refresh_button")
                         ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = "Muat ulang data modul")
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Muat ulang data penjualan")
                         }
                         Button(
                             onClick = {
-                                activeEditingNote = null
+                                activeEditingItem = null
                                 showFormDialog = true
                             },
                             modifier = Modifier
                                 .height(48.dp)
-                                .testTag("module_add_button")
+                                .testTag("penjualan_add_button")
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Tambah Catatan")
+                            Icon(Icons.Rounded.Add, contentDescription = "Tambah Penjualan")
                             Spacer(Modifier.width(6.dp))
                             Text("Tambah")
                         }
@@ -251,9 +236,9 @@ private fun OperationalModuleContent(
                                 onClick = onRefresh,
                                 modifier = Modifier
                                     .size(48.dp)
-                                    .testTag("module_refresh_button")
+                                    .testTag("penjualan_refresh_button")
                             ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Muat ulang data modul")
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Muat ulang data penjualan")
                             }
                         }
                         Row(
@@ -265,23 +250,23 @@ private fun OperationalModuleContent(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
-                                    .testTag("module_sync_all_button")
+                                    .testTag("penjualan_sync_all_button")
                             ) {
-                                Icon(Icons.Rounded.CloudSync, contentDescription = "Kirim Semua Data")
+                                Icon(Icons.Rounded.CloudSync, contentDescription = "Kirim Semua Data Penjualan")
                                 Spacer(Modifier.width(6.dp))
                                 Text("Kirim Data", maxLines = 1)
                             }
                             Button(
                                 onClick = {
-                                    activeEditingNote = null
+                                    activeEditingItem = null
                                     showFormDialog = true
                                 },
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
-                                    .testTag("module_add_button")
+                                    .testTag("penjualan_add_button")
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = "Tambah Catatan")
+                                Icon(Icons.Rounded.Add, contentDescription = "Tambah Penjualan")
                                 Spacer(Modifier.width(6.dp))
                                 Text("+ Tambah", maxLines = 1)
                             }
@@ -291,13 +276,12 @@ private fun OperationalModuleContent(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                val scopedNotes = remember(notes, moduleType) {
-                    notes.filter { it.moduleType == moduleType }
+                val scopedItems = remember(items, jenisPenjualan) {
+                    items.filter { it.jenisPenjualan == jenisPenjualan }
                 }
 
-                // Ringkasan Bulanan
-                val totalQty = remember(scopedNotes) { scopedNotes.sumOf { it.jumlah } }
-                val totalRp = remember(scopedNotes) { scopedNotes.sumOf { it.nilaiRp } }
+                val totalQty = remember(scopedItems) { scopedItems.sumOf { it.jumlah } }
+                val totalRp = remember(scopedItems) { scopedItems.sumOf { it.nilaiRp } }
                 val monthLabel = selectedPeriod?.wulan ?: "Periode Aktif"
 
                 Surface(
@@ -319,7 +303,7 @@ private fun OperationalModuleContent(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${scopedNotes.size} Catatan • ${AppHelpers.formatDecimalId(totalQty, 2)} $defaultUnit • ${AppHelpers.formatRupiahId(totalRp)}",
+                            text = "${scopedItems.size} Catatan • ${AppHelpers.formatDecimalId(totalQty, 2)} ${jenisMeta.defaultUnit} • ${AppHelpers.formatRupiahId(totalRp)}",
                             style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                         )
@@ -328,10 +312,10 @@ private fun OperationalModuleContent(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                if (scopedNotes.isEmpty()) {
+                if (scopedItems.isEmpty()) {
                     AppleSectionCard {
                         Text(
-                            text = "Belum ada catatan $moduleTitle pada periode $monthLabel. Tekan tombol Muat Ulang untuk menyinkronkan dari server atau Tambah untuk membuat catatan baru.",
+                            text = "Belum ada catatan $moduleTitle pada periode $monthLabel. Tekan tombol Muat Ulang untuk menyinkronkan dari server atau Tambah untuk membuat catatan penjualan baru.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = ext.textSecondary
                         )
@@ -341,24 +325,24 @@ private fun OperationalModuleContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
-                            .testTag("module_notes_list"),
+                            .testTag("penjualan_list"),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         itemsIndexed(
-                            items = scopedNotes,
-                            key = { index, note ->
-                                if (note.localId > 0L) "local_${note.localId}"
-                                else "mem_${index}_${note.moduleType}_${note.kodeDokumen}_${note.tanggal}"
+                            items = scopedItems,
+                            key = { index, item ->
+                                if (item.localId > 0L) "penjualan_${item.localId}"
+                                else "mem_${index}_${item.jenisPenjualan}_${item.kodeDokumen}_${item.tanggal}"
                             }
-                        ) { _, note ->
-                            ModuleNoteCard(
-                                note = note,
+                        ) { _, item ->
+                            PenjualanCard(
+                                item = item,
                                 onClick = {
-                                    activeEditingNote = note
+                                    activeEditingItem = item
                                     showFormDialog = true
                                 },
-                                onLockClick = { onLockNote(note) },
-                                onDeleteClick = { onDeleteNote(note.localId) }
+                                onLockClick = { onLockItem(item) },
+                                onDeleteClick = { onDeleteItem(item.localId) }
                             )
                         }
                     }
@@ -368,39 +352,39 @@ private fun OperationalModuleContent(
     }
 
     if (showFormDialog) {
-        ModuleNoteFormDialog(
-            moduleType = moduleType,
+        PenjualanFormDialog(
+            jenisPenjualan = jenisPenjualan,
             moduleTitle = moduleTitle,
-            defaultPrefix = defaultPrefix,
-            defaultUnit = defaultUnit,
+            defaultPrefix = jenisMeta.codePrefix,
+            defaultUnit = jenisMeta.defaultUnit,
             session = session,
-            existingNote = activeEditingNote,
+            existingItem = activeEditingItem,
             onSaveLocal = { prepared ->
-                onSaveNote(prepared)
+                onSaveItem(prepared)
                 showFormDialog = false
-                activeEditingNote = null
+                activeEditingItem = null
             },
             onSyncAndLock = { prepared ->
-                onLockNote(prepared)
+                onLockItem(prepared)
                 showFormDialog = false
-                activeEditingNote = null
+                activeEditingItem = null
             },
             onDelete = { localId ->
-                onDeleteNote(localId)
+                onDeleteItem(localId)
                 showFormDialog = false
-                activeEditingNote = null
+                activeEditingItem = null
             },
             onDismiss = {
                 showFormDialog = false
-                activeEditingNote = null
+                activeEditingItem = null
             }
         )
     }
 }
 
 @Composable
-private fun ModuleNoteCard(
-    note: ModuleNoteEntity,
+private fun PenjualanCard(
+    item: PenjualanEntity,
     onClick: () -> Unit,
     onLockClick: () -> Unit,
     onDeleteClick: () -> Unit
@@ -409,7 +393,7 @@ private fun ModuleNoteCard(
     AppleSectionCard(
         modifier = Modifier
             .clickable(onClick = onClick)
-            .testTag("module_note_card_${note.localId}")
+            .testTag("penjualan_card_${item.localId}")
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -419,39 +403,39 @@ private fun ModuleNoteCard(
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = note.kodeDokumen,
+                        text = item.kodeDokumen,
                         style = TabularNumberStyle.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.primary
                     )
                     Spacer(Modifier.width(8.dp))
-                    NotaSyncBadge(status = note.syncStatus)
+                    NotaSyncBadge(status = item.syncStatus)
                 }
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = "${note.tanggal} • ${note.pihakTerkait}",
+                    text = "${item.tanggal} • ${item.pembeli}",
                     style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${note.spesifikasi} (${AppHelpers.formatDecimalId(note.jumlah, 2)} ${note.satuan})",
+                    text = "${item.spesifikasi} (${AppHelpers.formatDecimalId(item.jumlah, 2)} ${item.satuan})",
                     style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
                     color = ext.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (note.catatan.isNotBlank()) {
+                if (item.catatan.isNotBlank()) {
                     Text(
-                        text = note.catatan,
+                        text = item.catatan,
                         style = MaterialTheme.typography.labelSmall,
                         color = ext.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (!note.lastSyncError.isNullOrBlank() && note.syncStatus != SyncStatus.SYNCED_LOCKED) {
+                if (!item.lastSyncError.isNullOrBlank() && item.syncStatus != SyncStatus.SYNCED_LOCKED) {
                     Text(
-                        text = note.lastSyncError,
+                        text = item.lastSyncError,
                         style = MaterialTheme.typography.labelSmall,
                         color = ext.systemRed,
                         maxLines = 2,
@@ -461,17 +445,17 @@ private fun ModuleNoteCard(
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = AppHelpers.formatRupiahId(note.nilaiRp),
+                    text = AppHelpers.formatRupiahId(item.nilaiRp),
                     style = TabularNumberStyle.copy(fontWeight = FontWeight.SemiBold),
                     color = ext.teakAmber
                 )
-                if (note.syncStatus != SyncStatus.SYNCED_LOCKED) {
+                if (item.syncStatus != SyncStatus.SYNCED_LOCKED) {
                     Row {
                         IconButton(
                             onClick = onLockClick,
                             modifier = Modifier
                                 .size(48.dp)
-                                .testTag("module_note_sync_${note.localId}")
+                                .testTag("penjualan_sync_${item.localId}")
                         ) {
                             Icon(
                                 Icons.Rounded.CloudDone,
@@ -483,11 +467,11 @@ private fun ModuleNoteCard(
                             onClick = onDeleteClick,
                             modifier = Modifier
                                 .size(48.dp)
-                                .testTag("module_note_delete_${note.localId}")
+                                .testTag("penjualan_delete_${item.localId}")
                         ) {
                             Icon(
                                 Icons.Rounded.Delete,
-                                contentDescription = "Hapus Catatan",
+                                contentDescription = "Hapus Penjualan",
                                 tint = ext.systemRed
                             )
                         }
@@ -499,77 +483,72 @@ private fun ModuleNoteCard(
 }
 
 @Composable
-private fun ModuleNoteFormDialog(
-    moduleType: String,
+private fun PenjualanFormDialog(
+    jenisPenjualan: String,
     moduleTitle: String,
     defaultPrefix: String,
     defaultUnit: String,
     session: ActiveUserSession,
-    existingNote: ModuleNoteEntity?,
-    onSaveLocal: (ModuleNoteEntity) -> Unit,
-    onSyncAndLock: (ModuleNoteEntity) -> Unit,
+    existingItem: PenjualanEntity?,
+    onSaveLocal: (PenjualanEntity) -> Unit,
+    onSyncAndLock: (PenjualanEntity) -> Unit,
     onDelete: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val isLocked = existingNote?.syncStatus == SyncStatus.SYNCED_LOCKED
+    val isLocked = existingItem?.syncStatus == SyncStatus.SYNCED_LOCKED
     val ext = LocalKayuColors.current
 
-    val initialDocCode = remember(existingNote) {
-        existingNote?.kodeDokumen ?: "$defaultPrefix-${System.currentTimeMillis() % 100000}"
+    val initialDocCode = remember(existingItem) {
+        existingItem?.kodeDokumen ?: "$defaultPrefix-${System.currentTimeMillis() % 100000}"
     }
-    var kodeDokumen by remember(existingNote) { mutableStateOf(initialDocCode) }
-    var tanggal by remember(existingNote) {
-        mutableStateOf(existingNote?.tanggal ?: AppHelpers.todayIsoDate())
+    var kodeDokumen by remember(existingItem) { mutableStateOf(initialDocCode) }
+    var tanggal by remember(existingItem) {
+        mutableStateOf(existingItem?.tanggal ?: AppHelpers.todayIsoDate())
     }
-    var pihak by remember(existingNote) {
-        mutableStateOf(existingNote?.pihakTerkait.orEmpty())
+    var pembeli by remember(existingItem) {
+        mutableStateOf(existingItem?.pembeli.orEmpty())
     }
-    var spek by remember(existingNote) {
-        mutableStateOf(existingNote?.spesifikasi.orEmpty())
+    var spek by remember(existingItem) {
+        mutableStateOf(existingItem?.spesifikasi.orEmpty())
     }
-    var qty by remember(existingNote) {
-        mutableStateOf(existingNote?.jumlah?.let { if (it > 0.0) it.toString() else "1" } ?: "1")
+    var qty by remember(existingItem) {
+        mutableStateOf(existingItem?.jumlah?.let { if (it > 0.0) it.toString() else "1" } ?: "1")
     }
-    var satuan by remember(existingNote) {
-        mutableStateOf(existingNote?.satuan?.ifBlank { defaultUnit } ?: defaultUnit)
+    var satuan by remember(existingItem) {
+        mutableStateOf(existingItem?.satuan?.ifBlank { defaultUnit } ?: defaultUnit)
     }
-    var nilai by remember(existingNote) {
-        mutableStateOf(existingNote?.nilaiRp?.let { if (it > 0.0) it.toLong().toString() else "0" } ?: "0")
+    var nilai by remember(existingItem) {
+        mutableStateOf(existingItem?.nilaiRp?.let { if (it > 0.0) it.toLong().toString() else "0" } ?: "0")
     }
-    var catatan by remember(existingNote) {
-        mutableStateOf(existingNote?.catatan.orEmpty())
+    var catatan by remember(existingItem) {
+        mutableStateOf(existingItem?.catatan.orEmpty())
     }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    val partyLabel = when {
-        moduleType.startsWith("PENJUALAN_") -> "Pembeli / Tujuan (*)"
-        moduleType == "REBUSAN" -> "Departemen / Bagian (*)"
-        else -> "Supplier (*)"
-    }
-    val specLabel = when (moduleType) {
-        "PENJUALAN_KAYU" -> "Jenis Kayu / Grade"
-        "REBUSAN" -> "Batch / Nomor Kamar Rebus"
-        else -> "Spesifikasi / Ukuran"
+    val specLabel = when (jenisPenjualan) {
+        PenjualanJenis.KAYU.key -> "Jenis Kayu / Grade"
+        PenjualanJenis.PAPAN.key -> "Ukuran / Jenis Papan"
+        else -> "Ukuran / Ketebalan MDF"
     }
 
-    fun buildPreparedNote(): ModuleNoteEntity {
+    fun buildPreparedItem(): PenjualanEntity {
         val parsedQty = qty.replace(",", ".").toDoubleOrNull() ?: 0.0
         val parsedNilai = nilai.replace(",", ".").toDoubleOrNull() ?: 0.0
-        return ModuleNoteEntity(
-            localId = existingNote?.localId ?: 0L,
-            serverId = existingNote?.serverId,
-            moduleType = moduleType,
+        return PenjualanEntity(
+            localId = existingItem?.localId ?: 0L,
+            serverId = existingItem?.serverId,
+            jenisPenjualan = jenisPenjualan,
             kodeDokumen = kodeDokumen.trim().ifBlank { initialDocCode },
             tanggal = tanggal.trim().ifBlank { AppHelpers.todayIsoDate() },
-            pihakTerkait = pihak.trim(),
+            pembeli = pembeli.trim(),
             spesifikasi = spek.trim().ifBlank { "-" },
             jumlah = parsedQty,
             satuan = satuan.trim().ifBlank { defaultUnit },
             nilaiRp = parsedNilai,
             catatan = catatan.trim(),
-            operatorNama = existingNote?.operatorNama?.ifBlank { null }
+            operatorNama = existingItem?.operatorNama?.ifBlank { null }
                 ?: session.nama.ifBlank { session.userName.ifBlank { "Petugas" } },
-            syncStatus = existingNote?.syncStatus ?: SyncStatus.LOCAL_DRAFT
+            syncStatus = existingItem?.syncStatus ?: SyncStatus.LOCAL_DRAFT
         )
     }
 
@@ -583,13 +562,13 @@ private fun ModuleNoteFormDialog(
                 Text(
                     text = when {
                         isLocked -> "Detail $moduleTitle"
-                        existingNote != null -> "Ubah $moduleTitle"
+                        existingItem != null -> "Ubah $moduleTitle"
                         else -> "Catat $moduleTitle"
                     },
                     modifier = Modifier.weight(1f)
                 )
-                if (existingNote != null) {
-                    NotaSyncBadge(status = existingNote.syncStatus)
+                if (existingItem != null) {
+                    NotaSyncBadge(status = existingItem.syncStatus)
                 }
             }
         },
@@ -603,7 +582,7 @@ private fun ModuleNoteFormDialog(
             ) {
                 if (isLocked) {
                     Text(
-                        text = "Dokumen ini sudah tersinkronisasi dengan server dan TERKUNCI PENUH.",
+                        text = "Dokumen penjualan ini sudah tersinkronisasi dengan server dan TERKUNCI PENUH.",
                         style = MaterialTheme.typography.labelMedium,
                         color = ext.systemGreen
                     )
@@ -614,7 +593,7 @@ private fun ModuleNoteFormDialog(
                     readOnly = isLocked,
                     label = { Text("No. Dokumen") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("module_form_kode_input")
+                    modifier = Modifier.fillMaxWidth().testTag("penjualan_form_kode_input")
                 )
                 OutlinedTextField(
                     value = tanggal,
@@ -622,15 +601,15 @@ private fun ModuleNoteFormDialog(
                     readOnly = isLocked,
                     label = { Text("Tanggal (yyyy-MM-dd) (*)") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("module_form_tanggal_input")
+                    modifier = Modifier.fillMaxWidth().testTag("penjualan_form_tanggal_input")
                 )
                 OutlinedTextField(
-                    value = pihak,
-                    onValueChange = { if (!isLocked) pihak = it },
+                    value = pembeli,
+                    onValueChange = { if (!isLocked) pembeli = it },
                     readOnly = isLocked,
-                    label = { Text(partyLabel) },
+                    label = { Text("Pembeli / Tujuan (*)") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("module_form_pihak_input")
+                    modifier = Modifier.fillMaxWidth().testTag("penjualan_form_pembeli_input")
                 )
                 OutlinedTextField(
                     value = spek,
@@ -638,7 +617,7 @@ private fun ModuleNoteFormDialog(
                     readOnly = isLocked,
                     label = { Text(specLabel) },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("module_form_spek_input")
+                    modifier = Modifier.fillMaxWidth().testTag("penjualan_form_spek_input")
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -651,7 +630,7 @@ private fun ModuleNoteFormDialog(
                         label = { Text("Jumlah (*)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        modifier = Modifier.weight(1.2f).testTag("module_form_qty_input")
+                        modifier = Modifier.weight(1.2f).testTag("penjualan_form_qty_input")
                     )
                     OutlinedTextField(
                         value = satuan,
@@ -659,7 +638,7 @@ private fun ModuleNoteFormDialog(
                         readOnly = isLocked,
                         label = { Text("Satuan") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("module_form_satuan_input")
+                        modifier = Modifier.weight(1f).testTag("penjualan_form_satuan_input")
                     )
                 }
                 OutlinedTextField(
@@ -669,7 +648,7 @@ private fun ModuleNoteFormDialog(
                     label = { Text("Nilai Total (Rp)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("module_form_nilai_input")
+                    modifier = Modifier.fillMaxWidth().testTag("penjualan_form_nilai_input")
                 )
                 OutlinedTextField(
                     value = catatan,
@@ -677,7 +656,7 @@ private fun ModuleNoteFormDialog(
                     readOnly = isLocked,
                     label = { Text("Catatan") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("module_form_catatan_input")
+                    modifier = Modifier.fillMaxWidth().testTag("penjualan_form_catatan_input")
                 )
                 if (!validationError.isNullOrBlank()) {
                     Text(
@@ -690,29 +669,27 @@ private fun ModuleNoteFormDialog(
         },
         confirmButton = {
             if (isLocked) {
-                Button(onClick = onDismiss, modifier = Modifier.testTag("module_form_close_button")) {
+                Button(onClick = onDismiss, modifier = Modifier.testTag("penjualan_form_close_button")) {
                     Text("Tutup")
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = {
-                            onSaveLocal(buildPreparedNote())
-                        },
-                        modifier = Modifier.testTag("module_form_save_button")
+                        onClick = { onSaveLocal(buildPreparedItem()) },
+                        modifier = Modifier.testTag("penjualan_form_save_button")
                     ) {
                         Text("Simpan")
                     }
                     Button(
                         onClick = {
-                            val prepared = buildPreparedNote()
-                            if (prepared.pihakTerkait.isBlank() || prepared.tanggal.isBlank() || prepared.jumlah <= 0.0) {
-                                validationError = "Lengkapi Tanggal, Pihak Terkait (*), dan Jumlah (> 0) untuk kirim."
+                            val prepared = buildPreparedItem()
+                            if (prepared.pembeli.isBlank() || prepared.tanggal.isBlank() || prepared.jumlah <= 0.0) {
+                                validationError = "Lengkapi Tanggal, Pembeli / Tujuan (*), dan Jumlah (> 0) untuk kirim."
                             } else {
                                 onSyncAndLock(prepared)
                             }
                         },
-                        modifier = Modifier.testTag("module_form_sync_button")
+                        modifier = Modifier.testTag("penjualan_form_sync_button")
                     ) {
                         Text("Kirim & Kunci")
                     }
@@ -722,17 +699,17 @@ private fun ModuleNoteFormDialog(
         dismissButton = {
             if (!isLocked) {
                 Row {
-                    if (existingNote != null && existingNote.localId > 0L) {
+                    if (existingItem != null && existingItem.localId > 0L) {
                         TextButton(
-                            onClick = { onDelete(existingNote.localId) },
-                            modifier = Modifier.testTag("module_form_delete_button")
+                            onClick = { onDelete(existingItem.localId) },
+                            modifier = Modifier.testTag("penjualan_form_delete_button")
                         ) {
                             Text("Hapus", color = ext.systemRed)
                         }
                     }
                     TextButton(
                         onClick = onDismiss,
-                        modifier = Modifier.testTag("module_form_cancel_button")
+                        modifier = Modifier.testTag("penjualan_form_cancel_button")
                     ) {
                         Text("Batal")
                     }
@@ -743,26 +720,26 @@ private fun ModuleNoteFormDialog(
 }
 
 @androidx.compose.ui.tooling.preview.Preview(
-    name = "Preview Operational Module Screen",
+    name = "Preview Penjualan List Screen",
     showBackground = true,
     showSystemUi = true
 )
 @Composable
-private fun OperationalModuleScreenPreview() {
+private fun PenjualanListScreenPreview() {
     val samplePeriod = SepekanPeriodEntity(
         wulan = "Desember 2026",
         tglAwal = "2026-12-01",
         tglAkhir = "2026-12-31",
         sortOrder = 0
     )
-    val sampleNotes = listOf(
-        ModuleNoteEntity(
+    val sampleItems = listOf(
+        PenjualanEntity(
             localId = 1L,
             serverId = 501L,
-            moduleType = "PENJUALAN_KAYU",
+            jenisPenjualan = PenjualanJenis.KAYU.key,
             kodeDokumen = "JLK-1024",
             tanggal = "2026-12-02",
-            pihakTerkait = "PT Mebel Nusantara",
+            pembeli = "PT Mebel Nusantara",
             spesifikasi = "Bayur A5 Grade Export",
             jumlah = 12.5,
             satuan = "m³",
@@ -771,12 +748,12 @@ private fun OperationalModuleScreenPreview() {
             operatorNama = "Budi Penjualan",
             syncStatus = SyncStatus.SYNCED_LOCKED
         ),
-        ModuleNoteEntity(
+        PenjualanEntity(
             localId = 2L,
-            moduleType = "PENJUALAN_KAYU",
+            jenisPenjualan = PenjualanJenis.KAYU.key,
             kodeDokumen = "JLK-1025",
             tanggal = "2026-12-02",
-            pihakTerkait = "CV Jati Mulya",
+            pembeli = "CV Jati Mulya",
             spesifikasi = "Mahoni A4",
             jumlah = 6.2,
             satuan = "m³",
@@ -787,8 +764,8 @@ private fun OperationalModuleScreenPreview() {
         )
     )
     com.example.ui.theme.KayuKaranganyarTheme {
-        OperationalModuleScreen(
-            moduleType = "PENJUALAN_KAYU",
+        PenjualanListScreen(
+            jenisPenjualan = PenjualanJenis.KAYU.key,
             moduleTitle = "Penjualan Kayu Log",
             session = ActiveUserSession(
                 isLoggedIn = true,
@@ -802,14 +779,14 @@ private fun OperationalModuleScreenPreview() {
             ),
             periods = listOf(samplePeriod),
             selectedPeriod = samplePeriod,
-            notes = sampleNotes,
+            items = sampleItems,
             isRefreshing = false,
             onSelectPeriod = {},
             onRefresh = {},
             onSyncAllReady = {},
-            onSaveNote = {},
-            onLockNote = {},
-            onDeleteNote = {},
+            onSaveItem = {},
+            onLockItem = {},
+            onDeleteItem = {},
             onHomeClick = {},
             onLogoutClick = {}
         )

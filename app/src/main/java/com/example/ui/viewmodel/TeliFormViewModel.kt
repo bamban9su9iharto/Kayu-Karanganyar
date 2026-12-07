@@ -8,7 +8,7 @@ import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SyncStatus
-import com.example.data.repository.TimberRepository
+import com.example.data.repository.AppRepository
 import com.example.helpers.AppHelpers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -62,12 +62,13 @@ data class TeliFormUiState(
 class TeliFormViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getInstance(application)
-    private val repository = TimberRepository(
+    private val repository = AppRepository(
         application,
         db.sessionDao(),
         db.supplierDao(),
         db.timberDao(),
-        db.moduleNoteDao(),
+        db.penerimaanDao(),
+        db.penjualanDao(),
         db.galaranDao(),
         db.papanDao()
     )
@@ -148,7 +149,7 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
 
     /**
      * Dipanggil saat pengguna menekan "Pilih Supplier..." untuk mengambil daftar supplier
-     * terbaru dari server melalui `TimberRepository.refreshSuppliers()`.
+     * terbaru dari server melalui `AppRepository.refreshSuppliers()`.
      */
     fun openSupplierPicker() {
         refreshSuppliersList(keepQuery = false)

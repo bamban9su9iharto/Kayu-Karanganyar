@@ -119,27 +119,127 @@ data class KayuLogEntity(
 )
 
 /**
- * Entitas pencatatan operasional untuk modul Papan, Galaran, MDF, Rebusan,
- * dan Penjualan agar semua menu dashboard mendukung sinkronisasi MySQL,
- * filter periode bulanan, dan audit lock.
+ * Kategori modul penerimaan non-log/non-papan (`MDF_MASUK` dan `REBUSAN`).
+ * (Penerimaan Kayu menggunakan `KayuMasukEntity` + `KayuLogEntity`,
+ * Penerimaan Papan menggunakan `PapanPaletEntity` + `PapanItemEntity`,
+ * Penerimaan Galaran menggunakan `GalaranPaletEntity` + `GalaranItemEntity`.)
+ */
+enum class PenerimaanJenis(
+    val key: String,
+    val label: String,
+    val codePrefix: String,
+    val defaultUnit: String
+) {
+    MDF_MASUK("MDF_MASUK", "Penerimaan MDF", "MDF", "Lembar"),
+    REBUSAN("REBUSAN", "Aktivitas Rebusan", "RBS", "Batch");
+
+    companion object {
+        fun fromKey(key: String): PenerimaanJenis =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: MDF_MASUK
+    }
+}
+
+/**
+ * Entitas pencatatan penerimaan MDF & aktivitas rebusan di SQLite lokal
+ * dengan filter periode bulanan, sinkronisasi MySQL terpisah, dan audit lock.
  */
 @Entity(
-    tableName = "module_notes",
-    indices = [Index(value = ["moduleType", "tanggal"])]
+    tableName = "penerimaan",
+    indices = [Index(value = ["jenisPenerimaan", "tanggal"])]
 )
-data class ModuleNoteEntity(
+data class PenerimaanEntity(
     @PrimaryKey(autoGenerate = true) val localId: Long = 0L,
     val serverId: Long? = null,
-    val moduleType: String, // MDF_MASUK, REBUSAN, PENJUALAN_KAYU, PENJUALAN_PAPAN, PENJUALAN_MDF
+    val jenisPenerimaan: String, // MDF_MASUK atau REBUSAN
     val kodeDokumen: String,
-    val tanggal: String,
-    val pihakTerkait: String,
-    val spesifikasi: String,
-    val jumlah: Double,
-    val satuan: String, // Palet, Lembar, m3, Batch
+    val tanggal: String, // yyyy-MM-dd
+    val supplierAtauBagian: String, // Nama Supplier MDF atau Departemen/Bagian Rebusan
+    val spesifikasi: String, // Ringkasan ukuran/ketebalan MDF atau Batch/Kamar rebus
+    val jumlah: Double, // Total Palet, Lembar, Batch, atau pcs
+    val satuan: String, // Palet, Lembar, Batch, pcs
+    val nilaiRp: Double, // Total nilai transaksi (Rp)
+    val totalCbm: Double = 0.0, // Total kubikasi m3 (jika ada di master/detail)
+    val jmlDetail: Int = 0, // Jumlah baris detail item
+    val catatan: String = "",
+    val operatorNama: String = "",
+    val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT,
+    val lastSyncError: String? = null,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Tabel detail item untuk modul Penerimaan MDF & Aktivitas Rebusan
+ * (terhubung ke master `PenerimaanEntity`).
+ */
+@Entity(
+    tableName = "penerimaan_detail",
+    foreignKeys = [
+        ForeignKey(
+            entity = PenerimaanEntity::class,
+            parentColumns = ["localId"],
+            childColumns = ["penerimaanLocalId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["penerimaanLocalId"])]
+)
+data class PenerimaanDetailEntity(
+    @PrimaryKey(autoGenerate = true) val localId: Long = 0L,
+    val serverId: Long? = null,
+    val penerimaanLocalId: Long,
+    val idMasterServer: Long? = null,
+    val kodeDetail: String = "",
+    val namaBarang: String = "",
+    val ukuran: String = "",
+    val qty: Double = 0.0,
+    val satuan: String = "",
+    val cbm: Double = 0.0,
+    val harga: Double = 0.0,
+    val subtotal: Double = 0.0,
+    val keterangan: String = "",
+    val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT
+)
+
+/**
+ * Kategori modul penjualan / pemakaian pabrik untuk Kayu Log, Papan, dan MDF.
+ */
+enum class PenjualanJenis(
+    val key: String,
+    val label: String,
+    val codePrefix: String,
+    val defaultUnit: String
+) {
+    KAYU("PENJUALAN_KAYU", "Penjualan Kayu Log", "JLK", "m³"),
+    PAPAN("PENJUALAN_PAPAN", "Penjualan / Pemakaian Papan", "JLP", "m³"),
+    MDF("PENJUALAN_MDF", "Penjualan / Pemakaian MDF", "JLM", "Lembar");
+
+    companion object {
+        fun fromKey(key: String): PenjualanJenis =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: KAYU
+    }
+}
+
+/**
+ * Entitas pencatatan penjualan / pemakaian Kayu Log, Papan, dan MDF di SQLite lokal
+ * dengan filter periode bulanan, sinkronisasi MySQL terpisah, dan audit lock.
+ */
+@Entity(
+    tableName = "penjualan",
+    indices = [Index(value = ["jenisPenjualan", "tanggal"])]
+)
+data class PenjualanEntity(
+    @PrimaryKey(autoGenerate = true) val localId: Long = 0L,
+    val serverId: Long? = null,
+    val jenisPenjualan: String, // PENJUALAN_KAYU, PENJUALAN_PAPAN, PENJUALAN_MDF
+    val kodeDokumen: String,
+    val tanggal: String, // yyyy-MM-dd
+    val pembeli: String, // Pembeli atau tujuan pemakaian
+    val spesifikasi: String, // Jenis kayu, grade, atau ukuran
+    val jumlah: Double, // Volume m3 atau lembar
+    val satuan: String, // m³ atau Lembar
     val nilaiRp: Double,
-    val catatan: String,
-    val operatorNama: String,
+    val catatan: String = "",
+    val operatorNama: String = "",
     val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT,
     val lastSyncError: String? = null,
     val updatedAtMs: Long = System.currentTimeMillis()

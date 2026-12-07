@@ -21,21 +21,28 @@ import com.example.data.local.GalaranItemEntity
 import com.example.data.local.GalaranPaletEntity
 import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
-import com.example.data.local.ModuleNoteEntity
 import com.example.data.local.PapanItemEntity
 import com.example.data.local.PapanPaletEntity
 import com.example.data.local.PapanSubType
+import com.example.data.local.PenerimaanDetailEntity
+import com.example.data.local.PenerimaanEntity
+import com.example.data.local.PenerimaanJenis
+import com.example.data.local.PenjualanEntity
+import com.example.data.local.PenjualanJenis
 import com.example.data.local.SepekanPeriodEntity
 import com.example.data.local.SyncStatus
 import com.example.data.repository.ActiveUserSession
 import com.example.data.repository.GalaranPaletWithItems
 import com.example.data.repository.PapanPaletWithItems
+import com.example.data.repository.PenerimaanWithDetails
 import com.example.helpers.DatabaseHelpers
 import com.example.ui.components.SepekanPeriodComboBox
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.GalaranListScreen
-import com.example.ui.screens.OperationalModuleScreen
+import com.example.ui.screens.PENERIMAAN_JENIS_KAYU_LOG
 import com.example.ui.screens.PapanListScreen
+import com.example.ui.screens.PenerimaanListScreen
+import com.example.ui.screens.PenjualanListScreen
 import com.example.ui.theme.KayuKaranganyarTheme
 import com.example.ui.viewmodel.ChangePasswordUiState
 import com.example.ui.viewmodel.TimberProofUiState
@@ -81,33 +88,36 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun appRoutes_moduleRoute_encodesAndDecodesTitlesSafely() {
-        val routeMdf = AppRoutes.moduleRoute("MDF_MASUK", "Penerimaan MDF")
-        assertEquals("module/MDF_MASUK/Penerimaan%20MDF", routeMdf)
-        val encodedPart = routeMdf.substringAfterLast("/")
-        assertEquals("Penerimaan MDF", Uri.decode(encodedPart))
+    fun appRoutes_penerimaanAndPenjualanRoutes_encodeAndDecodeTitlesSafely() {
+        val routeKayu = AppRoutes.penerimaanRoute(PENERIMAAN_JENIS_KAYU_LOG, "Daftar Kayu Log")
+        assertEquals("penerimaan/KAYU_LOG/Daftar%20Kayu%20Log", routeKayu)
+        assertEquals("Daftar Kayu Log", Uri.decode(routeKayu.substringAfterLast("/")))
 
-        val routePenjualan = AppRoutes.moduleRoute("PENJUALAN_PAPAN", "Penjualan / Pemakaian Papan")
-        val encodedPenjualan = routePenjualan.substringAfterLast("/")
-        assertEquals("Penjualan / Pemakaian Papan", Uri.decode(encodedPenjualan))
+        val routeMdf = AppRoutes.penerimaanRoute("MDF_MASUK", "Penerimaan MDF")
+        assertEquals("penerimaan/MDF_MASUK/Penerimaan%20MDF", routeMdf)
+        assertEquals("Penerimaan MDF", Uri.decode(routeMdf.substringAfterLast("/")))
+
+        val routePenjualan = AppRoutes.penjualanRoute("PENJUALAN_PAPAN", "Penjualan / Pemakaian Papan")
+        assertEquals("penjualan/PENJUALAN_PAPAN/Penjualan%20%2F%20Pemakaian%20Papan", routePenjualan)
+        assertEquals("Penjualan / Pemakaian Papan", Uri.decode(routePenjualan.substringAfterLast("/")))
     }
 
     @Test
-    fun moduleNoteDao_batchUpsertMonthlyFilterAndAuditLock_workCorrectly() = runBlocking {
-        val dao = db.moduleNoteDao()
+    fun penjualanDao_batchUpsertMonthlyFilterAndAuditLock_workCorrectly() = runBlocking {
+        val dao = db.penjualanDao()
 
-        val batchNotes = (1..300).map { i ->
+        val batchPenjualan = (1..300).map { i ->
             val date = if (i <= 200) {
                 "2026-12-${((i % 28) + 1).toString().padStart(2, '0')}"
             } else {
                 "2026-11-${((i % 28) + 1).toString().padStart(2, '0')}"
             }
-            ModuleNoteEntity(
+            PenjualanEntity(
                 serverId = 1000L + i,
-                moduleType = "PENJUALAN_PAPAN",
+                jenisPenjualan = PenjualanJenis.PAPAN.key,
                 kodeDokumen = "JLP-${1000 + i}",
                 tanggal = date,
-                pihakTerkait = "Pembeli Papan $i",
+                pembeli = "Pembeli Papan $i",
                 spesifikasi = "Bayur 2x20x200",
                 jumlah = 5.0,
                 satuan = "m³",
@@ -117,13 +127,13 @@ class ExampleRobolectricTest {
                 syncStatus = SyncStatus.SYNCED_LOCKED
             )
         }
-        dao.upsertAll(batchNotes)
+        dao.upsertAll(batchPenjualan)
 
-        val draftNote = ModuleNoteEntity(
-            moduleType = "PENJUALAN_PAPAN",
+        val draftPenjualan = PenjualanEntity(
+            jenisPenjualan = PenjualanJenis.PAPAN.key,
             kodeDokumen = "JLP-DRAFT-1",
             tanggal = "2026-12-02",
-            pihakTerkait = "CV Sengon Jaya",
+            pembeli = "CV Sengon Jaya",
             spesifikasi = "Sengon 3cm",
             jumlah = 3.0,
             satuan = "m³",
@@ -132,18 +142,116 @@ class ExampleRobolectricTest {
             operatorNama = "Admin Penjualan",
             syncStatus = SyncStatus.LOCAL_DRAFT
         )
-        val draftLocalId = dao.upsert(draftNote)
+        val draftLocalId = dao.upsert(draftPenjualan)
 
-        val withServerId = dao.getAllWithServerId("PENJUALAN_PAPAN")
+        val withServerId = dao.getAllWithServerId(PenjualanJenis.PAPAN.key)
         assertEquals(300, withServerId.size)
 
-        val decemberNotes = dao.observeByModuleInRange("PENJUALAN_PAPAN", "2026-12-01", "2026-12-31").first()
-        assertEquals(201, decemberNotes.size)
-        assertTrue(decemberNotes.all { it.tanggal in "2026-12-01".."2026-12-31" })
+        val decemberRows = dao.observeByJenisInRange(PenjualanJenis.PAPAN.key, "2026-12-01", "2026-12-31").first()
+        assertEquals(201, decemberRows.size)
+        assertTrue(decemberRows.all { it.tanggal in "2026-12-01".."2026-12-31" })
 
         val lockedLocalId = withServerId.first().localId
         assertEquals(0, dao.deleteUnlocked(lockedLocalId))
         assertEquals(1, dao.deleteUnlocked(draftLocalId))
+    }
+
+    @Test
+    fun penerimaanDao_batchUpsertWithDetailsAndAuditLock_workCorrectly() = runBlocking {
+        val dao = db.penerimaanDao()
+
+        val syncedItem = PenerimaanEntity(
+            serverId = 901L,
+            jenisPenerimaan = PenerimaanJenis.MDF_MASUK.key,
+            kodeDokumen = "MDF26787-038",
+            tanggal = "2026-12-04",
+            supplierAtauBagian = "PT Panel Makmur (787)",
+            spesifikasi = "MDF 12mm (244×122×1.2)",
+            jumlah = 80.0,
+            satuan = "Lembar",
+            nilaiRp = 12_400_000.0,
+            totalCbm = 2.858,
+            jmlDetail = 1,
+            catatan = "LOKAL",
+            operatorNama = "Afid",
+            syncStatus = SyncStatus.SYNCED_LOCKED
+        )
+        val syncedDetails = listOf(
+            PenerimaanDetailEntity(
+                serverId = 5001L,
+                penerimaanLocalId = 0L,
+                idMasterServer = 901L,
+                kodeDetail = "MDF-12",
+                namaBarang = "MDF Plain 12mm",
+                ukuran = "244×122×1.2",
+                qty = 80.0,
+                satuan = "Lembar",
+                cbm = 2.858,
+                harga = 155_000.0,
+                subtotal = 12_400_000.0,
+                syncStatus = SyncStatus.SYNCED_LOCKED
+            )
+        )
+        dao.replaceSyncedPenerimaanBatch(listOf(syncedItem to syncedDetails))
+
+        val draftId = dao.upsert(
+            PenerimaanEntity(
+                jenisPenerimaan = PenerimaanJenis.REBUSAN.key,
+                kodeDokumen = "RBS-DRAFT-1",
+                tanggal = "2026-12-04",
+                supplierAtauBagian = "Kamar Rebus 2",
+                spesifikasi = "Bayur 4cm",
+                jumlah = 2.0,
+                satuan = "Batch",
+                nilaiRp = 0.0,
+                syncStatus = SyncStatus.LOCAL_DRAFT
+            )
+        )
+
+        val mdfDec = dao.observeByJenisInRange(PenerimaanJenis.MDF_MASUK.key, "2026-12-01", "2026-12-31").first()
+        assertEquals(1, mdfDec.size)
+        val loadedMaster = mdfDec.first()
+        assertEquals("MDF26787-038", loadedMaster.kodeDokumen)
+        assertEquals("PT Panel Makmur (787)", loadedMaster.supplierAtauBagian)
+        assertEquals(2.858, loadedMaster.totalCbm, 0.001)
+
+        val loadedDetails = dao.getDetailsForPenerimaan(loadedMaster.localId)
+        assertEquals(1, loadedDetails.size)
+        assertEquals("MDF Plain 12mm", loadedDetails.first().namaBarang)
+
+        assertEquals(0, dao.deleteUnlocked(loadedMaster.localId))
+        assertEquals(1, dao.deleteUnlocked(draftId))
+
+        // Uji replaceSyncedPenerimaanInRange mengganti data synced di periode yang sama tanpa menghapus draf lokal
+        val mdfDraftId = dao.upsert(
+            PenerimaanEntity(
+                jenisPenerimaan = PenerimaanJenis.MDF_MASUK.key,
+                kodeDokumen = "MDF-DRAFT-1",
+                tanggal = "2026-12-10",
+                supplierAtauBagian = "Supplier Draft",
+                spesifikasi = "10 9mm",
+                jumlah = 10.0,
+                satuan = "Lembar",
+                nilaiRp = 1_500_000.0,
+                syncStatus = SyncStatus.LOCAL_DRAFT
+            )
+        )
+        val refreshedMdf = syncedItem.copy(
+            kodeDokumen = "MDF26787-038-NEW",
+            jumlah = 120.0,
+            nilaiRp = 18_500_000.0,
+            jmlDetail = 2
+        )
+        dao.replaceSyncedPenerimaanInRange(
+            jenisPenerimaan = PenerimaanJenis.MDF_MASUK.key,
+            tglAwal = "2026-12-01",
+            tglAkhir = "2026-12-31",
+            entries = listOf(refreshedMdf to syncedDetails)
+        )
+        val afterReplace = dao.observeByJenisInRange(PenerimaanJenis.MDF_MASUK.key, "2026-12-01", "2026-12-31").first()
+        assertEquals(2, afterReplace.size)
+        assertTrue(afterReplace.any { it.kodeDokumen == "MDF26787-038-NEW" && it.jumlah == 120.0 })
+        assertTrue(afterReplace.any { it.localId == mdfDraftId && it.syncStatus == SyncStatus.LOCAL_DRAFT })
     }
 
     @Test
@@ -175,10 +283,9 @@ class ExampleRobolectricTest {
                     onDismissProofDialog = {},
                     onChangePassword = { _, _, _ -> },
                     onResetChangePassword = {},
-                    onOpenTimberList = {},
+                    onOpenPenerimaan = { _, _ -> },
                     onOpenTeli = {},
                     onOpenPapanList = { openedPapan = true },
-                    onOpenModule = { _, _ -> },
                     onOpenSettings = {},
                     onOpenAiChat = {},
                     onOpenAiImageStudio = {}
@@ -199,7 +306,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun operationalModuleScreen_penjualanPapan_rendersNotesPeriodFilterAndDialogsWithoutCrash() {
+    fun penjualanListScreen_rendersPeriodFilterAndDialogsWithoutCrash() {
         val periods = listOf(
             SepekanPeriodEntity(
                 wulan = "Desember 2026",
@@ -214,14 +321,14 @@ class ExampleRobolectricTest {
                 sortOrder = 1
             )
         )
-        val notes = listOf(
-            ModuleNoteEntity(
+        val items = listOf(
+            PenjualanEntity(
                 localId = 1L,
                 serverId = 401L,
-                moduleType = "PENJUALAN_PAPAN",
+                jenisPenjualan = PenjualanJenis.PAPAN.key,
                 kodeDokumen = "JLP-0401",
                 tanggal = "2026-12-02",
-                pihakTerkait = "UD Papan Makmur",
+                pembeli = "UD Papan Makmur",
                 spesifikasi = "Bayur 2x20x200",
                 jumlah = 8.0,
                 satuan = "m³",
@@ -230,12 +337,12 @@ class ExampleRobolectricTest {
                 operatorNama = "Afid",
                 syncStatus = SyncStatus.SYNCED_LOCKED
             ),
-            ModuleNoteEntity(
+            PenjualanEntity(
                 localId = 0L,
-                moduleType = "PENJUALAN_PAPAN",
+                jenisPenjualan = PenjualanJenis.PAPAN.key,
                 kodeDokumen = "JLP-NEW",
                 tanggal = "2026-12-02",
-                pihakTerkait = "CV Kayu Sejahtera",
+                pembeli = "CV Kayu Sejahtera",
                 spesifikasi = "Mahoni 3x15x200",
                 jumlah = 4.0,
                 satuan = "m³",
@@ -244,12 +351,12 @@ class ExampleRobolectricTest {
                 operatorNama = "Afid",
                 syncStatus = SyncStatus.READY_TO_SYNC
             ),
-            ModuleNoteEntity(
+            PenjualanEntity(
                 localId = 0L,
-                moduleType = "PENJUALAN_PAPAN",
+                jenisPenjualan = PenjualanJenis.PAPAN.key,
                 kodeDokumen = "JLP-NEW",
                 tanggal = "2026-12-02",
-                pihakTerkait = "CV Kayu Sejahtera 2",
+                pembeli = "CV Kayu Sejahtera 2",
                 spesifikasi = "Mahoni 3x15x200",
                 jumlah = 2.0,
                 satuan = "m³",
@@ -263,8 +370,8 @@ class ExampleRobolectricTest {
 
         composeTestRule.setContent {
             KayuKaranganyarTheme {
-                OperationalModuleScreen(
-                    moduleType = "PENJUALAN_PAPAN",
+                PenjualanListScreen(
+                    jenisPenjualan = PenjualanJenis.PAPAN.key,
                     moduleTitle = "Penjualan / Pemakaian Papan",
                     session = ActiveUserSession(
                         isLoggedIn = true,
@@ -279,14 +386,14 @@ class ExampleRobolectricTest {
                     ),
                     periods = periods,
                     selectedPeriod = selectedPeriodState,
-                    notes = notes,
+                    items = items,
                     isRefreshing = false,
                     onSelectPeriod = { selectedPeriodState = it },
                     onRefresh = {},
                     onSyncAllReady = {},
-                    onSaveNote = {},
-                    onLockNote = {},
-                    onDeleteNote = {},
+                    onSaveItem = {},
+                    onLockItem = {},
+                    onDeleteItem = {},
                     onHomeClick = {},
                     onLogoutClick = {}
                 )
@@ -295,7 +402,7 @@ class ExampleRobolectricTest {
 
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("PENJUALAN / PEMAKAIAN PAPAN BULAN DESEMBER 2026").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("module_notes_list").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penjualan_list").assertIsDisplayed()
 
         // Tap periode ComboBox dan pilih November 2026
         composeTestRule.onNodeWithTag("period_combobox").performClick()
@@ -305,17 +412,123 @@ class ExampleRobolectricTest {
         assertEquals("November 2026", selectedPeriodState.wulan)
 
         // Tap kartu terkunci (localId = 1L) -> pastikan dialog detail terkunci terbuka
-        composeTestRule.onNodeWithTag("module_note_card_1").performClick()
+        composeTestRule.onNodeWithTag("penjualan_card_1").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("module_form_close_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("penjualan_form_close_button").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
 
-        // Tap tombol + Tambah -> pastikan dialog tambah catatan terbuka tanpa crash
-        composeTestRule.onNodeWithTag("module_add_button").performClick()
+        // Tap tombol + Tambah -> pastikan dialog tambah penjualan terbuka tanpa crash
+        composeTestRule.onNodeWithTag("penjualan_add_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("module_form_pihak_input").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("module_form_cancel_button").performClick()
+        composeTestRule.onNodeWithTag("penjualan_form_pembeli_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penjualan_form_cancel_button").performClick()
         composeTestRule.waitForIdle()
+    }
+
+    @Test
+    fun penerimaanListScreen_mdfMasuk_rendersMasterDetailSummaryAndSupplierName() {
+        val period = SepekanPeriodEntity("Desember 2026", "2026-12-01", "2026-12-31", 0)
+        val item = PenerimaanEntity(
+            localId = 1L,
+            serverId = 201L,
+            jenisPenerimaan = PenerimaanJenis.MDF_MASUK.key,
+            kodeDokumen = "MDF26787-038",
+            tanggal = "2026-12-02",
+            supplierAtauBagian = "PT Panel Makmur (787)",
+            spesifikasi = "MDF Plain 12mm (244×122×1.2)",
+            jumlah = 80.0,
+            satuan = "Lembar",
+            nilaiRp = 12_400_000.0,
+            totalCbm = 2.858,
+            jmlDetail = 1,
+            syncStatus = SyncStatus.SYNCED_LOCKED
+        )
+        val details = listOf(
+            PenerimaanDetailEntity(
+                localId = 1L,
+                penerimaanLocalId = 1L,
+                namaBarang = "MDF Plain 12mm",
+                ukuran = "244×122×1.2",
+                qty = 80.0,
+                satuan = "Lembar",
+                cbm = 2.858,
+                harga = 155_000.0,
+                subtotal = 12_400_000.0,
+                syncStatus = SyncStatus.SYNCED_LOCKED
+            )
+        )
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                PenerimaanListScreen(
+                    jenisPenerimaan = PenerimaanJenis.MDF_MASUK.key,
+                    moduleTitle = "Penerimaan MDF",
+                    session = ActiveUserSession(isLoggedIn = true, nama = "Afid", nik = "001", permPenerimaan = true),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Jaringan Kantor"
+                    ),
+                    periods = listOf(period),
+                    selectedPeriod = period,
+                    items = listOf(PenerimaanWithDetails(item, details)),
+                    isRefreshing = false,
+                    onSelectPeriod = {},
+                    onRefresh = {},
+                    onSyncAllReady = {},
+                    onSaveItem = { _, _ -> },
+                    onLockItem = { _, _ -> },
+                    onDeleteItem = {},
+                    onHomeClick = {},
+                    onLogoutClick = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("PENERIMAAN MDF BULAN DESEMBER 2026").assertIsDisplayed()
+        composeTestRule.onNodeWithText("2026-12-02 • PT Panel Makmur (787)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Total MDF: 80 Lembar • MDF Plain 12mm (244×122×1.2)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("• MDF Plain 12mm (244×122×1.2)").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_op_list").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_op_card_1").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("penerimaan_form_close_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+    }
+
+    @Test
+    fun penerimaanListScreen_kayuLogMode_rendersHasGridWithoutCrash() {
+        val period = SepekanPeriodEntity("Desember 2026", "2026-12-01", "2026-12-31", 0)
+        var addClicked = false
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                PenerimaanListScreen(
+                    jenisPenerimaan = PENERIMAAN_JENIS_KAYU_LOG,
+                    moduleTitle = "Daftar Kayu Log",
+                    session = ActiveUserSession(isLoggedIn = true, nama = "Afid", nik = "001", permPenerimaan = true),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Jaringan Kantor"
+                    ),
+                    periods = listOf(period),
+                    selectedPeriod = period,
+                    notasWithLogs = emptyList(),
+                    isRefreshing = false,
+                    onSelectPeriod = {},
+                    onRefresh = {},
+                    onSyncAllReady = {},
+                    onAddPenerimaan = { addClicked = true },
+                    onOpenNota = {},
+                    onHomeClick = {},
+                    onLogoutClick = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("add_penerimaan_button").assertIsDisplayed().performClick()
+        assertTrue(addClicked)
     }
 
     @Test
@@ -423,10 +636,9 @@ class ExampleRobolectricTest {
                     onDismissProofDialog = {},
                     onChangePassword = { _, _, _ -> },
                     onResetChangePassword = {},
-                    onOpenTimberList = {},
+                    onOpenPenerimaan = { _, _ -> },
                     onOpenTeli = {},
                     onOpenGalaranList = { openedGalaran = true },
-                    onOpenModule = { _, _ -> },
                     onOpenSettings = {},
                     onOpenAiChat = {},
                     onOpenAiImageStudio = {}

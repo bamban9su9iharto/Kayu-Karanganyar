@@ -331,7 +331,7 @@ fun StatusDot(color: Color, sizeDp: Int = 8) {
 
 /**
  * ComboBox filter periode Bulan + Tahun (`produksi.sepekan`) yang digunakan bersama
- * pada Daftar Kayu Log (`TimberListScreen`) dan modul operasional (`OperationalModuleScreen`).
+ * pada Daftar Penerimaan (`PenerimaanListScreen`) dan Daftar Penjualan (`PenjualanListScreen`).
  */
 @Composable
 fun SepekanPeriodComboBox(

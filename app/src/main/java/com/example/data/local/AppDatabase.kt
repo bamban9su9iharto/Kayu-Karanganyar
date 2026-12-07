@@ -137,44 +137,148 @@ interface TimberDao {
 }
 
 @Dao
-interface ModuleNoteDao {
-    @Query("SELECT * FROM module_notes WHERE moduleType = :moduleType ORDER BY tanggal DESC, kodeDokumen DESC, localId DESC")
-    fun observeByModule(moduleType: String): Flow<List<ModuleNoteEntity>>
+interface PenerimaanDao {
+    @Query("SELECT * FROM penerimaan WHERE jenisPenerimaan = :jenisPenerimaan ORDER BY tanggal DESC, kodeDokumen DESC, localId DESC")
+    fun observeByJenis(jenisPenerimaan: String): Flow<List<PenerimaanEntity>>
 
     @Query(
         """
-        SELECT * FROM module_notes
-        WHERE moduleType = :moduleType
+        SELECT * FROM penerimaan
+        WHERE jenisPenerimaan = :jenisPenerimaan
           AND (:tglAwal = '' OR tanggal >= :tglAwal)
           AND (:tglAkhir = '' OR tanggal <= :tglAkhir)
         ORDER BY tanggal DESC, kodeDokumen DESC, localId DESC
         """
     )
-    fun observeByModuleInRange(
-        moduleType: String,
+    fun observeByJenisInRange(
+        jenisPenerimaan: String,
         tglAwal: String,
         tglAkhir: String
-    ): Flow<List<ModuleNoteEntity>>
+    ): Flow<List<PenerimaanEntity>>
 
-    @Query("SELECT * FROM module_notes WHERE localId = :localId LIMIT 1")
-    suspend fun getById(localId: Long): ModuleNoteEntity?
+    @Query("SELECT * FROM penerimaan WHERE localId = :localId LIMIT 1")
+    suspend fun getById(localId: Long): PenerimaanEntity?
 
-    @Query("SELECT * FROM module_notes WHERE moduleType = :moduleType AND serverId = :serverId LIMIT 1")
-    suspend fun getByServerId(moduleType: String, serverId: Long): ModuleNoteEntity?
+    @Query("SELECT * FROM penerimaan WHERE jenisPenerimaan = :jenisPenerimaan AND serverId = :serverId LIMIT 1")
+    suspend fun getByServerId(jenisPenerimaan: String, serverId: Long): PenerimaanEntity?
 
-    @Query("SELECT * FROM module_notes WHERE moduleType = :moduleType AND serverId IS NOT NULL")
-    suspend fun getAllWithServerId(moduleType: String): List<ModuleNoteEntity>
+    @Query("SELECT * FROM penerimaan WHERE jenisPenerimaan = :jenisPenerimaan AND serverId IS NOT NULL")
+    suspend fun getAllWithServerId(jenisPenerimaan: String): List<PenerimaanEntity>
 
-    @Query("SELECT * FROM module_notes WHERE moduleType = :moduleType AND syncStatus != 'SYNCED_LOCKED' ORDER BY updatedAtMs ASC")
-    suspend fun getPendingByModule(moduleType: String): List<ModuleNoteEntity>
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsert(note: ModuleNoteEntity): Long
+    @Query("SELECT * FROM penerimaan WHERE jenisPenerimaan = :jenisPenerimaan AND syncStatus != 'SYNCED_LOCKED' ORDER BY updatedAtMs ASC")
+    suspend fun getPendingByJenis(jenisPenerimaan: String): List<PenerimaanEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertAll(notes: List<ModuleNoteEntity>)
+    suspend fun upsert(item: PenerimaanEntity): Long
 
-    @Query("DELETE FROM module_notes WHERE localId = :localId AND syncStatus != 'SYNCED_LOCKED'")
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<PenerimaanEntity>)
+
+    @Query("DELETE FROM penerimaan WHERE localId = :localId AND syncStatus != 'SYNCED_LOCKED'")
+    suspend fun deleteUnlocked(localId: Long): Int
+
+    @Query("SELECT * FROM penerimaan_detail ORDER BY localId ASC")
+    fun observeAllDetails(): Flow<List<PenerimaanDetailEntity>>
+
+    @Query("SELECT * FROM penerimaan_detail WHERE penerimaanLocalId = :penerimaanLocalId ORDER BY localId ASC")
+    suspend fun getDetailsForPenerimaan(penerimaanLocalId: Long): List<PenerimaanDetailEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDetails(details: List<PenerimaanDetailEntity>)
+
+    @Query("DELETE FROM penerimaan_detail WHERE penerimaanLocalId = :penerimaanLocalId")
+    suspend fun deleteDetailsForPenerimaan(penerimaanLocalId: Long)
+
+    @Query("DELETE FROM penerimaan_detail WHERE penerimaanLocalId = :penerimaanLocalId AND syncStatus != 'SYNCED_LOCKED'")
+    suspend fun deleteUnlockedDetailsForPenerimaan(penerimaanLocalId: Long): Int
+
+    @Query(
+        """
+        DELETE FROM penerimaan
+        WHERE jenisPenerimaan = :jenisPenerimaan
+          AND syncStatus = 'SYNCED_LOCKED'
+          AND (:tglAwal = '' OR tanggal >= :tglAwal)
+          AND (:tglAkhir = '' OR tanggal <= :tglAkhir)
+        """
+    )
+    suspend fun deleteSyncedInRange(
+        jenisPenerimaan: String,
+        tglAwal: String,
+        tglAkhir: String
+    )
+
+    @androidx.room.Transaction
+    suspend fun replaceSyncedPenerimaanBatch(entries: List<Pair<PenerimaanEntity, List<PenerimaanDetailEntity>>>) {
+        for ((master, details) in entries) {
+            val savedId = if (master.localId > 0L) {
+                upsert(master)
+                deleteDetailsForPenerimaan(master.localId)
+                master.localId
+            } else {
+                upsert(master)
+            }
+            if (details.isNotEmpty()) {
+                insertDetails(details.map { it.copy(localId = 0L, penerimaanLocalId = savedId) })
+            }
+        }
+    }
+
+    @androidx.room.Transaction
+    suspend fun replaceSyncedPenerimaanInRange(
+        jenisPenerimaan: String,
+        tglAwal: String,
+        tglAkhir: String,
+        entries: List<Pair<PenerimaanEntity, List<PenerimaanDetailEntity>>>
+    ) {
+        deleteSyncedInRange(jenisPenerimaan, tglAwal, tglAkhir)
+        for ((master, details) in entries) {
+            val savedId = upsert(master.copy(localId = 0L, jenisPenerimaan = jenisPenerimaan))
+            if (details.isNotEmpty()) {
+                insertDetails(details.map { it.copy(localId = 0L, penerimaanLocalId = savedId) })
+            }
+        }
+    }
+}
+
+@Dao
+interface PenjualanDao {
+    @Query("SELECT * FROM penjualan WHERE jenisPenjualan = :jenisPenjualan ORDER BY tanggal DESC, kodeDokumen DESC, localId DESC")
+    fun observeByJenis(jenisPenjualan: String): Flow<List<PenjualanEntity>>
+
+    @Query(
+        """
+        SELECT * FROM penjualan
+        WHERE jenisPenjualan = :jenisPenjualan
+          AND (:tglAwal = '' OR tanggal >= :tglAwal)
+          AND (:tglAkhir = '' OR tanggal <= :tglAkhir)
+        ORDER BY tanggal DESC, kodeDokumen DESC, localId DESC
+        """
+    )
+    fun observeByJenisInRange(
+        jenisPenjualan: String,
+        tglAwal: String,
+        tglAkhir: String
+    ): Flow<List<PenjualanEntity>>
+
+    @Query("SELECT * FROM penjualan WHERE localId = :localId LIMIT 1")
+    suspend fun getById(localId: Long): PenjualanEntity?
+
+    @Query("SELECT * FROM penjualan WHERE jenisPenjualan = :jenisPenjualan AND serverId = :serverId LIMIT 1")
+    suspend fun getByServerId(jenisPenjualan: String, serverId: Long): PenjualanEntity?
+
+    @Query("SELECT * FROM penjualan WHERE jenisPenjualan = :jenisPenjualan AND serverId IS NOT NULL")
+    suspend fun getAllWithServerId(jenisPenjualan: String): List<PenjualanEntity>
+
+    @Query("SELECT * FROM penjualan WHERE jenisPenjualan = :jenisPenjualan AND syncStatus != 'SYNCED_LOCKED' ORDER BY updatedAtMs ASC")
+    suspend fun getPendingByJenis(jenisPenjualan: String): List<PenjualanEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: PenjualanEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<PenjualanEntity>)
+
+    @Query("DELETE FROM penjualan WHERE localId = :localId AND syncStatus != 'SYNCED_LOCKED'")
     suspend fun deleteUnlocked(localId: Long): Int
 }
 
@@ -322,13 +426,15 @@ interface PapanDao {
         SepekanPeriodEntity::class,
         KayuMasukEntity::class,
         KayuLogEntity::class,
-        ModuleNoteEntity::class,
+        PenerimaanEntity::class,
+        PenerimaanDetailEntity::class,
+        PenjualanEntity::class,
         GalaranPaletEntity::class,
         GalaranItemEntity::class,
         PapanPaletEntity::class,
         PapanItemEntity::class
     ],
-    version = 6,
+    version = 8,
     exportSchema = false
 )
 @TypeConverters(KayuTypeConverters::class)
@@ -336,7 +442,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun sessionDao(): SessionDao
     abstract fun supplierDao(): SupplierDao
     abstract fun timberDao(): TimberDao
-    abstract fun moduleNoteDao(): ModuleNoteDao
+    abstract fun penerimaanDao(): PenerimaanDao
+    abstract fun penjualanDao(): PenjualanDao
     abstract fun galaranDao(): GalaranDao
     abstract fun papanDao(): PapanDao
 

@@ -30,11 +30,12 @@ import com.example.ui.screens.AiImageStudioScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.GalaranListScreen
 import com.example.ui.screens.LoginScreen
-import com.example.ui.screens.OperationalModuleScreen
+import com.example.ui.screens.PENERIMAAN_JENIS_KAYU_LOG
 import com.example.ui.screens.PapanListScreen
+import com.example.ui.screens.PenerimaanListScreen
+import com.example.ui.screens.PenjualanListScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TeliFormScreen
-import com.example.ui.screens.TimberListScreen
 import com.example.ui.theme.KayuKaranganyarTheme
 import com.example.ui.viewmodel.MainAppViewModel
 import android.net.Uri
@@ -46,17 +47,23 @@ object AppRoutes {
     const val ROUTE_DASHBOARD = "dashboard"
     const val ROUTE_LOGIN = "login"
     const val ROUTE_SETTINGS = "settings"
-    const val ROUTE_TIMBER_LIST = "timber_list"
+    const val ROUTE_PENERIMAAN = "penerimaan/{jenis}/{title}"
     const val ROUTE_PAPAN_LIST = "papan_list"
     const val ROUTE_GALARAN_LIST = "galaran_list"
     const val ROUTE_TELI_FORM = "teli_form/{notaId}/{kayu}"
-    const val ROUTE_MODULE = "module/{moduleType}/{moduleTitle}"
+    const val ROUTE_PENJUALAN = "penjualan/{jenis}/{title}"
     const val ROUTE_AI_CHAT = "ai_chat"
     const val ROUTE_AI_IMAGE = "ai_image"
 
     fun teliFormRoute(notaId: Long, kayu: String): String = "teli_form/$notaId/${Uri.encode(kayu)}"
-    fun moduleRoute(type: String, title: String): String {
-        return "module/${Uri.encode(type)}/${Uri.encode(title)}"
+    fun penerimaanRoute(
+        jenis: String = PENERIMAAN_JENIS_KAYU_LOG,
+        title: String = "Daftar Kayu Log"
+    ): String {
+        return "penerimaan/${Uri.encode(jenis)}/${Uri.encode(title)}"
+    }
+    fun penjualanRoute(jenis: String, title: String): String {
+        return "penjualan/${Uri.encode(jenis)}/${Uri.encode(title)}"
     }
 }
 
@@ -144,8 +151,8 @@ class MainActivity : ComponentActivity() {
                                     onDismissProofDialog = mainVm::dismissProofDialog,
                                     onChangePassword = mainVm::changePassword,
                                     onResetChangePassword = mainVm::resetChangePasswordState,
-                                    onOpenTimberList = {
-                                        navController.navigate(AppRoutes.ROUTE_TIMBER_LIST)
+                                    onOpenPenerimaan = { jenis, title ->
+                                        navController.navigate(AppRoutes.penerimaanRoute(jenis, title))
                                     },
                                     onOpenTeli = { kayu ->
                                         navController.navigate(AppRoutes.teliFormRoute(0L, kayu))
@@ -156,8 +163,8 @@ class MainActivity : ComponentActivity() {
                                     onOpenGalaranList = {
                                         navController.navigate(AppRoutes.ROUTE_GALARAN_LIST)
                                     },
-                                    onOpenModule = { type, title ->
-                                        navController.navigate(AppRoutes.moduleRoute(type, title))
+                                    onOpenPenjualan = { jenis, title ->
+                                        navController.navigate(AppRoutes.penjualanRoute(jenis, title))
                                     },
                                     onOpenSettings = {
                                         navController.navigate(AppRoutes.ROUTE_SETTINGS)
@@ -197,30 +204,71 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
 
-                            composable(AppRoutes.ROUTE_TIMBER_LIST) {
-                                LaunchedEffect(Unit) {
-                                    mainVm.refreshTimberList()
-                                }
-
-                                TimberListScreen(
-                                    session = session,
-                                    connectionState = connectionState,
-                                    periods = periods,
-                                    selectedPeriod = selectedPeriod,
-                                    notasWithLogs = notasWithLogs,
-                                    isRefreshing = isRefreshing,
-                                    onSelectPeriod = mainVm::selectPeriod,
-                                    onRefresh = mainVm::refreshTimberList,
-                                    onSyncAllReady = mainVm::syncAllReadyNotas,
-                                    onAddPenerimaan = {
-                                        navController.navigate(AppRoutes.teliFormRoute(0L, "Bayur"))
-                                    },
-                                    onOpenNota = { localId ->
-                                        navController.navigate(AppRoutes.teliFormRoute(localId, "Bayur"))
-                                    },
-                                    onHomeClick = navigateHome,
-                                    onLogoutClick = handleLogout
+                            composable(
+                                route = AppRoutes.ROUTE_PENERIMAAN,
+                                arguments = listOf(
+                                    navArgument("jenis") { type = NavType.StringType },
+                                    navArgument("title") { type = NavType.StringType }
                                 )
+                            ) { backStack ->
+                                val jenis = backStack.arguments?.getString("jenis") ?: PENERIMAAN_JENIS_KAYU_LOG
+                                val encTitle = backStack.arguments?.getString("title") ?: "Daftar Kayu Log"
+                                val title = runCatching { Uri.decode(encTitle) }.getOrDefault(encTitle)
+                                val isKayuLog = jenis.equals(PENERIMAAN_JENIS_KAYU_LOG, ignoreCase = true)
+
+                                if (isKayuLog) {
+                                    LaunchedEffect(jenis) {
+                                        mainVm.refreshTimberList()
+                                    }
+
+                                    PenerimaanListScreen(
+                                        jenisPenerimaan = jenis,
+                                        moduleTitle = title,
+                                        session = session,
+                                        connectionState = connectionState,
+                                        periods = periods,
+                                        selectedPeriod = selectedPeriod,
+                                        notasWithLogs = notasWithLogs,
+                                        isRefreshing = isRefreshing,
+                                        onSelectPeriod = mainVm::selectPeriod,
+                                        onRefresh = mainVm::refreshTimberList,
+                                        onSyncAllReady = mainVm::syncAllReadyNotas,
+                                        onAddPenerimaan = {
+                                            navController.navigate(AppRoutes.teliFormRoute(0L, "Bayur"))
+                                        },
+                                        onOpenNota = { localId ->
+                                            navController.navigate(AppRoutes.teliFormRoute(localId, "Bayur"))
+                                        },
+                                        onHomeClick = navigateHome,
+                                        onLogoutClick = handleLogout
+                                    )
+                                } else {
+                                    val penerimaanItems by mainVm.penerimaanListState.collectAsStateWithLifecycle()
+                                    val isRefreshingPenerimaan by mainVm.isRefreshingPenerimaan.collectAsStateWithLifecycle()
+
+                                    LaunchedEffect(jenis) {
+                                        mainVm.openPenerimaanModule(jenis)
+                                    }
+
+                                    PenerimaanListScreen(
+                                        jenisPenerimaan = jenis,
+                                        moduleTitle = title,
+                                        session = session,
+                                        connectionState = connectionState,
+                                        periods = periods,
+                                        selectedPeriod = selectedPeriod,
+                                        items = penerimaanItems,
+                                        isRefreshing = isRefreshingPenerimaan,
+                                        onSelectPeriod = { period -> mainVm.selectPeriodForPenerimaan(period, jenis) },
+                                        onRefresh = { mainVm.refreshPenerimaan(jenis) },
+                                        onSyncAllReady = { mainVm.syncAllReadyPenerimaan(jenis) },
+                                        onSaveItem = { master, details -> mainVm.savePenerimaan(master, details) },
+                                        onLockItem = { master, details -> mainVm.lockPenerimaanOnline(master, details) },
+                                        onDeleteItem = mainVm::deletePenerimaan,
+                                        onHomeClick = navigateHome,
+                                        onLogoutClick = handleLogout
+                                    )
+                                }
                             }
 
                             composable(AppRoutes.ROUTE_PAPAN_LIST) {
@@ -298,37 +346,37 @@ class MainActivity : ComponentActivity() {
                             }
 
                             composable(
-                                route = AppRoutes.ROUTE_MODULE,
+                                route = AppRoutes.ROUTE_PENJUALAN,
                                 arguments = listOf(
-                                    navArgument("moduleType") { type = NavType.StringType },
-                                    navArgument("moduleTitle") { type = NavType.StringType }
+                                    navArgument("jenis") { type = NavType.StringType },
+                                    navArgument("title") { type = NavType.StringType }
                                 )
                             ) { backStack ->
-                                val type = backStack.arguments?.getString("moduleType") ?: "REBUSAN"
-                                val encTitle = backStack.arguments?.getString("moduleTitle") ?: "Modul"
+                                val jenis = backStack.arguments?.getString("jenis") ?: "PENJUALAN_KAYU"
+                                val encTitle = backStack.arguments?.getString("title") ?: "Penjualan"
                                 val title = runCatching { Uri.decode(encTitle) }.getOrDefault(encTitle)
-                                val moduleNotes by mainVm.moduleNotesState.collectAsStateWithLifecycle()
-                                val isRefreshingModule by mainVm.isRefreshingModule.collectAsStateWithLifecycle()
+                                val penjualanItems by mainVm.penjualanListState.collectAsStateWithLifecycle()
+                                val isRefreshingPenjualan by mainVm.isRefreshingPenjualan.collectAsStateWithLifecycle()
 
-                                LaunchedEffect(type) {
-                                    mainVm.openOperationalModule(type)
+                                LaunchedEffect(jenis) {
+                                    mainVm.openPenjualanModule(jenis)
                                 }
 
-                                OperationalModuleScreen(
-                                    moduleType = type,
+                                PenjualanListScreen(
+                                    jenisPenjualan = jenis,
                                     moduleTitle = title,
                                     session = session,
                                     connectionState = connectionState,
                                     periods = periods,
                                     selectedPeriod = selectedPeriod,
-                                    notes = moduleNotes,
-                                    isRefreshing = isRefreshingModule,
-                                    onSelectPeriod = { period -> mainVm.selectPeriodForModule(period, type) },
-                                    onRefresh = { mainVm.refreshModuleNotes(type) },
-                                    onSyncAllReady = { mainVm.syncAllReadyModuleNotes(type) },
-                                    onSaveNote = mainVm::saveModuleNote,
-                                    onLockNote = mainVm::lockModuleNoteOnline,
-                                    onDeleteNote = mainVm::deleteModuleNote,
+                                    items = penjualanItems,
+                                    isRefreshing = isRefreshingPenjualan,
+                                    onSelectPeriod = { period -> mainVm.selectPeriodForPenjualan(period, jenis) },
+                                    onRefresh = { mainVm.refreshPenjualan(jenis) },
+                                    onSyncAllReady = { mainVm.syncAllReadyPenjualan(jenis) },
+                                    onSaveItem = mainVm::savePenjualan,
+                                    onLockItem = mainVm::lockPenjualanOnline,
+                                    onDeleteItem = mainVm::deletePenjualan,
                                     onHomeClick = navigateHome,
                                     onLogoutClick = handleLogout
                                 )

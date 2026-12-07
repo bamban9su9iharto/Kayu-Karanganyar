@@ -78,15 +78,34 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun moduleNoteEntity_preservesSyncAndPeriodMetadata() {
+    fun penerimaanAndPenjualanEntities_preserveSyncAndPeriodMetadata() {
         val grouping = AppHelpers.deriveDateGrouping("2026-12-02")
         assertTrue(grouping.wulanLabel.contains("2026"))
-        val note = com.example.data.local.ModuleNoteEntity(
+
+        val penerimaan = com.example.data.local.PenerimaanEntity(
+            serverId = 44L,
+            jenisPenerimaan = com.example.data.local.PenerimaanJenis.MDF_MASUK.key,
+            kodeDokumen = "MDF-00044",
+            tanggal = "2026-12-02",
+            supplierAtauBagian = "PT Panel Makmur",
+            spesifikasi = "MDF 12mm",
+            jumlah = 3.0,
+            satuan = "Palet",
+            nilaiRp = 12000000.0,
+            catatan = "Masuk gudang B",
+            operatorNama = "Afid",
+            syncStatus = com.example.data.local.SyncStatus.SYNCED_LOCKED
+        )
+        assertEquals(44L, penerimaan.serverId)
+        assertEquals("MDF_MASUK", penerimaan.jenisPenerimaan)
+        assertTrue(penerimaan.tanggal in "2026-12-01".."2026-12-31")
+
+        val penjualan = com.example.data.local.PenjualanEntity(
             serverId = 77L,
-            moduleType = "PENJUALAN_KAYU",
+            jenisPenjualan = com.example.data.local.PenjualanJenis.KAYU.key,
             kodeDokumen = "JLK-00077",
             tanggal = "2026-12-02",
-            pihakTerkait = "PT Mebel Nusantara",
+            pembeli = "PT Mebel Nusantara",
             spesifikasi = "Bayur A5",
             jumlah = 12.5,
             satuan = "m³",
@@ -95,8 +114,8 @@ class ExampleUnitTest {
             operatorNama = "Budi",
             syncStatus = com.example.data.local.SyncStatus.SYNCED_LOCKED
         )
-        assertEquals(77L, note.serverId)
-        assertEquals("PENJUALAN_KAYU", note.moduleType)
-        assertTrue(note.tanggal in "2026-12-01".."2026-12-31")
+        assertEquals(77L, penjualan.serverId)
+        assertEquals("PENJUALAN_KAYU", penjualan.jenisPenjualan)
+        assertTrue(penjualan.tanggal in "2026-12-01".."2026-12-31")
     }
 }

@@ -6,19 +6,25 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
 import com.example.data.local.GalaranItemEntity
 import com.example.data.local.GalaranPaletEntity
-import com.example.data.local.ModuleNoteEntity
 import com.example.data.local.PapanItemEntity
 import com.example.data.local.PapanPaletEntity
 import com.example.data.local.PapanSubType
+import com.example.data.local.PenerimaanDetailEntity
+import com.example.data.local.PenerimaanEntity
+import com.example.data.local.PenerimaanJenis
+import com.example.data.local.PenjualanEntity
+import com.example.data.local.PenjualanJenis
 import com.example.data.local.SepekanPeriodEntity
 import com.example.data.local.SessionAndConfigEntity
+import com.example.data.local.SyncStatus
 import com.example.data.repository.ActiveUserSession
+import com.example.data.repository.AppRepository
 import com.example.data.repository.AuthAndSettingsRepository
 import com.example.data.repository.GalaranPaletWithItems
 import com.example.data.repository.NotaWithLogs
 import com.example.data.repository.PapanPaletWithItems
+import com.example.data.repository.PenerimaanWithDetails
 import com.example.data.repository.TimberProofReport
-import com.example.data.repository.TimberRepository
 import com.example.helpers.DatabaseHelpers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -63,12 +69,13 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
 
     private val db = AppDatabase.getInstance(application)
     val authRepository = AuthAndSettingsRepository(application, db.sessionDao())
-    val timberRepository = TimberRepository(
+    val appRepository = AppRepository(
         application,
         db.sessionDao(),
         db.supplierDao(),
         db.timberDao(),
-        db.moduleNoteDao(),
+        db.penerimaanDao(),
+        db.penjualanDao(),
         db.galaranDao(),
         db.papanDao()
     )
@@ -103,7 +110,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
 
-    val periodsState: StateFlow<List<SepekanPeriodEntity>> = timberRepository.periodsFlow
+    val periodsState: StateFlow<List<SepekanPeriodEntity>> = appRepository.periodsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _selectedPeriod = MutableStateFlow<SepekanPeriodEntity?>(null)
@@ -112,29 +119,41 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     @OptIn(ExperimentalCoroutinesApi::class)
     val notasWithLogsState: StateFlow<List<NotaWithLogs>> = _selectedPeriod
         .flatMapLatest { period ->
-            timberRepository.observeNotasWithLogs(
+            appRepository.observeNotasWithLogs(
                 tglAwal = period?.tglAwal.orEmpty(),
                 tglAkhir = period?.tglAkhir.orEmpty()
             )
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _activeModuleType = MutableStateFlow("REBUSAN")
+    private val _activePenerimaanJenis = MutableStateFlow(PenerimaanJenis.MDF_MASUK.key)
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val moduleNotesState: StateFlow<List<ModuleNoteEntity>> = combine(
-        _activeModuleType,
+    val penerimaanListState: StateFlow<List<PenerimaanWithDetails>> = combine(
+        _activePenerimaanJenis,
         _selectedPeriod
-    ) { moduleType, period ->
-        Triple(moduleType, period?.tglAwal.orEmpty(), period?.tglAkhir.orEmpty())
-    }.flatMapLatest { (moduleType, tglAwal, tglAkhir) ->
-        timberRepository.observeModuleNotes(moduleType, tglAwal, tglAkhir)
+    ) { jenis, period ->
+        Triple(jenis, period?.tglAwal.orEmpty(), period?.tglAkhir.orEmpty())
+    }.flatMapLatest { (jenis, tglAwal, tglAkhir) ->
+        appRepository.observePenerimaanWithDetails(jenis, tglAwal, tglAkhir)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _activePenjualanJenis = MutableStateFlow(PenjualanJenis.KAYU.key)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val penjualanListState: StateFlow<List<PenjualanEntity>> = combine(
+        _activePenjualanJenis,
+        _selectedPeriod
+    ) { jenis, period ->
+        Triple(jenis, period?.tglAwal.orEmpty(), period?.tglAkhir.orEmpty())
+    }.flatMapLatest { (jenis, tglAwal, tglAkhir) ->
+        appRepository.observePenjualan(jenis, tglAwal, tglAkhir)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val galaranWithItemsState: StateFlow<List<GalaranPaletWithItems>> = _selectedPeriod
         .flatMapLatest { period ->
-            timberRepository.observeGalaranWithItems(
+            appRepository.observeGalaranWithItems(
                 tglAwal = period?.tglAwal.orEmpty(),
                 tglAkhir = period?.tglAkhir.orEmpty()
             )
@@ -151,7 +170,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     ) { papanType, period ->
         papanType to period
     }.flatMapLatest { (papanType, period) ->
-        timberRepository.observePapanWithItems(
+        appRepository.observePapanWithItems(
             papanType = papanType,
             tglAwal = period?.tglAwal.orEmpty(),
             tglAkhir = period?.tglAkhir.orEmpty()
@@ -164,8 +183,11 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     private val _isRefreshingList = MutableStateFlow(false)
     val isRefreshingList: StateFlow<Boolean> = _isRefreshingList.asStateFlow()
 
-    private val _isRefreshingModule = MutableStateFlow(false)
-    val isRefreshingModule: StateFlow<Boolean> = _isRefreshingModule.asStateFlow()
+    private val _isRefreshingPenerimaan = MutableStateFlow(false)
+    val isRefreshingPenerimaan: StateFlow<Boolean> = _isRefreshingPenerimaan.asStateFlow()
+
+    private val _isRefreshingPenjualan = MutableStateFlow(false)
+    val isRefreshingPenjualan: StateFlow<Boolean> = _isRefreshingPenjualan.asStateFlow()
 
     private val _isRefreshingGalaran = MutableStateFlow(false)
     val isRefreshingGalaran: StateFlow<Boolean> = _isRefreshingGalaran.asStateFlow()
@@ -174,7 +196,8 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     val isRefreshingPapan: StateFlow<Boolean> = _isRefreshingPapan.asStateFlow()
 
     private var timberRefreshJob: Job? = null
-    private var moduleRefreshJob: Job? = null
+    private var penerimaanRefreshJob: Job? = null
+    private var penjualanRefreshJob: Job? = null
     private var galaranRefreshJob: Job? = null
     private var papanRefreshJob: Job? = null
 
@@ -337,14 +360,14 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun loadInitialPeriodsAndSuppliers() {
-        val periodRes = timberRepository.refreshSepekanPeriods()
+        val periodRes = appRepository.refreshSepekanPeriods()
         val list = periodRes.getOrDefault(emptyList())
         if (_selectedPeriod.value == null && list.isNotEmpty()) {
             _selectedPeriod.value = list.first()
         }
-        timberRepository.refreshSuppliers()
+        appRepository.refreshSuppliers()
         _selectedPeriod.value?.let { p ->
-            timberRepository.refreshTimberListFromServer(p.tglAwal, p.tglAkhir)
+            appRepository.refreshTimberListFromServer(p.tglAwal, p.tglAkhir)
         }
     }
 
@@ -361,7 +384,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 _connectionState.value = authRepository.probeConnection()
                 var period = _selectedPeriod.value
                 if (period == null || periodsState.value.isEmpty()) {
-                    val periodRes = timberRepository.refreshSepekanPeriods()
+                    val periodRes = appRepository.refreshSepekanPeriods()
                     val list = periodRes.getOrDefault(emptyList())
                     if (_selectedPeriod.value == null && list.isNotEmpty()) {
                         _selectedPeriod.value = list.first()
@@ -370,7 +393,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 }
                 val activePeriod = period
                 if (activePeriod != null) {
-                    val res = timberRepository.refreshTimberListFromServer(activePeriod.tglAwal, activePeriod.tglAkhir)
+                    val res = appRepository.refreshTimberListFromServer(activePeriod.tglAwal, activePeriod.tglAkhir)
                     if (res.isFailure) {
                         _statusBanner.value = "Menampilkan data yang tersimpan di perangkat."
                     }
@@ -389,7 +412,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isRefreshingList.value = true
             _connectionState.value = authRepository.probeConnection()
-            val (ok, fail) = timberRepository.syncAllReadyNotas()
+            val (ok, fail) = appRepository.syncAllReadyNotas()
             _statusBanner.value = when {
                 ok == 0 && fail == 0 -> "Semua nota yang lengkap sudah terkirim dan terkunci."
                 fail == 0 -> "$ok nota berhasil dikirim ke server & dikunci."
@@ -399,67 +422,69 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun observeModuleNotes(moduleType: String, tglAwal: String = "", tglAkhir: String = "") =
-        timberRepository.observeModuleNotes(moduleType, tglAwal, tglAkhir)
+    // --- Penerimaan MDF & Aktivitas Rebusan (Entitas & Query Terpisah: `PenerimaanEntity`) ---
 
-    fun openOperationalModule(moduleType: String) {
-        _activeModuleType.value = moduleType
-        refreshModuleNotes(moduleType)
+    fun openPenerimaanModule(jenisPenerimaan: String) {
+        _activePenerimaanJenis.value = jenisPenerimaan
+        refreshPenerimaan(jenisPenerimaan)
     }
 
-    fun selectPeriodForModule(period: SepekanPeriodEntity, moduleType: String) {
-        _activeModuleType.value = moduleType
+    fun selectPeriodForPenerimaan(period: SepekanPeriodEntity, jenisPenerimaan: String) {
+        _activePenerimaanJenis.value = jenisPenerimaan
         _selectedPeriod.value = period
-        refreshModuleNotes(moduleType)
+        refreshPenerimaan(jenisPenerimaan)
     }
 
-    fun refreshModuleNotes(moduleType: String) {
-        _activeModuleType.value = moduleType
-        moduleRefreshJob?.cancel()
-        moduleRefreshJob = viewModelScope.launch {
-            _isRefreshingModule.value = true
+    fun refreshPenerimaan(jenisPenerimaan: String) {
+        _activePenerimaanJenis.value = jenisPenerimaan
+        penerimaanRefreshJob?.cancel()
+        penerimaanRefreshJob = viewModelScope.launch {
+            _isRefreshingPenerimaan.value = true
             try {
                 var period = _selectedPeriod.value
                 if (period == null || periodsState.value.isEmpty()) {
-                    val periodRes = timberRepository.refreshSepekanPeriods()
+                    val periodRes = appRepository.refreshSepekanPeriods()
                     val list = periodRes.getOrDefault(emptyList())
                     if (_selectedPeriod.value == null && list.isNotEmpty()) {
                         _selectedPeriod.value = list.first()
                         period = _selectedPeriod.value
                     }
                 }
-                val res = timberRepository.refreshModuleNotesFromServer(
-                    moduleType = moduleType,
+                val res = appRepository.refreshPenerimaanFromServer(
+                    jenisPenerimaan = jenisPenerimaan,
                     tglAwal = period?.tglAwal.orEmpty(),
                     tglAkhir = period?.tglAkhir.orEmpty()
                 )
                 if (res.isSuccess) {
                     val info = res.getOrThrow()
                     if (!info.tableMatched) {
-                        _statusBanner.value = "Menampilkan data lokal (tabel modul belum tersedia di server)."
+                        _statusBanner.value = "Menampilkan data lokal (tabel penerimaan belum tersedia di server)."
                     }
                 } else {
-                    _statusBanner.value = "Menampilkan data yang tersimpan di perangkat."
+                    _statusBanner.value = "Menampilkan data penerimaan yang tersimpan di perangkat."
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (_: Throwable) {
-                _statusBanner.value = "Menampilkan data yang tersimpan di perangkat."
+                _statusBanner.value = "Menampilkan data penerimaan yang tersimpan di perangkat."
             } finally {
-                _isRefreshingModule.value = false
+                _isRefreshingPenerimaan.value = false
             }
         }
     }
 
-    fun saveModuleNote(note: ModuleNoteEntity) {
+    fun savePenerimaan(
+        item: PenerimaanEntity,
+        details: List<PenerimaanDetailEntity> = emptyList()
+    ) {
         viewModelScope.launch {
-            val res = timberRepository.saveModuleNote(note)
+            val res = appRepository.savePenerimaan(item, details)
             _statusBanner.value = if (res.isSuccess) {
                 val saved = res.getOrThrow()
-                if (saved.syncStatus == com.example.data.local.SyncStatus.READY_TO_SYNC) {
-                    "Catatan tersimpan di perangkat dan siap dikirim."
+                if (saved.syncStatus == SyncStatus.READY_TO_SYNC) {
+                    "Dokumen penerimaan tersimpan & siap dikirim."
                 } else {
-                    "Catatan tersimpan sebagai draf (lengkapi tanggal, pihak, dan jumlah)."
+                    "Dokumen penerimaan tersimpan sebagai draf (lengkapi tanggal, supplier/bagian, dan jumlah)."
                 }
             } else {
                 res.exceptionOrNull()?.message
@@ -467,39 +492,148 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun lockModuleNoteOnline(note: ModuleNoteEntity) {
+    fun lockPenerimaanOnline(
+        item: PenerimaanEntity,
+        details: List<PenerimaanDetailEntity> = emptyList()
+    ) {
         viewModelScope.launch {
-            _isRefreshingModule.value = true
+            _isRefreshingPenerimaan.value = true
             _connectionState.value = authRepository.probeConnection()
-            val res = timberRepository.lockModuleNoteAfterServerCheck(note)
+            val res = appRepository.lockPenerimaanAfterServerCheck(item, details)
             _statusBanner.value = if (res.isSuccess) {
-                "Catatan ${note.kodeDokumen} berhasil dikirim ke server & terkunci."
+                "Dokumen ${item.kodeDokumen} berhasil dikirim ke server & terkunci."
             } else {
                 res.exceptionOrNull()?.message
             }
-            _isRefreshingModule.value = false
+            _isRefreshingPenerimaan.value = false
         }
     }
 
-    fun syncAllReadyModuleNotes(moduleType: String) {
+    fun syncAllReadyPenerimaan(jenisPenerimaan: String) {
         viewModelScope.launch {
-            _isRefreshingModule.value = true
+            _isRefreshingPenerimaan.value = true
             _connectionState.value = authRepository.probeConnection()
-            val (ok, fail) = timberRepository.syncAllReadyModuleNotes(moduleType)
+            val (ok, fail) = appRepository.syncAllReadyPenerimaan(jenisPenerimaan)
             _statusBanner.value = when {
-                ok == 0 && fail == 0 -> "Semua catatan yang lengkap sudah terkirim dan terkunci."
-                fail == 0 -> "$ok catatan berhasil dikirim ke server & dikunci."
+                ok == 0 && fail == 0 -> "Semua dokumen penerimaan lengkap sudah terkirim dan terkunci."
+                fail == 0 -> "$ok dokumen penerimaan berhasil dikirim ke server & dikunci."
+                else -> "$ok dokumen terkirim & terkunci, $fail dokumen masih tersimpan aman di perangkat."
+            }
+            _isRefreshingPenerimaan.value = false
+        }
+    }
+
+    fun deletePenerimaan(localId: Long) {
+        viewModelScope.launch {
+            val res = appRepository.deletePenerimaan(localId)
+            _statusBanner.value = if (res.isSuccess) {
+                "Dokumen penerimaan lokal berhasil dihapus."
+            } else {
+                res.exceptionOrNull()?.message
+            }
+        }
+    }
+
+    // --- Penjualan Kayu, Papan & MDF (Entitas & Query Terpisah: `PenjualanEntity`) ---
+
+    fun openPenjualanModule(jenisPenjualan: String) {
+        _activePenjualanJenis.value = jenisPenjualan
+        refreshPenjualan(jenisPenjualan)
+    }
+
+    fun selectPeriodForPenjualan(period: SepekanPeriodEntity, jenisPenjualan: String) {
+        _activePenjualanJenis.value = jenisPenjualan
+        _selectedPeriod.value = period
+        refreshPenjualan(jenisPenjualan)
+    }
+
+    fun refreshPenjualan(jenisPenjualan: String) {
+        _activePenjualanJenis.value = jenisPenjualan
+        penjualanRefreshJob?.cancel()
+        penjualanRefreshJob = viewModelScope.launch {
+            _isRefreshingPenjualan.value = true
+            try {
+                var period = _selectedPeriod.value
+                if (period == null || periodsState.value.isEmpty()) {
+                    val periodRes = appRepository.refreshSepekanPeriods()
+                    val list = periodRes.getOrDefault(emptyList())
+                    if (_selectedPeriod.value == null && list.isNotEmpty()) {
+                        _selectedPeriod.value = list.first()
+                        period = _selectedPeriod.value
+                    }
+                }
+                val res = appRepository.refreshPenjualanFromServer(
+                    jenisPenjualan = jenisPenjualan,
+                    tglAwal = period?.tglAwal.orEmpty(),
+                    tglAkhir = period?.tglAkhir.orEmpty()
+                )
+                if (res.isSuccess) {
+                    val info = res.getOrThrow()
+                    if (!info.tableMatched) {
+                        _statusBanner.value = "Menampilkan data lokal (tabel penjualan belum tersedia di server)."
+                    }
+                } else {
+                    _statusBanner.value = "Menampilkan data penjualan yang tersimpan di perangkat."
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _statusBanner.value = "Menampilkan data penjualan yang tersimpan di perangkat."
+            } finally {
+                _isRefreshingPenjualan.value = false
+            }
+        }
+    }
+
+    fun savePenjualan(item: PenjualanEntity) {
+        viewModelScope.launch {
+            val res = appRepository.savePenjualan(item)
+            _statusBanner.value = if (res.isSuccess) {
+                val saved = res.getOrThrow()
+                if (saved.syncStatus == SyncStatus.READY_TO_SYNC) {
+                    "Catatan penjualan tersimpan & siap dikirim."
+                } else {
+                    "Catatan penjualan tersimpan sebagai draf (lengkapi tanggal, pembeli, dan jumlah)."
+                }
+            } else {
+                res.exceptionOrNull()?.message
+            }
+        }
+    }
+
+    fun lockPenjualanOnline(item: PenjualanEntity) {
+        viewModelScope.launch {
+            _isRefreshingPenjualan.value = true
+            _connectionState.value = authRepository.probeConnection()
+            val res = appRepository.lockPenjualanAfterServerCheck(item)
+            _statusBanner.value = if (res.isSuccess) {
+                "Penjualan ${item.kodeDokumen} berhasil dikirim ke server & terkunci."
+            } else {
+                res.exceptionOrNull()?.message
+            }
+            _isRefreshingPenjualan.value = false
+        }
+    }
+
+    fun syncAllReadyPenjualan(jenisPenjualan: String) {
+        viewModelScope.launch {
+            _isRefreshingPenjualan.value = true
+            _connectionState.value = authRepository.probeConnection()
+            val (ok, fail) = appRepository.syncAllReadyPenjualan(jenisPenjualan)
+            _statusBanner.value = when {
+                ok == 0 && fail == 0 -> "Semua catatan penjualan lengkap sudah terkirim dan terkunci."
+                fail == 0 -> "$ok catatan penjualan berhasil dikirim ke server & dikunci."
                 else -> "$ok catatan terkirim & terkunci, $fail catatan masih tersimpan aman di perangkat."
             }
-            _isRefreshingModule.value = false
+            _isRefreshingPenjualan.value = false
         }
     }
 
-    fun deleteModuleNote(localId: Long) {
+    fun deletePenjualan(localId: Long) {
         viewModelScope.launch {
-            val res = timberRepository.deleteModuleNote(localId)
+            val res = appRepository.deletePenjualan(localId)
             _statusBanner.value = if (res.isSuccess) {
-                "Catatan lokal berhasil dihapus."
+                "Catatan penjualan lokal berhasil dihapus."
             } else {
                 res.exceptionOrNull()?.message
             }
@@ -524,7 +658,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
             try {
                 var period = _selectedPeriod.value
                 if (period == null || periodsState.value.isEmpty()) {
-                    val periodRes = timberRepository.refreshSepekanPeriods()
+                    val periodRes = appRepository.refreshSepekanPeriods()
                     val list = periodRes.getOrDefault(emptyList())
                     if (_selectedPeriod.value == null && list.isNotEmpty()) {
                         _selectedPeriod.value = list.first()
@@ -533,7 +667,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 }
                 val activePeriod = period
                 if (activePeriod != null) {
-                    val res = timberRepository.refreshGalaranFromServer(
+                    val res = appRepository.refreshGalaranFromServer(
                         tglAwal = activePeriod.tglAwal,
                         tglAkhir = activePeriod.tglAkhir
                     )
@@ -557,7 +691,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         syncAfterSave: Boolean = false
     ) {
         viewModelScope.launch {
-            val saveRes = timberRepository.saveLocalGalaranPalet(palet, items)
+            val saveRes = appRepository.saveLocalGalaranPalet(palet, items)
             if (saveRes.isFailure) {
                 _statusBanner.value = saveRes.exceptionOrNull()?.message
                 return@launch
@@ -566,7 +700,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
             if (syncAfterSave) {
                 _isRefreshingGalaran.value = true
                 _connectionState.value = authRepository.probeConnection()
-                val syncRes = timberRepository.syncGalaranPaletToMySql(saved.localId)
+                val syncRes = appRepository.syncGalaranPaletToMySql(saved.localId)
                 _statusBanner.value = if (syncRes.isSuccess) {
                     "Palet ${saved.kodePalet} berhasil dikirim ke server & dikunci."
                 } else {
@@ -574,7 +708,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 }
                 _isRefreshingGalaran.value = false
             } else {
-                _statusBanner.value = if (saved.syncStatus == com.example.data.local.SyncStatus.READY_TO_SYNC) {
+                _statusBanner.value = if (saved.syncStatus == SyncStatus.READY_TO_SYNC) {
                     "Palet ${saved.kodePalet} tersimpan & siap dikirim."
                 } else {
                     "Palet ${saved.kodePalet} tersimpan sebagai draf."
@@ -587,7 +721,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isRefreshingGalaran.value = true
             _connectionState.value = authRepository.probeConnection()
-            val (ok, fail) = timberRepository.syncAllReadyGalaranPalets()
+            val (ok, fail) = appRepository.syncAllReadyGalaranPalets()
             _statusBanner.value = when {
                 ok == 0 && fail == 0 -> "Semua palet galaran yang lengkap sudah terkirim dan terkunci."
                 fail == 0 -> "$ok palet galaran berhasil dikirim ke server & dikunci."
@@ -599,7 +733,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteGalaranPalet(localId: Long) {
         viewModelScope.launch {
-            val res = timberRepository.deleteLocalGalaranPalet(localId)
+            val res = appRepository.deleteLocalGalaranPalet(localId)
             _statusBanner.value = if (res.isSuccess) {
                 "Palet galaran lokal berhasil dihapus."
             } else {
@@ -634,7 +768,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
             try {
                 var period = _selectedPeriod.value
                 if (period == null || periodsState.value.isEmpty()) {
-                    val periodRes = timberRepository.refreshSepekanPeriods()
+                    val periodRes = appRepository.refreshSepekanPeriods()
                     val list = periodRes.getOrDefault(emptyList())
                     if (_selectedPeriod.value == null && list.isNotEmpty()) {
                         _selectedPeriod.value = list.first()
@@ -643,7 +777,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 }
                 val activePeriod = period
                 if (activePeriod != null) {
-                    val res = timberRepository.refreshPapanFromServer(
+                    val res = appRepository.refreshPapanFromServer(
                         papanType = activeType,
                         tglAwal = activePeriod.tglAwal,
                         tglAkhir = activePeriod.tglAkhir
@@ -668,7 +802,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         syncAfterSave: Boolean = false
     ) {
         viewModelScope.launch {
-            val saveRes = timberRepository.saveLocalPapanPalet(palet, items)
+            val saveRes = appRepository.saveLocalPapanPalet(palet, items)
             if (saveRes.isFailure) {
                 _statusBanner.value = saveRes.exceptionOrNull()?.message
                 return@launch
@@ -677,7 +811,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
             if (syncAfterSave) {
                 _isRefreshingPapan.value = true
                 _connectionState.value = authRepository.probeConnection()
-                val syncRes = timberRepository.syncPapanPaletToMySql(saved.localId)
+                val syncRes = appRepository.syncPapanPaletToMySql(saved.localId)
                 _statusBanner.value = if (syncRes.isSuccess) {
                     "Palet ${saved.kode} berhasil dikirim ke server & dikunci."
                 } else {
@@ -685,7 +819,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 }
                 _isRefreshingPapan.value = false
             } else {
-                _statusBanner.value = if (saved.syncStatus == com.example.data.local.SyncStatus.READY_TO_SYNC) {
+                _statusBanner.value = if (saved.syncStatus == SyncStatus.READY_TO_SYNC) {
                     "Palet ${saved.kode} tersimpan & siap dikirim."
                 } else {
                     "Palet ${saved.kode} tersimpan sebagai draf."
@@ -699,7 +833,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isRefreshingPapan.value = true
             _connectionState.value = authRepository.probeConnection()
-            val (ok, fail) = timberRepository.syncAllReadyPapanPalets(activeType)
+            val (ok, fail) = appRepository.syncAllReadyPapanPalets(activeType)
             _statusBanner.value = when {
                 ok == 0 && fail == 0 -> "Semua palet ${activeType.label.lowercase()} yang lengkap sudah terkirim dan terkunci."
                 fail == 0 -> "$ok palet ${activeType.label.lowercase()} berhasil dikirim ke server & dikunci."
@@ -711,7 +845,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
 
     fun deletePapanPalet(localId: Long) {
         viewModelScope.launch {
-            val res = timberRepository.deleteLocalPapanPalet(localId)
+            val res = appRepository.deleteLocalPapanPalet(localId)
             _statusBanner.value = if (res.isSuccess) {
                 "Palet papan lokal berhasil dihapus."
             } else {

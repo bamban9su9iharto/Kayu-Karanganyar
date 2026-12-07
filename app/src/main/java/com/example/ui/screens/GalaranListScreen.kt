@@ -65,7 +65,7 @@ import com.example.ui.theme.LocalKayuColors
 import com.example.ui.theme.TabularNumberStyle
 
 /**
- * Layar Penerimaan Galaran dengan tampilan HAS-Grid serupa Penerimaan Kayu (`TimberListScreen`),
+ * Layar Penerimaan Galaran dengan tampilan HAS-Grid serupa Penerimaan Kayu (`PenerimaanListScreen`),
  * terhubung ke query `produksi.papan_graji` (`kayu = 'galaran'`, `id_jual = 0`),
  * `produksi.papan_palet`, dan filter bulanan `produksi.sepekan`.
  */

@@ -125,11 +125,11 @@ fun DashboardScreen(
     onDismissProofDialog: () -> Unit,
     onChangePassword: (String, String, String) -> Unit,
     onResetChangePassword: () -> Unit,
-    onOpenTimberList: () -> Unit,
+    onOpenPenerimaan: (String, String) -> Unit = { _, _ -> },
     onOpenTeli: (String) -> Unit,
     onOpenPapanList: () -> Unit = {},
     onOpenGalaranList: () -> Unit = {},
-    onOpenModule: (String, String) -> Unit,
+    onOpenPenjualan: (String, String) -> Unit = { _, _ -> },
     onOpenSettings: () -> Unit,
     onOpenAiChat: () -> Unit,
     onOpenAiImageStudio: () -> Unit
@@ -183,7 +183,7 @@ fun DashboardScreen(
             accentColor = ext.systemBlue,
             enabled = canPenerimaan,
             testTag = "btn_daftar_kayu",
-            onClick = onOpenTimberList
+            onClick = { onOpenPenerimaan(PENERIMAAN_JENIS_KAYU_LOG, "Daftar Kayu Log") }
         ),
         DashboardMenuItem(
             id = "penerimaan_papan",
@@ -213,7 +213,7 @@ fun DashboardScreen(
             accentColor = ext.teakAmber,
             enabled = canPenerimaan,
             testTag = "btn_penerimaan_mdf",
-            onClick = { onOpenModule("MDF_MASUK", "Penerimaan MDF") }
+            onClick = { onOpenPenerimaan("MDF_MASUK", "Penerimaan MDF") }
         ),
         DashboardMenuItem(
             id = "rebusan",
@@ -223,7 +223,7 @@ fun DashboardScreen(
             accentColor = ext.systemRed,
             enabled = canRebusan,
             testTag = "btn_rebusan",
-            onClick = { onOpenModule("REBUSAN", "Aktivitas Rebusan") }
+            onClick = { onOpenPenerimaan("REBUSAN", "Aktivitas Rebusan") }
         ),
         DashboardMenuItem(
             id = "jual_kayu",
@@ -233,7 +233,7 @@ fun DashboardScreen(
             accentColor = ext.systemGreen,
             enabled = canPenjualan,
             testTag = "btn_penjualan_kayu",
-            onClick = { onOpenModule("PENJUALAN_KAYU", "Penjualan Kayu Log") }
+            onClick = { onOpenPenjualan("PENJUALAN_KAYU", "Penjualan Kayu Log") }
         ),
         DashboardMenuItem(
             id = "jual_papan",
@@ -243,7 +243,7 @@ fun DashboardScreen(
             accentColor = ext.systemTeal,
             enabled = canPenjualan,
             testTag = "btn_penjualan_papan",
-            onClick = { onOpenModule("PENJUALAN_PAPAN", "Penjualan / Pemakaian Papan") }
+            onClick = { onOpenPenjualan("PENJUALAN_PAPAN", "Penjualan / Pemakaian Papan") }
         ),
         DashboardMenuItem(
             id = "jual_mdf",
@@ -253,7 +253,7 @@ fun DashboardScreen(
             accentColor = ext.systemOrange,
             enabled = canPenjualan,
             testTag = "btn_penjualan_mdf",
-            onClick = { onOpenModule("PENJUALAN_MDF", "Penjualan / Pemakaian MDF") }
+            onClick = { onOpenPenjualan("PENJUALAN_MDF", "Penjualan / Pemakaian MDF") }
         ),
         DashboardMenuItem(
             id = "settings",
@@ -1003,11 +1003,11 @@ private fun DashboardScreenPreview() {
             onDismissProofDialog = {},
             onChangePassword = { _, _, _ -> },
             onResetChangePassword = {},
-            onOpenTimberList = {},
+            onOpenPenerimaan = { _, _ -> },
             onOpenTeli = {},
             onOpenPapanList = {},
             onOpenGalaranList = {},
-            onOpenModule = { _, _ -> },
+            onOpenPenjualan = { _, _ -> },
             onOpenSettings = {},
             onOpenAiChat = {},
             onOpenAiImageStudio = {}

@@ -6,12 +6,17 @@ import com.example.data.local.GalaranItemEntity
 import com.example.data.local.GalaranPaletEntity
 import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
-import com.example.data.local.ModuleNoteDao
-import com.example.data.local.ModuleNoteEntity
 import com.example.data.local.PapanDao
 import com.example.data.local.PapanItemEntity
 import com.example.data.local.PapanPaletEntity
 import com.example.data.local.PapanSubType
+import com.example.data.local.PenerimaanDao
+import com.example.data.local.PenerimaanDetailEntity
+import com.example.data.local.PenerimaanEntity
+import com.example.data.local.PenerimaanJenis
+import com.example.data.local.PenjualanDao
+import com.example.data.local.PenjualanEntity
+import com.example.data.local.PenjualanJenis
 import com.example.data.local.SepekanPeriodEntity
 import com.example.data.local.SessionDao
 import com.example.data.local.SupplierDao
@@ -52,17 +57,26 @@ data class PapanPaletWithItems(
 )
 
 /**
+ * Model gabungan satu dokumen Penerimaan (MDF / Rebusan) beserta daftar item detailnya.
+ */
+data class PenerimaanWithDetails(
+    val master: PenerimaanEntity,
+    val details: List<PenerimaanDetailEntity>
+)
+
+/**
  * Repository utama operasional Kayu Karanganyar:
  * - Mengelola cache lokal SQLite (Room) agar stabil saat koneksi terputus
  * - Melakukan Smart Sync ke MySQL (LAN 192.168.0.1:3306 / WAN 210.87.88.182:12321 + Knocking)
  * - Menegakkan aturan penguncian nota (`SYNCED_LOCKED`) setelah berhasil sync online
  */
-class TimberRepository(
+class AppRepository(
     private val context: Context,
     private val sessionDao: SessionDao,
     private val supplierDao: SupplierDao,
     private val timberDao: TimberDao,
-    private val moduleNoteDao: ModuleNoteDao,
+    private val penerimaanDao: PenerimaanDao,
+    private val penjualanDao: PenjualanDao,
     private val galaranDao: GalaranDao,
     private val papanDao: PapanDao
 ) {
@@ -604,9 +618,9 @@ class TimberRepository(
         return ok to fail
     }
 
-    // --- Modul Operasional Lainnya (Papan, Galaran, MDF, Rebusan, Penjualan) ---
+    // --- Helper Metadata Tabel MySQL ---
 
-    data class ModuleRefreshResult(
+    data class RemoteTableSyncResult(
         val tableMatched: Boolean,
         val matchedTableName: String? = null,
         val syncedCount: Int = 0
@@ -619,7 +633,7 @@ class TimberRepository(
         val isNullable: Boolean
     )
 
-    private data class DiscoveredModuleTable(
+    private data class DiscoveredRemoteTable(
         val schema: String,
         val table: String,
         val isBaseTable: Boolean,
@@ -632,53 +646,65 @@ class TimberRepository(
         val unitCol: RemoteColumnMeta?,
         val valueCol: RemoteColumnMeta?,
         val noteCol: RemoteColumnMeta?,
-        val operatorCol: RemoteColumnMeta?
+        val operatorCol: RemoteColumnMeta?,
+        val cbmCol: RemoteColumnMeta? = null,
+        val locationCol: RemoteColumnMeta? = null,
+        val priceCol: RemoteColumnMeta? = null,
+        val allCols: List<RemoteColumnMeta> = emptyList()
     )
 
-    private val discoveredModuleTableCache = java.util.concurrent.ConcurrentHashMap<String, DiscoveredModuleTable?>()
+    private data class DiscoveredDetailTable(
+        val schema: String,
+        val table: String,
+        val isBaseTable: Boolean,
+        val idCol: RemoteColumnMeta?,
+        val fkCol: RemoteColumnMeta,
+        val fkMatchesCode: Boolean,
+        val codeCol: RemoteColumnMeta?,
+        val nameCol: RemoteColumnMeta?,
+        val sizeCol: RemoteColumnMeta?,
+        val pCol: RemoteColumnMeta?,
+        val lCol: RemoteColumnMeta?,
+        val tCol: RemoteColumnMeta?,
+        val qtyCol: RemoteColumnMeta?,
+        val unitCol: RemoteColumnMeta?,
+        val cbmCol: RemoteColumnMeta?,
+        val priceCol: RemoteColumnMeta?,
+        val subtotalCol: RemoteColumnMeta?,
+        val noteCol: RemoteColumnMeta?,
+        val allCols: List<RemoteColumnMeta>
+    )
 
-    fun observeModuleNotes(
-        moduleType: String,
-        tglAwal: String = "",
-        tglAkhir: String = ""
-    ): Flow<List<ModuleNoteEntity>> {
-        return if (tglAwal.isBlank() && tglAkhir.isBlank()) {
-            moduleNoteDao.observeByModule(moduleType)
+    private fun safeSqlIdent(name: String): String = "`${name.replace("`", "")}`"
+
+    private fun RemoteColumnMeta.isBlobType(): Boolean =
+        dataType in setOf("blob", "tinyblob", "mediumblob", "longblob", "binary", "varbinary")
+
+    private fun parseRemoteNumber(raw: String?): Double? {
+        val cleaned = raw?.trim().orEmpty()
+        if (cleaned.isBlank()) return null
+        val normalized = if (cleaned.contains('.') && cleaned.contains(',')) {
+            if (cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.')) {
+                cleaned.replace(".", "").replace(",", ".")
+            } else {
+                cleaned.replace(",", "")
+            }
+        } else if (cleaned.contains(',')) {
+            cleaned.replace(",", ".")
         } else {
-            moduleNoteDao.observeByModuleInRange(moduleType, tglAwal, tglAkhir)
+            cleaned
         }
+        return normalized.toDoubleOrNull()
     }
 
-    fun defaultUnitForModule(moduleType: String): String = when (moduleType) {
-        "MDF_MASUK" -> "Palet"
-        "PENJUALAN_MDF" -> "Lembar"
-        "REBUSAN" -> "Batch"
-        else -> "m³"
+    private fun formatTrimmedDim(v: Double): String {
+        return if (v == v.toLong().toDouble()) v.toLong().toString() else AppHelpers.formatDecimalId(v, 2)
     }
 
-    fun defaultCodePrefixForModule(moduleType: String): String = when (moduleType) {
-        "MDF_MASUK" -> "MDF"
-        "REBUSAN" -> "RBS"
-        "PENJUALAN_KAYU" -> "JLK"
-        "PENJUALAN_PAPAN" -> "JLP"
-        "PENJUALAN_MDF" -> "JLM"
-        else -> moduleType.take(3).uppercase()
-    }
-
-    /**
-     * Menemukan tabel MySQL yang paling sesuai untuk `moduleType` melalui `SHOW DATABASES` /
-     * `SHOW FULL TABLES` / `SHOW COLUMNS` dalam satu koneksi agar sangat cepat pada MySQL 5.x
-     * dan tidak memicu kunci metadata `information_schema`.
-     */
-    private fun discoverRemoteModuleTableOnConnection(
+    private fun listCandidateSchemas(
         conn: java.sql.Connection,
-        moduleType: String,
-        forceRediscover: Boolean = false
-    ): DiscoveredModuleTable? {
-        if (!forceRediscover && discoveredModuleTableCache.containsKey(moduleType)) {
-            return discoveredModuleTableCache[moduleType]
-        }
-
+        priorityOrder: Map<String, Int>
+    ): List<String> {
         val schemas = mutableListOf<String>()
         runCatching {
             conn.createStatement().use { stmt ->
@@ -695,49 +721,15 @@ class TimberRepository(
                 }
             }
         }
-        val prioritizedSchemas = schemas.sortedByDescending {
-            when (it.lowercase()) {
-                "produksi" -> 100
-                "penjualan" -> 90
-                "gudang" -> 80
-                "bahan" -> 70
-                else -> 10
-            }
-        }.ifEmpty { listOf("produksi") }
+        return schemas.sortedByDescending { priorityOrder[it.lowercase()] ?: 10 }
+            .ifEmpty { listOf("produksi") }
+    }
 
-        var bestCandidate: Triple<String, String, Boolean>? = null
-        var bestScore = 0
-
-        for (schema in prioritizedSchemas) {
-            runCatching {
-                conn.createStatement().use { stmt ->
-                    stmt.executeQuery("SHOW FULL TABLES FROM ${safeSqlIdent(schema)}").use { rs ->
-                        while (rs.next()) {
-                            val table = rs.getString(1)?.trim().orEmpty()
-                            val tableType = if (rs.metaData.columnCount >= 2) {
-                                rs.getString(2)?.trim().orEmpty()
-                            } else {
-                                "BASE TABLE"
-                            }
-                            if (table.isBlank()) continue
-                            val score = scoreTableForModule(moduleType, schema, table, tableType)
-                            if (score > bestScore) {
-                                bestScore = score
-                                bestCandidate = Triple(schema, table, tableType.equals("BASE TABLE", ignoreCase = true))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        val chosen = bestCandidate
-        if (chosen == null) {
-            discoveredModuleTableCache[moduleType] = null
-            return null
-        }
-
-        val (schema, table, isBaseTable) = chosen
+    private fun readColumnsFromTable(
+        conn: java.sql.Connection,
+        schema: String,
+        table: String
+    ): List<RemoteColumnMeta> {
         val cols = mutableListOf<RemoteColumnMeta>()
         conn.createStatement().use { stmt ->
             stmt.executeQuery("SHOW COLUMNS FROM ${safeSqlIdent(schema)}.${safeSqlIdent(table)}").use { rs ->
@@ -759,92 +751,157 @@ class TimberRepository(
                 }
             }
         }
-
-        fun findCol(vararg candidates: String): RemoteColumnMeta? {
-            for (cand in candidates) {
-                val exact = cols.firstOrNull { it.name.equals(cand, ignoreCase = true) }
-                if (exact != null) return exact
-            }
-            for (cand in candidates) {
-                val partial = cols.firstOrNull { it.name.contains(cand, ignoreCase = true) }
-                if (partial != null) return partial
-            }
-            return null
-        }
-
-        val idCol = findCol("id", "_id", "id_jual", "id_masuk", "id_rebus", "id_papan", "id_galaran", "id_mdf")
-            ?: cols.firstOrNull { it.isAutoIncrement }
-        val codeCol = findCol("kode_dokumen", "kode_nota", "no_nota", "nota", "kode_jual", "kode_masuk", "kode_rebus", "kode", "nomer", "no_faktur", "kode_log")
-        val dateCol = findCol("tgl_jual", "tgl_keluar", "tgl_rebus", "tgl_pakai", "tgl_masuk", "tgl", "tanggal", "date")
-        val partyCol = findCol(
-            "pembeli", "nama_buyer", "buyer", "nama_cust", "customer", "pelanggan",
-            "pihak_terkait", "pihak", "nama_sup", "supplier", "tujuan", "departemen",
-            "dept", "bagian", "lokasi", "gudang", "id_buyer", "id_cust", "id_customer", "id_sup"
-        )
-        val specCol = findCol(
-            "spesifikasi", "spek", "kayu", "jenis_kayu", "jenis", "ukuran",
-            "size", "nama_barang", "barang", "tipe_log", "tipe", "batch", "grade"
-        )
-        val qtyCol = findCol(
-            "cbm", "total_cbm", "cbm_log", "volume", "vol", "jumlah",
-            "qty", "jml", "palet", "lembar", "pcs", "batang", "btg"
-        )
-        val unitCol = findCol("satuan", "unit")
-        val valueCol = findCol(
-            "tot_rp", "total_rp", "nilai_rp", "grand_total", "total_harga",
-            "total", "nilai", "nominal", "rp_jual", "rp_beli", "rp", "harga"
-        )
-        val noteCol = cols.firstOrNull { c ->
-            c.name != specCol?.name && listOf("catatan", "keterangan", "ket", "note", "notes", "memo")
-                .any { key -> c.name.equals(key, ignoreCase = true) || c.name.contains(key, ignoreCase = true) }
-        }
-        val operatorCol = findCol(
-            "admin_jual", "admin_teli", "admin_papan", "admin",
-            "operator", "petugas", "user_name", "user", "created_by"
-        )
-
-        val discovered = DiscoveredModuleTable(
-            schema = schema,
-            table = table,
-            isBaseTable = isBaseTable,
-            idCol = idCol,
-            codeCol = codeCol,
-            dateCol = dateCol,
-            partyCol = partyCol,
-            specCol = specCol,
-            qtyCol = qtyCol,
-            unitCol = unitCol,
-            valueCol = valueCol,
-            noteCol = noteCol,
-            operatorCol = operatorCol
-        )
-        discoveredModuleTableCache[moduleType] = discovered
-        return discovered
+        return cols
     }
 
-    private suspend fun discoverRemoteModuleTable(
-        moduleType: String,
-        forceRediscover: Boolean = false
-    ): Result<DiscoveredModuleTable?> = withContext(Dispatchers.IO) {
-        if (!forceRediscover && discoveredModuleTableCache.containsKey(moduleType)) {
-            return@withContext Result.success(discoveredModuleTableCache[moduleType])
+    private fun findRemoteColumn(cols: List<RemoteColumnMeta>, vararg candidates: String): RemoteColumnMeta? {
+        for (cand in candidates) {
+            val exact = cols.firstOrNull { it.name.equals(cand, ignoreCase = true) }
+            if (exact != null) return exact
         }
-        val openRes = DatabaseHelpers.openDB(context, sessionDao, "produksi")
-        val conn = openRes.connection
-            ?: return@withContext Result.failure(
-                IllegalStateException(openRes.errorMessage ?: "Tidak dapat terhubung ke server perusahaan.")
-            )
-        return@withContext try {
-            conn.use { c ->
-                Result.success(discoverRemoteModuleTableOnConnection(c, moduleType, forceRediscover))
+        for (cand in candidates) {
+            val partial = cols.firstOrNull { it.name.contains(cand, ignoreCase = true) }
+            if (partial != null) return partial
+        }
+        return null
+    }
+
+    private fun resolveSupplierNamesOnConnection(
+        conn: java.sql.Connection,
+        supplierIds: Collection<Long>
+    ): Map<Long, String> {
+        val cleanIds = supplierIds.filter { it > 0L }.distinct()
+        if (cleanIds.isEmpty()) return emptyMap()
+        val resolved = HashMap<Long, String>(cleanIds.size)
+        cleanIds.chunked(150).forEach { chunk ->
+            val placeholders = chunk.joinToString(", ") { "?" }
+            val sql = "SELECT _id, name_, code_ FROM `bahan`.`suppliers` WHERE _id IN ($placeholders)"
+            runCatching {
+                conn.prepareStatement(sql).use { stmt ->
+                    chunk.forEachIndexed { idx, id -> stmt.setLong(idx + 1, id) }
+                    stmt.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            val id = rs.getString(1)?.trim()?.toLongOrNull() ?: continue
+                            val name = rs.getString(2)?.trim().orEmpty()
+                            val code = rs.getString(3)?.trim().orEmpty()
+                            if (name.isNotBlank()) {
+                                val display = if (code.isNotBlank()) {
+                                    "$name (${code.padStart(3, '0')})"
+                                } else {
+                                    name
+                                }
+                                resolved[id] = display
+                            }
+                        }
+                    }
+                }
             }
-        } catch (e: Exception) {
-            Result.failure(e)
+        }
+        return resolved
+    }
+
+    private fun queryRowsFromDiscoveredTable(
+        conn: java.sql.Connection,
+        meta: DiscoveredRemoteTable,
+        tglAwal: String,
+        tglAkhir: String
+    ): List<Map<String, String>> {
+        val selectCols = if (meta.allCols.isNotEmpty()) {
+            meta.allCols.filterNot { it.isBlobType() }.distinctBy { it.name }
+        } else {
+            listOfNotNull(
+                meta.idCol,
+                meta.codeCol,
+                meta.dateCol,
+                meta.partyCol,
+                meta.specCol,
+                meta.qtyCol,
+                meta.unitCol,
+                meta.cbmCol,
+                meta.priceCol,
+                meta.valueCol,
+                meta.locationCol,
+                meta.noteCol,
+                meta.operatorCol
+            ).distinctBy { it.name }
+        }
+        if (selectCols.isEmpty()) return emptyList()
+
+        val colsProjection = selectCols.joinToString(", ") { safeSqlIdent(it.name) }
+        val fqTable = "${safeSqlIdent(meta.schema)}.${safeSqlIdent(meta.table)}"
+        val hasDateFilter = meta.dateCol != null && tglAwal.isNotBlank() && tglAkhir.isNotBlank()
+        val whereClause = if (hasDateFilter) {
+            "WHERE ${safeSqlIdent(meta.dateCol!!.name)} >= ? AND ${safeSqlIdent(meta.dateCol.name)} <= CONCAT(?, ' 23:59:59')"
+        } else {
+            ""
+        }
+        val orderByParts = buildList {
+            meta.dateCol?.let { add("${safeSqlIdent(it.name)} DESC") }
+            meta.idCol?.let { add("${safeSqlIdent(it.name)} DESC") }
+        }
+        val orderByClause = if (orderByParts.isNotEmpty()) "ORDER BY ${orderByParts.joinToString(", ")}" else ""
+        val sql = "SELECT $colsProjection FROM $fqTable $whereClause $orderByClause LIMIT 300".trim()
+
+        val fetchedRows = mutableListOf<Map<String, String>>()
+        conn.prepareStatement(sql).use { stmt ->
+            if (hasDateFilter) {
+                stmt.setString(1, tglAwal)
+                stmt.setString(2, tglAkhir)
+            }
+            stmt.executeQuery().use { rs ->
+                val rsMeta = rs.metaData
+                val colCount = rsMeta.columnCount
+                while (rs.next()) {
+                    val row = java.util.TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
+                    for (i in 1..colCount) {
+                        val label = rsMeta.getColumnLabel(i)
+                        row[label] = runCatching { rs.getString(i) ?: "" }.getOrDefault("")
+                    }
+                    fetchedRows.add(row)
+                }
+            }
+        }
+        return fetchedRows
+    }
+
+    // --- Modul Penerimaan MDF & Aktivitas Rebusan (Terpisah ke `PenerimaanEntity` & `PenerimaanDao`) ---
+
+    private val discoveredPenerimaanTableCache = java.util.concurrent.ConcurrentHashMap<String, DiscoveredRemoteTable?>()
+    private val discoveredPenerimaanDetailTableCache = java.util.concurrent.ConcurrentHashMap<String, DiscoveredDetailTable?>()
+
+    fun observePenerimaan(
+        jenisPenerimaan: String,
+        tglAwal: String = "",
+        tglAkhir: String = ""
+    ): Flow<List<PenerimaanEntity>> {
+        return if (tglAwal.isBlank() && tglAkhir.isBlank()) {
+            penerimaanDao.observeByJenis(jenisPenerimaan)
+        } else {
+            penerimaanDao.observeByJenisInRange(jenisPenerimaan, tglAwal, tglAkhir)
         }
     }
 
-    private fun scoreTableForModule(
-        moduleType: String,
+    fun observePenerimaanWithDetails(
+        jenisPenerimaan: String,
+        tglAwal: String = "",
+        tglAkhir: String = ""
+    ): Flow<List<PenerimaanWithDetails>> {
+        return combine(
+            observePenerimaan(jenisPenerimaan, tglAwal, tglAkhir),
+            penerimaanDao.observeAllDetails()
+        ) { masters, allDetails ->
+            val grouped = allDetails.groupBy { it.penerimaanLocalId }
+            masters.map { master ->
+                PenerimaanWithDetails(
+                    master = master,
+                    details = grouped[master.localId].orEmpty().sortedBy { it.localId }
+                )
+            }
+        }
+    }
+
+    private fun scoreTableForPenerimaan(
+        jenisPenerimaan: String,
         schema: String,
         table: String,
         tableType: String
@@ -853,17 +910,13 @@ class TimberRepository(
         val t = table.lowercase()
         val full = "$s.$t"
 
-        // Jangan pernah mengambil tabel master kayu log penerimaan sebagai modul penjualan/lainnya
-        if (t == "kayu_masuk" || t == "kayu_log" || t == "sepekan" || t == "config" || t == "suppliers" || t == "mlebu") {
+        if (t in setOf("kayu_masuk", "kayu_log", "papan_palet", "papan_graji", "papan_oven", "sepekan", "config", "suppliers", "mlebu")) {
             return 0
         }
 
-        val preferredNames = when (moduleType) {
-            "MDF_MASUK" -> listOf("mdf_masuk", "terima_mdf", "beli_mdf")
-            "REBUSAN" -> listOf("rebusan", "aktivitas_rebusan", "kayu_rebus", "rebus")
-            "PENJUALAN_KAYU" -> listOf("penjualan_kayu", "kayu_jual", "jual_kayu", "kayu_keluar", "penjualan_log", "log_jual")
-            "PENJUALAN_PAPAN" -> listOf("penjualan_papan", "papan_jual", "jual_papan", "papan_keluar", "pemakaian_papan", "papan_pakai")
-            "PENJUALAN_MDF" -> listOf("penjualan_mdf", "mdf_jual", "jual_mdf", "mdf_keluar", "pemakaian_mdf", "mdf_pakai")
+        val preferredNames = when (jenisPenerimaan) {
+            PenerimaanJenis.MDF_MASUK.key -> listOf("mdf_masuk", "terima_mdf", "beli_mdf", "penerimaan_mdf")
+            PenerimaanJenis.REBUSAN.key -> listOf("rebusan", "aktivitas_rebusan", "kayu_rebus", "rebus")
             else -> emptyList()
         }
 
@@ -872,45 +925,1245 @@ class TimberRepository(
         if (exactIdx >= 0) {
             score += 1000 - (exactIdx * 20)
         } else {
-            val matchedKeywords = when (moduleType) {
-                "MDF_MASUK" ->
-                    t.contains("mdf") && !t.contains("jual") && !t.contains("keluar") && !t.contains("pakai") &&
-                        (t.contains("masuk") || t.contains("terima") || t.contains("beli"))
-                "REBUSAN" ->
-                    t.contains("rebus")
-                "PENJUALAN_KAYU" ->
-                    (full.contains("kayu") || full.contains("log")) &&
-                        (full.contains("jual") || full.contains("keluar") || full.contains("penjualan")) &&
-                        !t.contains("papan") && !t.contains("mdf")
-                "PENJUALAN_PAPAN" ->
-                    full.contains("papan") &&
-                        (full.contains("jual") || full.contains("keluar") || full.contains("pakai") || full.contains("penjualan"))
-                "PENJUALAN_MDF" ->
-                    full.contains("mdf") &&
-                        (full.contains("jual") || full.contains("keluar") || full.contains("pakai") || full.contains("penjualan"))
+            val matched = when (jenisPenerimaan) {
+                PenerimaanJenis.MDF_MASUK.key ->
+                    full.contains("mdf") && !full.contains("jual") && !full.contains("keluar") && !full.contains("pakai") &&
+                        (full.contains("masuk") || full.contains("terima") || full.contains("beli"))
+                PenerimaanJenis.REBUSAN.key ->
+                    full.contains("rebus")
                 else -> false
             }
-            if (!matchedKeywords) return 0
+            if (!matched) return 0
             score += 400
         }
 
         if (tableType == "BASE TABLE") score += 50
         if (s == "produksi") score += 30
+        if (!t.contains("detail") && !t.contains("log") && !t.contains("temp") && !t.contains("item")) score += 20
+        return score
+    }
+
+    private fun discoverRemotePenerimaanTableOnConnection(
+        conn: java.sql.Connection,
+        jenisPenerimaan: String,
+        forceRediscover: Boolean = false
+    ): DiscoveredRemoteTable? {
+        if (!forceRediscover && discoveredPenerimaanTableCache.containsKey(jenisPenerimaan)) {
+            return discoveredPenerimaanTableCache[jenisPenerimaan]
+        }
+
+        val prioritizedSchemas = listCandidateSchemas(
+            conn,
+            mapOf("produksi" to 100, "gudang" to 90, "bahan" to 80)
+        )
+        var bestCandidate: Triple<String, String, Boolean>? = null
+        var bestScore = 0
+
+        for (schema in prioritizedSchemas) {
+            runCatching {
+                conn.createStatement().use { stmt ->
+                    stmt.executeQuery("SHOW FULL TABLES FROM ${safeSqlIdent(schema)}").use { rs ->
+                        while (rs.next()) {
+                            val table = rs.getString(1)?.trim().orEmpty()
+                            val tableType = if (rs.metaData.columnCount >= 2) rs.getString(2)?.trim().orEmpty() else "BASE TABLE"
+                            if (table.isBlank()) continue
+                            val score = scoreTableForPenerimaan(jenisPenerimaan, schema, table, tableType)
+                            if (score > bestScore) {
+                                bestScore = score
+                                bestCandidate = Triple(schema, table, tableType.equals("BASE TABLE", ignoreCase = true))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val chosen = bestCandidate ?: run {
+            discoveredPenerimaanTableCache[jenisPenerimaan] = null
+            return null
+        }
+
+        val (schema, table, isBaseTable) = chosen
+        val cols = readColumnsFromTable(conn, schema, table)
+        val specCol = findRemoteColumn(
+            cols,
+            "spesifikasi", "spek", "ukuran", "size", "ketebalan", "tebal", "batch",
+            "kamar", "jenis_kayu", "kayu", "jenis", "nama_barang", "barang", "grade"
+        )
+        val locationCol = findRemoteColumn(cols, "lokasi", "gudang", "asal", "tempat")
+        val noteCol = cols.firstOrNull { c ->
+            c.name != specCol?.name &&
+                c.name != locationCol?.name &&
+                listOf("catatan", "keterangan", "ket", "note", "notes", "memo")
+                    .any { key -> c.name.equals(key, ignoreCase = true) || c.name.contains(key, ignoreCase = true) }
+        }
+        val discovered = DiscoveredRemoteTable(
+            schema = schema,
+            table = table,
+            isBaseTable = isBaseTable,
+            idCol = findRemoteColumn(cols, "id", "_id", "id_masuk", "id_rebus", "id_rebusan", "id_mdf", "id_terima")
+                ?: cols.firstOrNull { it.isAutoIncrement },
+            codeCol = findRemoteColumn(cols, "kode_dokumen", "kode_masuk", "kode_rebus", "no_nota", "kode_nota", "nota", "no_dok", "kode", "nomer"),
+            dateCol = findRemoteColumn(cols, "tgl_masuk", "tgl_rebus", "tgl_terima", "tgl", "tanggal", "date"),
+            partyCol = findRemoteColumn(cols, "nama_sup", "nama_supplier", "supplier_name", "supplier", "id_sup", "id_supplier", "sup_id", "departemen", "dept", "bagian"),
+            specCol = specCol,
+            qtyCol = findRemoteColumn(cols, "jml_palet", "palet", "jml_lembar", "lembar", "lbr", "jumlah", "qty", "jml", "tot_pcs", "jml_pcs", "pcs", "keping", "batch"),
+            unitCol = findRemoteColumn(cols, "satuan", "unit"),
+            valueCol = findRemoteColumn(cols, "tot_rp", "total_rp", "nilai_rp", "total_harga", "tot_harga", "harga_total", "rp_total", "grand_total", "subtotal", "sub_total", "rp_beli", "total_beli", "total", "nilai", "nominal", "rp", "harga"),
+            noteCol = noteCol,
+            operatorCol = findRemoteColumn(cols, "admin_teli", "admin_papan", "admin", "operator", "petugas", "user_name", "user", "created_by"),
+            cbmCol = findRemoteColumn(cols, "tot_cbm", "total_cbm", "cbm", "volum", "volume", "vol", "m3", "kubik"),
+            locationCol = locationCol,
+            priceCol = findRemoteColumn(cols, "harga_beli", "hrg_beli", "rp_beli", "harga_satuan", "harga", "hrg"),
+            allCols = cols
+        )
+        discoveredPenerimaanTableCache[jenisPenerimaan] = discovered
+        return discovered
+    }
+
+    private fun scoreCandidateDetailTableName(
+        jenisPenerimaan: String,
+        master: DiscoveredRemoteTable,
+        schema: String,
+        table: String,
+        tableType: String
+    ): Int {
+        val s = schema.lowercase()
+        val t = table.lowercase()
+        val mt = master.table.lowercase()
+        if (s.equals(master.schema, ignoreCase = true) && t == mt) return 0
+        if (t in setOf("kayu_masuk", "kayu_log", "papan_palet", "papan_graji", "papan_oven", "sepekan", "config", "suppliers", "mlebu")) {
+            return 0
+        }
+
+        val preferredDetailNames = when (jenisPenerimaan) {
+            PenerimaanJenis.MDF_MASUK.key -> listOf(
+                "mdf_masuk_detail", "detail_mdf_masuk", "mdf_detail", "detail_mdf",
+                "mdf_masuk_item", "mdf_item", "mdf_isi", "mdf_log", "mdf_list",
+                "mdf_stok", "terima_mdf_detail", "beli_mdf_detail", "mdf"
+            )
+            PenerimaanJenis.REBUSAN.key -> listOf(
+                "rebusan_detail", "detail_rebusan", "rebus_detail", "detail_rebus",
+                "kayu_rebus_detail", "rebusan_item", "rebus_item", "rebus_log"
+            )
+            else -> emptyList()
+        }
+
+        var score = 0
+        val idx = preferredDetailNames.indexOf(t)
+        if (idx >= 0) {
+            score += 900 - (idx * 20)
+        } else {
+            val isMdfRelated = jenisPenerimaan == PenerimaanJenis.MDF_MASUK.key &&
+                (t.contains("mdf") || t.startsWith("${mt}_")) &&
+                !t.contains("jual") && !t.contains("keluar") && !t.contains("pakai") && !t.contains("sale")
+            val isRebusRelated = jenisPenerimaan == PenerimaanJenis.REBUSAN.key &&
+                (t.contains("rebus") || t.startsWith("${mt}_"))
+            if (!isMdfRelated && !isRebusRelated) return 0
+            score += 350
+        }
+        if (t.contains("detail") || t.contains("item") || t.contains("isi") || t.contains("log") || t.contains("list")) {
+            score += 200
+        }
+        if (s.equals(master.schema, ignoreCase = true)) score += 60
+        if (tableType.equals("BASE TABLE", ignoreCase = true)) score += 40
+        return score
+    }
+
+    private fun discoverRemotePenerimaanDetailTableOnConnection(
+        conn: java.sql.Connection,
+        jenisPenerimaan: String,
+        master: DiscoveredRemoteTable,
+        forceRediscover: Boolean = false
+    ): DiscoveredDetailTable? {
+        val cacheKey = "$jenisPenerimaan|${master.schema}.${master.table}"
+        if (!forceRediscover && discoveredPenerimaanDetailTableCache.containsKey(cacheKey)) {
+            return discoveredPenerimaanDetailTableCache[cacheKey]
+        }
+
+        val prioritizedSchemas = listCandidateSchemas(
+            conn,
+            mapOf(master.schema.lowercase() to 110, "produksi" to 100, "gudang" to 90, "bahan" to 80)
+        )
+        val candidates = mutableListOf<Triple<String, String, Int>>()
+        val candidateBaseFlag = HashMap<String, Boolean>()
+
+        for (schema in prioritizedSchemas) {
+            runCatching {
+                conn.createStatement().use { stmt ->
+                    stmt.executeQuery("SHOW FULL TABLES FROM ${safeSqlIdent(schema)}").use { rs ->
+                        while (rs.next()) {
+                            val table = rs.getString(1)?.trim().orEmpty()
+                            val tableType = if (rs.metaData.columnCount >= 2) rs.getString(2)?.trim().orEmpty() else "BASE TABLE"
+                            if (table.isBlank()) continue
+                            val nameScore = scoreCandidateDetailTableName(jenisPenerimaan, master, schema, table, tableType)
+                            if (nameScore > 0) {
+                                candidates.add(Triple(schema, table, nameScore))
+                                candidateBaseFlag["$schema.$table"] = tableType.equals("BASE TABLE", ignoreCase = true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val masterIdColName = master.idCol?.name?.takeIf {
+            !it.equals("id", ignoreCase = true) && !it.equals("_id", ignoreCase = true)
+        }
+        val masterCodeColName = master.codeCol?.name?.takeIf {
+            !it.equals("kode", ignoreCase = true)
+        }
+
+        var bestDetail: DiscoveredDetailTable? = null
+        var bestTotalScore = 0
+
+        for ((schema, table, nameScore) in candidates.sortedByDescending { it.third }.take(12)) {
+            val cols = runCatching { readColumnsFromTable(conn, schema, table) }.getOrNull().orEmpty()
+            if (cols.isEmpty()) continue
+
+            val intFk = findRemoteColumn(
+                cols,
+                *listOfNotNull(
+                    masterIdColName,
+                    "id_${master.table}",
+                    "id_masuk",
+                    "id_mdf_masuk",
+                    "id_mdf",
+                    "id_rebusan",
+                    "id_rebus",
+                    "id_terima",
+                    "id_penerimaan",
+                    "id_nota",
+                    "id_master",
+                    "id_head",
+                    "id_header",
+                    "id_parent"
+                ).distinct().toTypedArray()
+            )
+            val codeFk = if (intFk == null) {
+                findRemoteColumn(
+                    cols,
+                    *listOfNotNull(
+                        masterCodeColName,
+                        "kode_masuk",
+                        "kode_mdf",
+                        "kode_rebus",
+                        "kode_dokumen",
+                        "kode_nota",
+                        "no_nota"
+                    ).distinct().toTypedArray()
+                )
+            } else {
+                null
+            }
+            val fkCol = intFk ?: codeFk ?: continue
+
+            val idCol = cols.firstOrNull {
+                it.name != fkCol.name &&
+                    (it.isAutoIncrement || it.name.equals("id", true) || it.name.equals("_id", true) || it.name.equals("id_detail", true))
+            }
+            val codeCol = cols.firstOrNull {
+                it.name != fkCol.name &&
+                    listOf("kode_detail", "kode_item", "kode_barang", "kode_log", "kode_mdf", "nomer", "kode")
+                        .any { k -> it.name.equals(k, true) || it.name.contains(k, true) }
+            }
+            val nameCol = cols.firstOrNull {
+                it.name != fkCol.name && it.name != codeCol?.name &&
+                    listOf("nama_barang", "nama_mdf", "nama_item", "nama", "barang", "item", "jenis_mdf", "jenis_kayu", "kayu", "jenis", "merk", "deskripsi", "grade")
+                        .any { k -> it.name.equals(k, true) || it.name.contains(k, true) }
+            }
+            val sizeCol = findRemoteColumn(cols, "ukuran", "size", "spesifikasi", "spek", "dimensi", "ketebalan", "tebal", "tipe")
+            val pCol = findRemoteColumn(cols, "p", "panjang", "p_jadi")
+            val lCol = findRemoteColumn(cols, "l", "lebar", "l_jadi")
+            val tCol = findRemoteColumn(cols, "t", "tebal", "t_jadi", "tinggi")
+            val qtyCol = findRemoteColumn(cols, "lembar", "lbr", "qty", "jml", "jumlah", "pcs", "keping", "kpg", "batang", "btg", "palet", "plt", "ikat", "pack")
+            val unitCol = findRemoteColumn(cols, "satuan", "unit")
+            val cbmCol = findRemoteColumn(cols, "cbm", "volum", "volume", "vol", "m3", "kubik")
+            val priceCol = findRemoteColumn(cols, "harga_beli", "hrg_beli", "rp_beli", "harga_satuan", "harga", "hrg", "price", "tarif")
+            val subtotalCol = findRemoteColumn(cols, "subtotal", "sub_total", "tot_rp", "total_rp", "total_harga", "tot_harga", "rp_total", "jumlah_rp", "jml_rp", "nilai", "nominal", "total")
+            val noteCol = cols.firstOrNull { c ->
+                c.name != fkCol.name && c.name != nameCol?.name && c.name != sizeCol?.name &&
+                    listOf("keterangan", "ket", "catatan", "note", "memo")
+                        .any { k -> c.name.equals(k, true) || c.name.contains(k, true) }
+            }
+
+            val hasPayload = listOfNotNull(nameCol, sizeCol, pCol, lCol, tCol, qtyCol, cbmCol, priceCol, subtotalCol).isNotEmpty()
+            if (!hasPayload) continue
+
+            val payloadCount = listOfNotNull(nameCol, sizeCol, qtyCol, cbmCol, priceCol, subtotalCol).size
+            val totalScore = nameScore + (if (intFk != null) 2000 else 1200) + (payloadCount * 80)
+            if (totalScore > bestTotalScore) {
+                bestTotalScore = totalScore
+                bestDetail = DiscoveredDetailTable(
+                    schema = schema,
+                    table = table,
+                    isBaseTable = candidateBaseFlag["$schema.$table"] ?: true,
+                    idCol = idCol,
+                    fkCol = fkCol,
+                    fkMatchesCode = (intFk == null && codeFk != null),
+                    codeCol = codeCol,
+                    nameCol = nameCol,
+                    sizeCol = sizeCol,
+                    pCol = pCol,
+                    lCol = lCol,
+                    tCol = tCol,
+                    qtyCol = qtyCol,
+                    unitCol = unitCol,
+                    cbmCol = cbmCol,
+                    priceCol = priceCol,
+                    subtotalCol = subtotalCol,
+                    noteCol = noteCol,
+                    allCols = cols
+                )
+            }
+        }
+
+        discoveredPenerimaanDetailTableCache[cacheKey] = bestDetail
+        return bestDetail
+    }
+
+    private fun queryDetailRowsOnConnection(
+        conn: java.sql.Connection,
+        detailMeta: DiscoveredDetailTable,
+        keys: List<String>,
+        numericFk: Boolean
+    ): List<Map<String, String>> {
+        val cleanKeys = keys.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanKeys.isEmpty()) return emptyList()
+
+        val selectCols = detailMeta.allCols.filterNot { it.isBlobType() }.distinctBy { it.name }
+        if (selectCols.isEmpty()) return emptyList()
+        val projection = selectCols.joinToString(", ") { safeSqlIdent(it.name) }
+        val fqTable = "${safeSqlIdent(detailMeta.schema)}.${safeSqlIdent(detailMeta.table)}"
+        val orderBy = detailMeta.idCol?.let { "ORDER BY ${safeSqlIdent(it.name)} ASC" } ?: ""
+
+        val out = mutableListOf<Map<String, String>>()
+        cleanKeys.chunked(100).forEach { chunk ->
+            val placeholders = chunk.joinToString(", ") { "?" }
+            val sql = "SELECT $projection FROM $fqTable WHERE ${safeSqlIdent(detailMeta.fkCol.name)} IN ($placeholders) $orderBy LIMIT 2000".trim()
+            runCatching {
+                conn.prepareStatement(sql).use { stmt ->
+                    chunk.forEachIndexed { idx, key ->
+                        val numeric = if (numericFk) key.toLongOrNull() else null
+                        if (numeric != null) {
+                            stmt.setLong(idx + 1, numeric)
+                        } else {
+                            stmt.setString(idx + 1, key)
+                        }
+                    }
+                    stmt.executeQuery().use { rs ->
+                        val rsMeta = rs.metaData
+                        val count = rsMeta.columnCount
+                        while (rs.next()) {
+                            val row = java.util.TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
+                            for (i in 1..count) {
+                                row[rsMeta.getColumnLabel(i)] = runCatching { rs.getString(i) ?: "" }.getOrDefault("")
+                            }
+                            out.add(row)
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Query khusus Penerimaan MDF (`produksi.mdf_plus` + `produksi.mdf_masuk` + `produksi.mdf_tebal`
+     * + `bahan.suppliers` + `produksi.sepekan`) agar menghasilkan total lembar (`t_mdf`),
+     * total rupiah (`trp`), komposisi ketebalan (`jml_mdf`), nama supplier (`penjual`),
+     * dan rincian ketebalan per nota penerimaan.
+     */
+    private suspend fun refreshMdfMasukFromServer(
+        tglAwal: String,
+        tglAkhir: String
+    ): Result<RemoteTableSyncResult> = withContext(Dispatchers.IO) {
+        val dbOpen = DatabaseHelpers.openDB(context, sessionDao, "produksi")
+        val conn = dbOpen.connection
+            ?: return@withContext Result.failure(
+                IllegalStateException(dbOpen.errorMessage ?: "Gagal terhubung ke server perusahaan.")
+            )
+
+        return@withContext try {
+            val hasDateRange = tglAwal.isNotBlank() && tglAkhir.isNotBlank()
+            val subDatePredicate = if (hasDateRange) "where m.tgl_trima between ? and ?" else ""
+            val outerDatePredicate = if (hasDateRange) "where b.tgl_trima between ? and ?" else ""
+
+            val masterSql = """
+                select
+                    b.ID as id_masuk,
+                    b.tgl_trima,
+                    trim(leading ', ' from concat(
+                        ifnull(s.hari, ''),
+                        case when ifnull(s.hari, '') <> '' then ', ' else '' end,
+                        date_format(b.tgl_trima, '%e/%c %Y'),
+                        case when ifnull(s.wik, '') <> '' then concat(' Week ', s.wik) else '' end
+                    )) as hari_label,
+                    b.pinv,
+                    b.invo,
+                    b.shield,
+                    b.truck,
+                    b.sopir,
+                    b.merk,
+                    b.nomer as kode,
+                    b.id_sup,
+                    trim(concat(
+                        ifnull(c.name_, concat('Supplier #', b.id_sup)),
+                        if(c.code_ is null or c.code_ = '', '', concat(' ', lpad(c.code_, 3, '0')))
+                    )) as penjual,
+                    agg.jml_mdf,
+                    coalesce(agg.t_mdf, 0) as t_mdf,
+                    coalesce(agg.trp, 0) as trp
+                from produksi.mdf_masuk b
+                left outer join bahan.suppliers c on c._id = b.id_sup
+                left outer join produksi.sepekan s on s.tgl = b.tgl_trima
+                left outer join (
+                    select
+                        id_masuk as ID,
+                        group_concat(concat(jml, ' ', tipe) order by urut separator ' | ') as jml_mdf,
+                        sum(jml) as t_mdf,
+                        sum(rp) as trp
+                    from (
+                        select
+                            a.id_masuk,
+                            replace(
+                                replace(ifnull(nullif(mt.nama, ''), concat(coalesce(mt.tebal, 0), 'mm')), 'mm', ''),
+                                ' ',
+                                '-'
+                            ) as tipe,
+                            count(a.ID) as jml_tp,
+                            round(sum(a.qty)) as jml,
+                            coalesce(mt.tebal, 0) as urut,
+                            sum(a.qty * coalesce(mt.harga, 0)) as rp
+                        from produksi.mdf_plus a
+                        left outer join produksi.mdf_masuk m on m.ID = a.id_masuk
+                        left outer join produksi.mdf_tebal mt on mt.ID = a.id_mdf
+                        $subDatePredicate
+                        group by a.id_masuk, a.id_mdf, mt.nama, mt.tebal
+                    ) sub_mdf
+                    group by id_masuk
+                ) agg on agg.ID = b.ID
+                $outerDatePredicate
+                order by b.tgl_trima desc, b.ID desc
+            """.trimIndent()
+
+            val detailSql = """
+                select
+                    a.id_masuk,
+                    e.ID as id_mdf,
+                    ifnull(e.nama, '') as nama_mdf,
+                    coalesce(e.tebal, 0) as tebal,
+                    round(sum(a.qty)) as jml,
+                    coalesce(e.harga, 0) as harga_satuan,
+                    sum(a.qty * coalesce(e.harga, 0)) as rp
+                from produksi.mdf_plus a
+                left outer join produksi.mdf_masuk b on b.ID = a.id_masuk
+                left outer join produksi.mdf_tebal e on e.ID = a.id_mdf
+                $outerDatePredicate
+                group by a.id_masuk, a.id_mdf, e.tebal, e.nama, e.harga
+                order by b.tgl_trima desc, a.id_masuk desc, e.tebal asc
+            """.trimIndent()
+
+            fun executeSelect(
+                c: java.sql.Connection,
+                sql: String,
+                params: List<String>
+            ): List<Map<String, String>> {
+                val out = mutableListOf<Map<String, String>>()
+                c.prepareStatement(sql).use { stmt ->
+                    params.forEachIndexed { idx, p -> stmt.setString(idx + 1, p) }
+                    stmt.executeQuery().use { rs ->
+                        val meta = rs.metaData
+                        val count = meta.columnCount
+                        while (rs.next()) {
+                            val row = java.util.TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
+                            for (i in 1..count) {
+                                row[meta.getColumnLabel(i)] = runCatching { rs.getString(i) ?: "" }.getOrDefault("")
+                            }
+                            out.add(row)
+                        }
+                    }
+                }
+                return out
+            }
+
+            val (masterRows, detailRows) = conn.use { c ->
+                val mParams = if (hasDateRange) listOf(tglAwal, tglAkhir, tglAwal, tglAkhir) else emptyList()
+                val dParams = if (hasDateRange) listOf(tglAwal, tglAkhir) else emptyList()
+                val masters = executeSelect(c, masterSql, mParams)
+                val details = executeSelect(c, detailSql, dParams)
+                masters to details
+            }
+
+            val detailsByMasukId = detailRows.groupBy { it["id_masuk"]?.trim()?.toLongOrNull() ?: 0L }
+            val now = System.currentTimeMillis()
+            val entries = masterRows.mapNotNull { row ->
+                val idMasuk = row["id_masuk"]?.trim()?.toLongOrNull() ?: return@mapNotNull null
+                val rawDate = row["tgl_trima"]?.trim().orEmpty()
+                val normalizedDate = if (rawDate.length >= 10 && rawDate[4] == '-' && rawDate[7] == '-') {
+                    rawDate.substring(0, 10)
+                } else {
+                    rawDate.ifBlank { AppHelpers.todayIsoDate() }
+                }
+                val kode = row["kode"]?.trim().orEmpty().ifBlank { "MDF-$idMasuk" }
+                val penjual = row["penjual"]?.trim().orEmpty().ifBlank {
+                    row["id_sup"]?.trim()?.takeIf { it.isNotBlank() }?.let { "Supplier #$it" } ?: "Supplier MDF"
+                }
+                val jmlMdf = row["jml_mdf"]?.trim().orEmpty()
+                val tMdf = parseRemoteNumber(row["t_mdf"]) ?: 0.0
+                val trp = parseRemoteNumber(row["trp"]) ?: 0.0
+
+                val hariLabel = row["hari_label"]?.trim()?.trimStart(',', ' ').orEmpty()
+                val merk = row["merk"]?.trim().orEmpty()
+                val truck = row["truck"]?.trim().orEmpty()
+                val sopir = row["sopir"]?.trim().orEmpty()
+                val pinv = row["pinv"]?.trim().orEmpty()
+                val invo = row["invo"]?.trim().orEmpty()
+                val shield = row["shield"]?.trim().orEmpty()
+                val noteParts = buildList {
+                    if (hariLabel.isNotBlank()) add(hariLabel)
+                    if (merk.isNotBlank()) add("Merk: $merk")
+                    val armada = listOf(truck, sopir.takeIf { it.isNotBlank() }?.let { "($it)" })
+                        .filterNotNull()
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+                    if (armada.isNotBlank()) add("Truk: $armada")
+                    if (pinv.isNotBlank() && pinv != "0") add("PINV: $pinv")
+                    if (invo.isNotBlank() && invo != "0") add("INV: $invo")
+                    if (shield.isNotBlank() && shield != "0") add("Shield: $shield")
+                }
+
+                val mappedDetails = detailsByMasukId[idMasuk].orEmpty().mapIndexed { idx, dr ->
+                    val qty = parseRemoteNumber(dr["jml"]) ?: 0.0
+                    val harga = parseRemoteNumber(dr["harga_satuan"]) ?: 0.0
+                    val rp = parseRemoteNumber(dr["rp"]) ?: (qty * harga)
+                    val namaMdf = dr["nama_mdf"]?.trim().orEmpty()
+                    val tebalVal = parseRemoteNumber(dr["tebal"]) ?: 0.0
+                    val ukuranMm = if (tebalVal > 0.0) {
+                        val tebalStr = if (tebalVal == tebalVal.toLong().toDouble()) {
+                            tebalVal.toLong().toString()
+                        } else {
+                            AppHelpers.formatDecimalId(tebalVal, 2)
+                        }
+                        "Ketebalan ${tebalStr}mm"
+                    } else {
+                        "-"
+                    }
+                    PenerimaanDetailEntity(
+                        serverId = dr["id_mdf"]?.trim()?.toLongOrNull(),
+                        penerimaanLocalId = 0L,
+                        idMasterServer = idMasuk,
+                        kodeDetail = dr["id_mdf"]?.trim().orEmpty(),
+                        namaBarang = namaMdf.ifBlank { ukuranMm.takeIf { it != "-" } ?: "MDF #${idx + 1}" },
+                        ukuran = ukuranMm,
+                        qty = qty,
+                        satuan = "Lembar",
+                        cbm = 0.0,
+                        harga = harga,
+                        subtotal = rp,
+                        keterangan = "",
+                        syncStatus = SyncStatus.SYNCED_LOCKED
+                    )
+                }
+
+                val resolvedQty = if (tMdf > 0.0) tMdf else mappedDetails.sumOf { it.qty }
+                val resolvedRp = if (trp > 0.0) trp else mappedDetails.sumOf { it.subtotal }
+                val resolvedSpec = jmlMdf.ifBlank {
+                    mappedDetails.joinToString(" | ") { d ->
+                        val q = if (d.qty == d.qty.toLong().toDouble()) d.qty.toLong().toString() else AppHelpers.formatDecimalId(d.qty, 0)
+                        "$q ${d.namaBarang.replace("mm", "", ignoreCase = true).trim().replace(" ", "-")}"
+                    }.ifBlank { "-" }
+                }
+
+                val masterEntity = PenerimaanEntity(
+                    localId = 0L,
+                    serverId = idMasuk,
+                    jenisPenerimaan = PenerimaanJenis.MDF_MASUK.key,
+                    kodeDokumen = kode,
+                    tanggal = normalizedDate,
+                    supplierAtauBagian = penjual,
+                    spesifikasi = resolvedSpec,
+                    jumlah = resolvedQty,
+                    satuan = "Lembar",
+                    nilaiRp = resolvedRp,
+                    totalCbm = 0.0,
+                    jmlDetail = mappedDetails.size,
+                    catatan = noteParts.joinToString(" • "),
+                    operatorNama = "",
+                    syncStatus = SyncStatus.SYNCED_LOCKED,
+                    lastSyncError = null,
+                    updatedAtMs = now
+                )
+                masterEntity to mappedDetails
+            }
+
+            penerimaanDao.replaceSyncedPenerimaanInRange(
+                jenisPenerimaan = PenerimaanJenis.MDF_MASUK.key,
+                tglAwal = tglAwal,
+                tglAkhir = tglAkhir,
+                entries = entries
+            )
+
+            Result.success(
+                RemoteTableSyncResult(
+                    tableMatched = true,
+                    matchedTableName = "produksi.mdf_masuk + produksi.mdf_plus",
+                    syncedCount = entries.size
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun refreshPenerimaanFromServer(
+        jenisPenerimaan: String,
+        tglAwal: String,
+        tglAkhir: String
+    ): Result<RemoteTableSyncResult> = withContext(Dispatchers.IO) {
+        if (jenisPenerimaan.equals(PenerimaanJenis.MDF_MASUK.key, ignoreCase = true)) {
+            return@withContext refreshMdfMasukFromServer(tglAwal, tglAkhir)
+        }
+        val dbOpen = DatabaseHelpers.openDB(context, sessionDao, "produksi")
+        val conn = dbOpen.connection
+            ?: return@withContext Result.failure(
+                IllegalStateException(dbOpen.errorMessage ?: "Gagal terhubung ke server perusahaan.")
+            )
+
+        return@withContext try {
+            data class FetchedPenerimaanBundle(
+                val masterMeta: DiscoveredRemoteTable?,
+                val detailMeta: DiscoveredDetailTable?,
+                val masterRows: List<Map<String, String>>,
+                val detailRows: List<Map<String, String>>,
+                val supplierMap: Map<Long, String>
+            )
+
+            val bundle = conn.use { c ->
+                val meta = discoverRemotePenerimaanTableOnConnection(c, jenisPenerimaan)
+                    ?: return@use FetchedPenerimaanBundle(null, null, emptyList(), emptyList(), emptyMap())
+                val rows = queryRowsFromDiscoveredTable(c, meta, tglAwal, tglAkhir)
+                val detailMeta = discoverRemotePenerimaanDetailTableOnConnection(c, jenisPenerimaan, meta)
+
+                // Kumpulkan seluruh id supplier (baik dari id_sup/id_supplier ataupun partyCol numerik)
+                val supIdCol = findRemoteColumn(meta.allCols, "id_sup", "id_supplier", "sup_id")
+                val candidateSupIds = rows.mapNotNull { row ->
+                    val explicit = supIdCol?.let { row[it.name]?.trim()?.toLongOrNull() }
+                    val partyNum = meta.partyCol?.let { col ->
+                        val v = row[col.name]?.trim().orEmpty()
+                        if (v.isNotEmpty() && v.all { ch -> ch.isDigit() }) v.toLongOrNull() else null
+                    }
+                    explicit ?: partyNum
+                }.filter { it > 0L }.distinct()
+
+                val supplierMap = resolveSupplierNamesOnConnection(c, candidateSupIds)
+
+                val detailRows = if (detailMeta != null && rows.isNotEmpty()) {
+                    val lookupKeys = if (detailMeta.fkMatchesCode) {
+                        rows.mapNotNull { r -> meta.codeCol?.let { r[it.name]?.trim() } }
+                    } else {
+                        rows.mapNotNull { r -> meta.idCol?.let { r[it.name]?.trim() } }
+                    }
+                    queryDetailRowsOnConnection(
+                        conn = c,
+                        detailMeta = detailMeta,
+                        keys = lookupKeys,
+                        numericFk = !detailMeta.fkMatchesCode
+                    )
+                } else {
+                    emptyList()
+                }
+
+                FetchedPenerimaanBundle(meta, detailMeta, rows, detailRows, supplierMap)
+            }
+
+            val tableMeta = bundle.masterMeta
+                ?: return@withContext Result.success(RemoteTableSyncResult(tableMatched = false))
+
+            val jenisEnum = PenerimaanJenis.fromKey(jenisPenerimaan)
+            val cachedSuppliers = supplierDao.getSuppliersPaged(limit = 500, offset = 0).associateBy { it.idSup }
+            val existingByServerId = penerimaanDao.getAllWithServerId(jenisPenerimaan)
+                .mapNotNull { entity -> entity.serverId?.let { sid -> sid to entity.localId } }
+                .toMap()
+
+            val detailMeta = bundle.detailMeta
+            val detailsByMasterKey: Map<String, List<Map<String, String>>> = if (detailMeta != null) {
+                bundle.detailRows.groupBy { r -> r[detailMeta.fkCol.name]?.trim().orEmpty() }
+            } else {
+                emptyMap()
+            }
+
+            val supIdCol = findRemoteColumn(tableMeta.allCols, "id_sup", "id_supplier", "sup_id")
+            val explicitSupNameCol = findRemoteColumn(tableMeta.allCols, "nama_sup", "nama_supplier", "supplier_name", "nm_sup")
+
+            val now = System.currentTimeMillis()
+            val usedServerIds = HashSet<Long>(bundle.masterRows.size)
+            val batchEntries = bundle.masterRows.mapIndexed { index, row ->
+                val rawIdStr = tableMeta.idCol?.let { row[it.name]?.trim() }.orEmpty()
+                val rawServerId = rawIdStr.toLongOrNull()
+                val rawDate = tableMeta.dateCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty()
+                val normalizedDate = if (rawDate.length >= 10 && rawDate[4] == '-' && rawDate[7] == '-') {
+                    rawDate.substring(0, 10)
+                } else {
+                    rawDate.ifBlank { AppHelpers.todayIsoDate() }
+                }
+
+                val rawCode = tableMeta.codeCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty()
+                var candidateServerId = rawServerId ?: (
+                    (jenisPenerimaan + "|" + normalizedDate + "|" + rawCode + "|" + index)
+                        .hashCode().toLong().let { h -> kotlin.math.abs(if (h == Long.MIN_VALUE) 1L else h) + 1_000_000_000L }
+                    )
+                while (!usedServerIds.add(candidateServerId)) {
+                    candidateServerId += 1L
+                }
+
+                // Resolve Nama Supplier: prioritaskan nama eksplisit non-angka -> bahan.suppliers -> cache lokal -> kode
+                val explicitName = explicitSupNameCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty()
+                val numericSupId = supIdCol?.let { row[it.name]?.trim()?.toLongOrNull() }
+                    ?: tableMeta.partyCol?.let { col ->
+                        val v = row[col.name]?.trim().orEmpty()
+                        if (v.isNotEmpty() && v.all { ch -> ch.isDigit() }) v.toLongOrNull() else null
+                    }
+                val resolvedSupFromServer = numericSupId?.let { id ->
+                    bundle.supplierMap[id] ?: cachedSuppliers[id]?.let { s ->
+                        if (s.kodeSup3Digit.isNotBlank()) "${s.namaSup} (${s.kodeSup3Digit})" else s.namaSup
+                    }
+                }.orEmpty()
+                val fallbackParty = tableMeta.partyCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty()
+                val finalParty = when {
+                    explicitName.isNotBlank() && !explicitName.all { it.isDigit() } -> explicitName
+                    resolvedSupFromServer.isNotBlank() -> resolvedSupFromServer
+                    fallbackParty.isNotBlank() -> fallbackParty
+                    else -> "Internal Pabrik"
+                }
+
+                val masterCbm = parseRemoteNumber(tableMeta.cbmCol?.let { row[it.name] }) ?: 0.0
+                val masterQty = parseRemoteNumber(tableMeta.qtyCol?.let { row[it.name] }) ?: 0.0
+                val masterValue = parseRemoteNumber(tableMeta.valueCol?.let { row[it.name] }) ?: 0.0
+                val masterPrice = parseRemoteNumber(tableMeta.priceCol?.let { row[it.name] }) ?: 0.0
+                val masterSpec = tableMeta.specCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty()
+                val masterUnit = tableMeta.unitCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty()
+                val masterLocation = tableMeta.locationCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty()
+                val masterNote = tableMeta.noteCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty()
+                val combinedNote = listOf(masterLocation, masterNote)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString(" • ")
+
+                val lookupKey = if (detailMeta?.fkMatchesCode == true) rawCode else rawIdStr
+                val rawChildRows = if (lookupKey.isNotBlank()) detailsByMasterKey[lookupKey].orEmpty() else emptyList()
+
+                val mappedDetails = if (detailMeta != null && rawChildRows.isNotEmpty()) {
+                    rawChildRows.mapIndexed { dIdx, dr ->
+                        val dQty = parseRemoteNumber(detailMeta.qtyCol?.let { dr[it.name] }) ?: 0.0
+                        val dCbm = parseRemoteNumber(detailMeta.cbmCol?.let { dr[it.name] }) ?: 0.0
+                        val dPrice = parseRemoteNumber(detailMeta.priceCol?.let { dr[it.name] }) ?: 0.0
+                        val dSubRaw = parseRemoteNumber(detailMeta.subtotalCol?.let { dr[it.name] }) ?: 0.0
+                        val dSub = when {
+                            dSubRaw > 0.0 -> dSubRaw
+                            dPrice > 0.0 && dQty > 0.0 -> {
+                                val priceColLower = detailMeta.priceCol?.name?.lowercase().orEmpty()
+                                val looksLikeLineTotal = priceColLower.contains("rp_beli") || priceColLower.contains("total")
+                                if (looksLikeLineTotal) dPrice else dPrice * dQty
+                            }
+                            dPrice > 0.0 -> dPrice
+                            else -> 0.0
+                        }
+                        val explicitSize = detailMeta.sizeCol?.let { dr[it.name]?.trim().orEmpty() }.orEmpty()
+                        val pVal = parseRemoteNumber(detailMeta.pCol?.let { dr[it.name] })
+                        val lVal = parseRemoteNumber(detailMeta.lCol?.let { dr[it.name] })
+                        val tVal = parseRemoteNumber(detailMeta.tCol?.let { dr[it.name] })
+                        val builtDim = listOfNotNull(pVal, lVal, tVal)
+                            .takeIf { it.isNotEmpty() }
+                            ?.joinToString("×") { formatTrimmedDim(it) }
+                            .orEmpty()
+                        val dSize = explicitSize.ifBlank { builtDim }.ifBlank { "-" }
+                        val dCode = detailMeta.codeCol?.let { dr[it.name]?.trim().orEmpty() }.orEmpty()
+                        val dName = detailMeta.nameCol?.let { dr[it.name]?.trim().orEmpty() }.orEmpty()
+                            .ifBlank { if (dCode.isNotBlank()) dCode else "Item #${dIdx + 1}" }
+                        val dUnit = detailMeta.unitCol?.let { dr[it.name]?.trim().orEmpty() }.orEmpty()
+                            .ifBlank { masterUnit.ifBlank { jenisEnum.defaultUnit } }
+                        val dNote = detailMeta.noteCol?.let { dr[it.name]?.trim().orEmpty() }.orEmpty()
+
+                        PenerimaanDetailEntity(
+                            serverId = detailMeta.idCol?.let { dr[it.name]?.trim()?.toLongOrNull() },
+                            penerimaanLocalId = 0L,
+                            idMasterServer = candidateServerId,
+                            kodeDetail = dCode,
+                            namaBarang = dName,
+                            ukuran = dSize,
+                            qty = if (dQty > 0.0) dQty else 1.0,
+                            satuan = dUnit,
+                            cbm = (dCbm * 1000.0).toLong() / 1000.0,
+                            harga = dPrice,
+                            subtotal = dSub,
+                            keterangan = dNote,
+                            syncStatus = SyncStatus.SYNCED_LOCKED
+                        )
+                    }
+                } else {
+                    emptyList()
+                }
+
+                val detailQtySum = mappedDetails.sumOf { it.qty }
+                val detailCbmSum = mappedDetails.sumOf { it.cbm }
+                val detailSubtotalSum = mappedDetails.sumOf { it.subtotal }
+
+                val finalQty = when {
+                    masterQty > 0.0 -> masterQty
+                    detailQtySum > 0.0 -> detailQtySum
+                    mappedDetails.isNotEmpty() -> mappedDetails.size.toDouble()
+                    else -> 1.0
+                }
+                val finalCbm = when {
+                    masterCbm > 0.0 -> masterCbm
+                    detailCbmSum > 0.0 -> detailCbmSum
+                    else -> 0.0
+                }
+                val finalValue = when {
+                    masterValue > 0.0 -> masterValue
+                    detailSubtotalSum > 0.0 -> detailSubtotalSum
+                    masterPrice > 0.0 && finalQty > 0.0 -> masterPrice * finalQty
+                    else -> 0.0
+                }
+                val finalSpec = when {
+                    masterSpec.isNotBlank() && masterSpec != "-" -> masterSpec
+                    mappedDetails.isNotEmpty() -> {
+                        val labels = mappedDetails.map { d ->
+                            val sz = d.ukuran.takeIf { it.isNotBlank() && it != "-" }
+                            if (sz != null && !d.namaBarang.contains(sz)) "${d.namaBarang} ($sz)" else d.namaBarang
+                        }.distinct()
+                        if (labels.size <= 2) labels.joinToString(", ")
+                        else "${labels.take(2).joinToString(", ")} +${labels.size - 2} item"
+                    }
+                    else -> "-"
+                }
+                val inferredUnitFromDetail = mappedDetails.firstOrNull { it.satuan.isNotBlank() }?.satuan.orEmpty()
+                val inferredUnitFromCol = when {
+                    tableMeta.qtyCol?.name?.contains("cbm", true) == true || tableMeta.qtyCol?.name?.contains("vol", true) == true -> "m³"
+                    tableMeta.qtyCol?.name?.contains("lbr", true) == true || tableMeta.qtyCol?.name?.contains("lembar", true) == true -> "Lembar"
+                    tableMeta.qtyCol?.name?.contains("pcs", true) == true -> "pcs"
+                    else -> ""
+                }
+                val finalUnit = masterUnit.ifBlank { inferredUnitFromDetail }.ifBlank { inferredUnitFromCol }.ifBlank { jenisEnum.defaultUnit }
+
+                val masterEntity = PenerimaanEntity(
+                    localId = existingByServerId[candidateServerId] ?: 0L,
+                    serverId = candidateServerId,
+                    jenisPenerimaan = jenisPenerimaan,
+                    kodeDokumen = rawCode.ifBlank { "${jenisEnum.codePrefix}-$candidateServerId" },
+                    tanggal = normalizedDate,
+                    supplierAtauBagian = finalParty,
+                    spesifikasi = finalSpec,
+                    jumlah = finalQty,
+                    satuan = finalUnit,
+                    nilaiRp = finalValue,
+                    totalCbm = (finalCbm * 1000.0).toLong() / 1000.0,
+                    jmlDetail = mappedDetails.size,
+                    catatan = combinedNote,
+                    operatorNama = tableMeta.operatorCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty(),
+                    syncStatus = SyncStatus.SYNCED_LOCKED,
+                    lastSyncError = null,
+                    updatedAtMs = now
+                )
+
+                masterEntity to mappedDetails
+            }
+
+            if (batchEntries.isNotEmpty()) {
+                penerimaanDao.replaceSyncedPenerimaanBatch(batchEntries)
+            }
+
+            Result.success(
+                RemoteTableSyncResult(
+                    tableMatched = true,
+                    matchedTableName = "${tableMeta.schema}.${tableMeta.table}",
+                    syncedCount = batchEntries.size
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun savePenerimaan(
+        item: PenerimaanEntity,
+        details: List<PenerimaanDetailEntity> = emptyList()
+    ): Result<PenerimaanEntity> {
+        if (item.localId > 0L) {
+            val existing = penerimaanDao.getById(item.localId)
+            if (existing?.syncStatus == SyncStatus.SYNCED_LOCKED) {
+                return Result.failure(IllegalStateException("Dokumen penerimaan sudah terkunci setelah sinkronisasi."))
+            }
+        }
+        val cleanDetails = details.map { d ->
+            val sub = if (d.subtotal > 0.0) d.subtotal else (d.qty * d.harga)
+            d.copy(subtotal = sub)
+        }
+        val aggQty = if (cleanDetails.isNotEmpty()) cleanDetails.sumOf { it.qty } else item.jumlah
+        val aggCbm = if (cleanDetails.isNotEmpty()) cleanDetails.sumOf { it.cbm } else item.totalCbm
+        val aggNilai = if (cleanDetails.isNotEmpty()) cleanDetails.sumOf { it.subtotal } else item.nilaiRp
+        val aggSpec = if (item.spesifikasi.isNotBlank() && item.spesifikasi != "-") {
+            item.spesifikasi
+        } else if (cleanDetails.isNotEmpty()) {
+            cleanDetails.take(2).joinToString(", ") { d ->
+                if (d.ukuran.isNotBlank() && d.ukuran != "-") "${d.namaBarang} (${d.ukuran})" else d.namaBarang
+            }
+        } else {
+            "-"
+        }
+
+        val nextStatus = if (
+            item.supplierAtauBagian.isNotBlank() &&
+            item.tanggal.isNotBlank() &&
+            aggQty > 0.0
+        ) {
+            SyncStatus.READY_TO_SYNC
+        } else {
+            SyncStatus.LOCAL_DRAFT
+        }
+        val prepared = item.copy(
+            spesifikasi = aggSpec,
+            jumlah = aggQty,
+            nilaiRp = aggNilai,
+            totalCbm = (aggCbm * 1000.0).toLong() / 1000.0,
+            jmlDetail = cleanDetails.size,
+            syncStatus = nextStatus,
+            lastSyncError = null,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        val id = penerimaanDao.upsert(prepared)
+        val savedLocalId = if (prepared.localId > 0L) prepared.localId else id
+        penerimaanDao.deleteUnlockedDetailsForPenerimaan(savedLocalId)
+        if (cleanDetails.isNotEmpty()) {
+            penerimaanDao.insertDetails(
+                cleanDetails.map {
+                    it.copy(
+                        localId = 0L,
+                        penerimaanLocalId = savedLocalId,
+                        syncStatus = nextStatus
+                    )
+                }
+            )
+        }
+        return Result.success(prepared.copy(localId = savedLocalId))
+    }
+
+    suspend fun deletePenerimaan(localId: Long): Result<Unit> {
+        penerimaanDao.deleteUnlockedDetailsForPenerimaan(localId)
+        val deleted = penerimaanDao.deleteUnlocked(localId)
+        return if (deleted > 0) Result.success(Unit)
+        else Result.failure(IllegalStateException("Dokumen penerimaan terkunci tidak dapat dihapus."))
+    }
+
+    suspend fun syncPenerimaanToMySql(localId: Long): Result<PenerimaanEntity> {
+        val item = penerimaanDao.getById(localId)
+            ?: return Result.failure(IllegalArgumentException("Data penerimaan tidak ditemukan."))
+        if (item.syncStatus == SyncStatus.SYNCED_LOCKED) {
+            return Result.success(item)
+        }
+        val details = penerimaanDao.getDetailsForPenerimaan(localId)
+        if (item.supplierAtauBagian.isBlank() || item.tanggal.isBlank() || item.jumlah <= 0.0) {
+            return Result.failure(
+                IllegalStateException("Lengkapi Tanggal, Supplier / Bagian, dan Jumlah (> 0) sebelum mengirim data.")
+            )
+        }
+
+        val discoverRes = withContext(Dispatchers.IO) {
+            val openRes = DatabaseHelpers.openDB(context, sessionDao, "produksi")
+            val conn = openRes.connection
+                ?: return@withContext Result.failure<Pair<DiscoveredRemoteTable?, DiscoveredDetailTable?>>(
+                    IllegalStateException(openRes.errorMessage ?: "Tidak dapat terhubung ke server perusahaan.")
+                )
+            try {
+                conn.use { c ->
+                    val master = discoverRemotePenerimaanTableOnConnection(c, item.jenisPenerimaan)
+                    val detail = master?.let { discoverRemotePenerimaanDetailTableOnConnection(c, item.jenisPenerimaan, it) }
+                    Result.success(master to detail)
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+        if (discoverRes.isFailure) {
+            val err = discoverRes.exceptionOrNull()?.message ?: "Server perusahaan tidak terjangkau."
+            penerimaanDao.upsert(item.copy(lastSyncError = err))
+            return Result.failure(IllegalStateException(err))
+        }
+
+        val (tableMeta, detailMeta) = discoverRes.getOrNull() ?: (null to null)
+        if (tableMeta == null || !tableMeta.isBaseTable) {
+            val err = "Tabel penyimpanan penerimaan di server belum tersedia. Data tetap tersimpan aman di perangkat."
+            penerimaanDao.upsert(item.copy(lastSyncError = err))
+            return Result.failure(IllegalStateException(err))
+        }
+
+        val fqTable = "${safeSqlIdent(tableMeta.schema)}.${safeSqlIdent(tableMeta.table)}"
+        val insertPairs = linkedMapOf<String, Any?>()
+        tableMeta.codeCol?.let { insertPairs[it.name] = item.kodeDokumen }
+        tableMeta.dateCol?.let { insertPairs[it.name] = item.tanggal }
+        tableMeta.partyCol?.let { col ->
+            if (col.dataType in listOf("int", "bigint", "smallint", "mediumint", "tinyint")) {
+                insertPairs[col.name] = item.supplierAtauBagian.filter { it.isDigit() }.toLongOrNull() ?: 0L
+            } else {
+                insertPairs[col.name] = item.supplierAtauBagian
+            }
+        }
+        tableMeta.specCol?.let { insertPairs[it.name] = item.spesifikasi }
+        tableMeta.qtyCol?.let { insertPairs[it.name] = item.jumlah }
+        tableMeta.cbmCol?.let { insertPairs[it.name] = item.totalCbm }
+        tableMeta.unitCol?.let { insertPairs[it.name] = item.satuan }
+        tableMeta.valueCol?.let { insertPairs[it.name] = item.nilaiRp }
+        tableMeta.noteCol?.let { insertPairs[it.name] = item.catatan }
+        tableMeta.operatorCol?.let { insertPairs[it.name] = item.operatorNama }
+
+        if (insertPairs.isEmpty()) {
+            val err = "Kolom tabel ${tableMeta.schema}.${tableMeta.table} tidak cocok untuk pengiriman penerimaan."
+            penerimaanDao.upsert(item.copy(lastSyncError = err))
+            return Result.failure(IllegalStateException(err))
+        }
+
+        val txResult = DatabaseHelpers.execTransaction(context, sessionDao, tableMeta.schema) { conn ->
+            var manualId: Long? = null
+            val idCol = tableMeta.idCol
+            if (idCol != null && !idCol.isAutoIncrement) {
+                val nextId = conn.prepareStatement("SELECT COALESCE(MAX(${safeSqlIdent(idCol.name)}), 0) + 1 FROM $fqTable")
+                    .use { stmt -> stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 1L } }
+                insertPairs[idCol.name] = nextId
+                manualId = nextId
+            }
+            val colsSql = insertPairs.keys.joinToString(", ") { safeSqlIdent(it) }
+            val placeholdersSql = insertPairs.keys.joinToString(", ") { "?" }
+            val insertSql = "INSERT INTO $fqTable ($colsSql) VALUES ($placeholdersSql)"
+
+            val generatedId = conn.prepareStatement(insertSql, java.sql.Statement.RETURN_GENERATED_KEYS).use { stmt ->
+                DatabaseHelpers.bindParameters(stmt, insertPairs.values.toList())
+                stmt.executeUpdate()
+                stmt.generatedKeys.use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+            }
+            val savedMasterId = manualId ?: generatedId
+
+            if (detailMeta != null && detailMeta.isBaseTable && details.isNotEmpty() && savedMasterId > 0L) {
+                val fqDetail = "${safeSqlIdent(detailMeta.schema)}.${safeSqlIdent(detailMeta.table)}"
+                var nextDetailId = detailMeta.idCol?.takeIf { !it.isAutoIncrement }?.let { dId ->
+                    conn.prepareStatement("SELECT COALESCE(MAX(${safeSqlIdent(dId.name)}), 0) + 1 FROM $fqDetail")
+                        .use { s -> s.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 1L } }
+                } ?: 0L
+
+                for (detail in details) {
+                    val dPairs = linkedMapOf<String, Any?>()
+                    if (detailMeta.idCol != null && !detailMeta.idCol.isAutoIncrement) {
+                        dPairs[detailMeta.idCol.name] = nextDetailId++
+                    }
+                    dPairs[detailMeta.fkCol.name] = if (detailMeta.fkMatchesCode) item.kodeDokumen else savedMasterId
+                    detailMeta.codeCol?.let { dPairs[it.name] = detail.kodeDetail }
+                    detailMeta.nameCol?.let { dPairs[it.name] = detail.namaBarang }
+                    detailMeta.sizeCol?.let { dPairs[it.name] = detail.ukuran }
+                    detailMeta.qtyCol?.let { dPairs[it.name] = detail.qty }
+                    detailMeta.unitCol?.let { dPairs[it.name] = detail.satuan }
+                    detailMeta.cbmCol?.let { dPairs[it.name] = detail.cbm }
+                    detailMeta.priceCol?.let { dPairs[it.name] = detail.harga }
+                    detailMeta.subtotalCol?.let { dPairs[it.name] = detail.subtotal }
+                    detailMeta.noteCol?.let { dPairs[it.name] = detail.keterangan }
+                    if (dPairs.size > 1) {
+                        val dCols = dPairs.keys.joinToString(", ") { safeSqlIdent(it) }
+                        val dPlaceholders = dPairs.keys.joinToString(", ") { "?" }
+                        conn.prepareStatement("INSERT INTO $fqDetail ($dCols) VALUES ($dPlaceholders)").use { stmt ->
+                            DatabaseHelpers.bindParameters(stmt, dPairs.values.toList())
+                            stmt.executeUpdate()
+                        }
+                    }
+                }
+            }
+            savedMasterId
+        }
+
+        if (txResult.isFailure) {
+            val err = txResult.exceptionOrNull()?.localizedMessage ?: "Gagal mengirim penerimaan ke pusat data."
+            penerimaanDao.upsert(item.copy(lastSyncError = err))
+            return Result.failure(IllegalStateException(err))
+        }
+
+        val serverId = txResult.getOrThrow().takeIf { it > 0L }
+        val locked = item.copy(
+            serverId = serverId ?: item.serverId,
+            syncStatus = SyncStatus.SYNCED_LOCKED,
+            lastSyncError = null,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        penerimaanDao.upsert(locked)
+        if (details.isNotEmpty()) {
+            penerimaanDao.insertDetails(
+                details.map {
+                    it.copy(
+                        idMasterServer = locked.serverId,
+                        syncStatus = SyncStatus.SYNCED_LOCKED
+                    )
+                }
+            )
+        }
+        return Result.success(locked)
+    }
+
+    suspend fun syncAllReadyPenerimaan(jenisPenerimaan: String): Pair<Int, Int> {
+        val pending = penerimaanDao.getPendingByJenis(jenisPenerimaan)
+            .filter { it.syncStatus == SyncStatus.READY_TO_SYNC }
+        var ok = 0
+        var fail = 0
+        pending.forEach { item ->
+            if (syncPenerimaanToMySql(item.localId).isSuccess) ok++ else fail++
+        }
+        return ok to fail
+    }
+
+    suspend fun lockPenerimaanAfterServerCheck(
+        item: PenerimaanEntity,
+        details: List<PenerimaanDetailEntity> = emptyList()
+    ): Result<PenerimaanEntity> {
+        val persisted = savePenerimaan(item, details).getOrElse { return Result.failure(it) }
+        return syncPenerimaanToMySql(persisted.localId)
+    }
+
+    // --- Modul Penjualan Kayu, Papan & MDF (Terpisah ke `PenjualanEntity` & `PenjualanDao`) ---
+
+    private val discoveredPenjualanTableCache = java.util.concurrent.ConcurrentHashMap<String, DiscoveredRemoteTable?>()
+
+    fun observePenjualan(
+        jenisPenjualan: String,
+        tglAwal: String = "",
+        tglAkhir: String = ""
+    ): Flow<List<PenjualanEntity>> {
+        return if (tglAwal.isBlank() && tglAkhir.isBlank()) {
+            penjualanDao.observeByJenis(jenisPenjualan)
+        } else {
+            penjualanDao.observeByJenisInRange(jenisPenjualan, tglAwal, tglAkhir)
+        }
+    }
+
+    private fun scoreTableForPenjualan(
+        jenisPenjualan: String,
+        schema: String,
+        table: String,
+        tableType: String
+    ): Int {
+        val s = schema.lowercase()
+        val t = table.lowercase()
+        val full = "$s.$t"
+
+        if (t in setOf("kayu_masuk", "kayu_log", "papan_palet", "papan_graji", "papan_oven", "sepekan", "config", "suppliers", "mlebu")) {
+            return 0
+        }
+
+        val preferredNames = when (jenisPenjualan) {
+            PenjualanJenis.KAYU.key -> listOf("penjualan_kayu", "kayu_jual", "jual_kayu", "kayu_keluar", "penjualan_log", "log_jual")
+            PenjualanJenis.PAPAN.key -> listOf("penjualan_papan", "papan_jual", "jual_papan", "papan_keluar", "pemakaian_papan", "papan_pakai")
+            PenjualanJenis.MDF.key -> listOf("penjualan_mdf", "mdf_jual", "jual_mdf", "mdf_keluar", "pemakaian_mdf", "mdf_pakai")
+            else -> emptyList()
+        }
+
+        var score = 0
+        val exactIdx = preferredNames.indexOf(t)
+        if (exactIdx >= 0) {
+            score += 1000 - (exactIdx * 20)
+        } else {
+            val matched = when (jenisPenjualan) {
+                PenjualanJenis.KAYU.key ->
+                    (full.contains("kayu") || full.contains("log")) &&
+                        (full.contains("jual") || full.contains("keluar") || full.contains("penjualan")) &&
+                        !t.contains("papan") && !t.contains("mdf")
+                PenjualanJenis.PAPAN.key ->
+                    full.contains("papan") &&
+                        (full.contains("jual") || full.contains("keluar") || full.contains("pakai") || full.contains("penjualan"))
+                PenjualanJenis.MDF.key ->
+                    full.contains("mdf") &&
+                        (full.contains("jual") || full.contains("keluar") || full.contains("pakai") || full.contains("penjualan"))
+                else -> false
+            }
+            if (!matched) return 0
+            score += 400
+        }
+
+        if (tableType == "BASE TABLE") score += 50
+        if (s == "penjualan" || s == "produksi") score += 30
         if (!t.contains("detail") && !t.contains("log") && !t.contains("temp")) score += 20
         return score
     }
 
-    private fun safeSqlIdent(name: String): String = "`${name.replace("`", "")}`"
+    private fun discoverRemotePenjualanTableOnConnection(
+        conn: java.sql.Connection,
+        jenisPenjualan: String,
+        forceRediscover: Boolean = false
+    ): DiscoveredRemoteTable? {
+        if (!forceRediscover && discoveredPenjualanTableCache.containsKey(jenisPenjualan)) {
+            return discoveredPenjualanTableCache[jenisPenjualan]
+        }
 
-    /**
-     * Mengunduh data modul operasional (Papan, Galaran, MDF, Rebusan, Penjualan) dari MySQL
-     * dalam satu koneksi IO untuk rentang tanggal periode bulanan terpilih dan menyimpannya ke Room secara batch.
-     */
-    suspend fun refreshModuleNotesFromServer(
-        moduleType: String,
+        val prioritizedSchemas = listCandidateSchemas(
+            conn,
+            mapOf("penjualan" to 100, "produksi" to 95, "gudang" to 80, "bahan" to 60)
+        )
+        var bestCandidate: Triple<String, String, Boolean>? = null
+        var bestScore = 0
+
+        for (schema in prioritizedSchemas) {
+            runCatching {
+                conn.createStatement().use { stmt ->
+                    stmt.executeQuery("SHOW FULL TABLES FROM ${safeSqlIdent(schema)}").use { rs ->
+                        while (rs.next()) {
+                            val table = rs.getString(1)?.trim().orEmpty()
+                            val tableType = if (rs.metaData.columnCount >= 2) rs.getString(2)?.trim().orEmpty() else "BASE TABLE"
+                            if (table.isBlank()) continue
+                            val score = scoreTableForPenjualan(jenisPenjualan, schema, table, tableType)
+                            if (score > bestScore) {
+                                bestScore = score
+                                bestCandidate = Triple(schema, table, tableType.equals("BASE TABLE", ignoreCase = true))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val chosen = bestCandidate ?: run {
+            discoveredPenjualanTableCache[jenisPenjualan] = null
+            return null
+        }
+
+        val (schema, table, isBaseTable) = chosen
+        val cols = readColumnsFromTable(conn, schema, table)
+        val specCol = findRemoteColumn(
+            cols,
+            "spesifikasi", "spek", "kayu", "jenis_kayu", "jenis", "ukuran",
+            "size", "nama_barang", "barang", "tipe_log", "tipe", "grade"
+        )
+        val noteCol = cols.firstOrNull { c ->
+            c.name != specCol?.name && listOf("catatan", "keterangan", "ket", "note", "notes", "memo")
+                .any { key -> c.name.equals(key, ignoreCase = true) || c.name.contains(key, ignoreCase = true) }
+        }
+        val discovered = DiscoveredRemoteTable(
+            schema = schema,
+            table = table,
+            isBaseTable = isBaseTable,
+            idCol = findRemoteColumn(cols, "id", "_id", "id_jual", "id_penjualan", "id_keluar") ?: cols.firstOrNull { it.isAutoIncrement },
+            codeCol = findRemoteColumn(cols, "kode_dokumen", "kode_jual", "no_nota", "kode_nota", "nota", "no_faktur", "kode", "nomer"),
+            dateCol = findRemoteColumn(cols, "tgl_jual", "tgl_keluar", "tgl_pakai", "tgl", "tanggal", "date"),
+            partyCol = findRemoteColumn(cols, "pembeli", "nama_buyer", "buyer", "nama_cust", "customer", "pelanggan", "tujuan", "lokasi", "gudang", "id_buyer", "id_cust", "id_customer"),
+            specCol = specCol,
+            qtyCol = findRemoteColumn(cols, "cbm", "total_cbm", "cbm_log", "volume", "vol", "lembar", "jumlah", "qty", "jml", "pcs", "batang", "btg"),
+            unitCol = findRemoteColumn(cols, "satuan", "unit"),
+            valueCol = findRemoteColumn(cols, "tot_rp", "total_rp", "nilai_rp", "grand_total", "total_harga", "rp_jual", "total", "nilai", "nominal", "rp", "harga"),
+            noteCol = noteCol,
+            operatorCol = findRemoteColumn(cols, "admin_jual", "admin", "operator", "petugas", "user_name", "user", "created_by")
+        )
+        discoveredPenjualanTableCache[jenisPenjualan] = discovered
+        return discovered
+    }
+
+    suspend fun refreshPenjualanFromServer(
+        jenisPenjualan: String,
         tglAwal: String,
         tglAkhir: String
-    ): Result<ModuleRefreshResult> = withContext(Dispatchers.IO) {
+    ): Result<RemoteTableSyncResult> = withContext(Dispatchers.IO) {
         val dbOpen = DatabaseHelpers.openDB(context, sessionDao, "produksi")
         val conn = dbOpen.connection
             ?: return@withContext Result.failure(
@@ -919,73 +2172,17 @@ class TimberRepository(
 
         return@withContext try {
             val (tableMeta, rows) = conn.use { c ->
-                val meta = discoverRemoteModuleTableOnConnection(c, moduleType)
+                val meta = discoverRemotePenjualanTableOnConnection(c, jenisPenjualan)
                     ?: return@use null to emptyList<Map<String, String>>()
-
-                val selectCols = listOfNotNull(
-                    meta.idCol,
-                    meta.codeCol,
-                    meta.dateCol,
-                    meta.partyCol,
-                    meta.specCol,
-                    meta.qtyCol,
-                    meta.unitCol,
-                    meta.valueCol,
-                    meta.noteCol,
-                    meta.operatorCol
-                ).distinctBy { it.name }
-
-                if (selectCols.isEmpty()) {
-                    return@use meta to emptyList<Map<String, String>>()
-                }
-
-                val colsProjection = selectCols.joinToString(", ") { safeSqlIdent(it.name) }
-                val fqTable = "${safeSqlIdent(meta.schema)}.${safeSqlIdent(meta.table)}"
-                val hasDateFilter = meta.dateCol != null && tglAwal.isNotBlank() && tglAkhir.isNotBlank()
-                val whereClause = if (hasDateFilter) {
-                    "WHERE ${safeSqlIdent(meta.dateCol!!.name)} >= ? AND ${safeSqlIdent(meta.dateCol.name)} <= CONCAT(?, ' 23:59:59')"
-                } else {
-                    ""
-                }
-                val orderByParts = buildList {
-                    meta.dateCol?.let { add("${safeSqlIdent(it.name)} DESC") }
-                    meta.idCol?.let { add("${safeSqlIdent(it.name)} DESC") }
-                }
-                val orderByClause = if (orderByParts.isNotEmpty()) "ORDER BY ${orderByParts.joinToString(", ")}" else ""
-                val sql = "SELECT $colsProjection FROM $fqTable $whereClause $orderByClause LIMIT 300".trim()
-
-                val fetchedRows = mutableListOf<Map<String, String>>()
-                c.prepareStatement(sql).use { stmt ->
-                    if (hasDateFilter) {
-                        stmt.setString(1, tglAwal)
-                        stmt.setString(2, tglAkhir)
-                    }
-                    stmt.executeQuery().use { rs ->
-                        val rsMeta = rs.metaData
-                        val colCount = rsMeta.columnCount
-                        while (rs.next()) {
-                            val row = java.util.TreeMap<String, String>(String.CASE_INSENSITIVE_ORDER)
-                            for (i in 1..colCount) {
-                                val label = rsMeta.getColumnLabel(i)
-                                row[label] = runCatching { rs.getString(i) ?: "" }.getOrDefault("")
-                            }
-                            fetchedRows.add(row)
-                        }
-                    }
-                }
-                meta to fetchedRows
+                meta to queryRowsFromDiscoveredTable(c, meta, tglAwal, tglAkhir)
             }
 
             if (tableMeta == null) {
-                return@withContext Result.success(
-                    ModuleRefreshResult(tableMatched = false, matchedTableName = null, syncedCount = 0)
-                )
+                return@withContext Result.success(RemoteTableSyncResult(tableMatched = false))
             }
 
-            val defaultUnit = defaultUnitForModule(moduleType)
-            val defaultPrefix = defaultCodePrefixForModule(moduleType)
-            val cachedSuppliers = supplierDao.getSuppliersPaged(limit = 500, offset = 0).associateBy { it.idSup }
-            val existingByServerId = moduleNoteDao.getAllWithServerId(moduleType)
+            val jenisEnum = PenjualanJenis.fromKey(jenisPenjualan)
+            val existingByServerId = penjualanDao.getAllWithServerId(jenisPenjualan)
                 .mapNotNull { entity -> entity.serverId?.let { sid -> sid to entity.localId } }
                 .toMap()
 
@@ -1002,43 +2199,26 @@ class TimberRepository(
 
                 val rawCode = tableMeta.codeCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty()
                 var candidateServerId = rawServerId ?: (
-                    (moduleType + "|" + normalizedDate + "|" + rawCode + "|" + index)
+                    (jenisPenjualan + "|" + normalizedDate + "|" + rawCode + "|" + index)
                         .hashCode().toLong().let { h -> kotlin.math.abs(if (h == Long.MIN_VALUE) 1L else h) + 1_000_000_000L }
                     )
                 while (!usedServerIds.add(candidateServerId)) {
                     candidateServerId += 1L
                 }
 
-                val rawParty = tableMeta.partyCol?.let { col ->
-                    val v = row[col.name]?.trim().orEmpty()
-                    if (col.name.equals("id_sup", ignoreCase = true)) {
-                        v.toLongOrNull()?.let { id -> cachedSuppliers[id]?.namaSup } ?: v
-                    } else {
-                        v
-                    }
-                }.orEmpty().ifBlank { "Internal Pabrik" }
-
-                val rawSpec = tableMeta.specCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty().ifBlank { "-" }
-                val rawQty = tableMeta.qtyCol?.let { row[it.name]?.trim()?.replace(",", ".")?.toDoubleOrNull() } ?: 1.0
-                val rawUnit = tableMeta.unitCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty().ifBlank { defaultUnit }
-                val rawVal = tableMeta.valueCol?.let { row[it.name]?.trim()?.replace(",", ".")?.toDoubleOrNull() } ?: 0.0
-                val rawNote = tableMeta.noteCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty()
-                val rawOp = tableMeta.operatorCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty()
-
-                val existingLocalId = existingByServerId[candidateServerId] ?: 0L
-                ModuleNoteEntity(
-                    localId = existingLocalId,
+                PenjualanEntity(
+                    localId = existingByServerId[candidateServerId] ?: 0L,
                     serverId = candidateServerId,
-                    moduleType = moduleType,
-                    kodeDokumen = rawCode.ifBlank { "$defaultPrefix-$candidateServerId" },
+                    jenisPenjualan = jenisPenjualan,
+                    kodeDokumen = rawCode.ifBlank { "${jenisEnum.codePrefix}-$candidateServerId" },
                     tanggal = normalizedDate,
-                    pihakTerkait = rawParty,
-                    spesifikasi = rawSpec,
-                    jumlah = rawQty,
-                    satuan = rawUnit,
-                    nilaiRp = rawVal,
-                    catatan = rawNote,
-                    operatorNama = rawOp,
+                    pembeli = tableMeta.partyCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty().ifBlank { "Internal Pabrik" },
+                    spesifikasi = tableMeta.specCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty().ifBlank { "-" },
+                    jumlah = tableMeta.qtyCol?.let { row[it.name]?.trim()?.replace(",", ".")?.toDoubleOrNull() } ?: 1.0,
+                    satuan = tableMeta.unitCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty().ifBlank { jenisEnum.defaultUnit },
+                    nilaiRp = tableMeta.valueCol?.let { row[it.name]?.trim()?.replace(",", ".")?.toDoubleOrNull() } ?: 0.0,
+                    catatan = tableMeta.noteCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty(),
+                    operatorNama = tableMeta.operatorCol?.let { row[it.name]?.trim().orEmpty() }.orEmpty(),
                     syncStatus = SyncStatus.SYNCED_LOCKED,
                     lastSyncError = null,
                     updatedAtMs = now
@@ -1046,11 +2226,11 @@ class TimberRepository(
             }
 
             if (batchEntities.isNotEmpty()) {
-                moduleNoteDao.upsertAll(batchEntities)
+                penjualanDao.upsertAll(batchEntities)
             }
 
             Result.success(
-                ModuleRefreshResult(
+                RemoteTableSyncResult(
                     tableMatched = true,
                     matchedTableName = "${tableMeta.schema}.${tableMeta.table}",
                     syncedCount = batchEntities.size
@@ -1061,89 +2241,95 @@ class TimberRepository(
         }
     }
 
-    suspend fun saveModuleNote(note: ModuleNoteEntity): Result<ModuleNoteEntity> {
-        if (note.localId > 0L) {
-            val existing = moduleNoteDao.getById(note.localId)
+    suspend fun savePenjualan(item: PenjualanEntity): Result<PenjualanEntity> {
+        if (item.localId > 0L) {
+            val existing = penjualanDao.getById(item.localId)
             if (existing?.syncStatus == SyncStatus.SYNCED_LOCKED) {
-                return Result.failure(IllegalStateException("Dokumen sudah terkunci setelah sinkronisasi."))
+                return Result.failure(IllegalStateException("Dokumen penjualan sudah terkunci setelah sinkronisasi."))
             }
         }
         val nextStatus = if (
-            note.pihakTerkait.isNotBlank() &&
-            note.tanggal.isNotBlank() &&
-            note.jumlah > 0.0
+            item.pembeli.isNotBlank() &&
+            item.tanggal.isNotBlank() &&
+            item.jumlah > 0.0
         ) {
             SyncStatus.READY_TO_SYNC
         } else {
             SyncStatus.LOCAL_DRAFT
         }
-        val prepared = note.copy(
+        val prepared = item.copy(
             syncStatus = nextStatus,
             lastSyncError = null,
             updatedAtMs = System.currentTimeMillis()
         )
-        val id = moduleNoteDao.upsert(prepared)
+        val id = penjualanDao.upsert(prepared)
         return Result.success(prepared.copy(localId = if (prepared.localId > 0L) prepared.localId else id))
     }
 
-    suspend fun deleteModuleNote(localId: Long): Result<Unit> {
-        val deleted = moduleNoteDao.deleteUnlocked(localId)
+    suspend fun deletePenjualan(localId: Long): Result<Unit> {
+        val deleted = penjualanDao.deleteUnlocked(localId)
         return if (deleted > 0) Result.success(Unit)
-        else Result.failure(IllegalStateException("Dokumen terkunci tidak dapat dihapus."))
+        else Result.failure(IllegalStateException("Dokumen penjualan terkunci tidak dapat dihapus."))
     }
 
-    /**
-     * Mengirim satu catatan modul operasional ke MySQL server (INSERT) dan menguncinya jika berhasil.
-     */
-    suspend fun syncModuleNoteToMySql(localId: Long): Result<ModuleNoteEntity> {
-        val note = moduleNoteDao.getById(localId)
-            ?: return Result.failure(IllegalArgumentException("Catatan tidak ditemukan."))
-        if (note.syncStatus == SyncStatus.SYNCED_LOCKED) {
-            return Result.success(note)
+    suspend fun syncPenjualanToMySql(localId: Long): Result<PenjualanEntity> {
+        val item = penjualanDao.getById(localId)
+            ?: return Result.failure(IllegalArgumentException("Catatan penjualan tidak ditemukan."))
+        if (item.syncStatus == SyncStatus.SYNCED_LOCKED) {
+            return Result.success(item)
         }
-        if (note.pihakTerkait.isBlank() || note.tanggal.isBlank() || note.jumlah <= 0.0) {
+        if (item.pembeli.isBlank() || item.tanggal.isBlank() || item.jumlah <= 0.0) {
             return Result.failure(
-                IllegalStateException("Lengkapi Tanggal, Pihak Terkait, dan Jumlah (> 0) sebelum mengirim data.")
+                IllegalStateException("Lengkapi Tanggal, Pembeli / Tujuan, dan Jumlah (> 0) sebelum mengirim data.")
             )
         }
 
-        val discoverRes = discoverRemoteModuleTable(note.moduleType)
+        val discoverRes = withContext(Dispatchers.IO) {
+            val openRes = DatabaseHelpers.openDB(context, sessionDao, "produksi")
+            val conn = openRes.connection
+                ?: return@withContext Result.failure<DiscoveredRemoteTable?>(
+                    IllegalStateException(openRes.errorMessage ?: "Tidak dapat terhubung ke server perusahaan.")
+                )
+            try {
+                conn.use { c -> Result.success(discoverRemotePenjualanTableOnConnection(c, item.jenisPenjualan)) }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
         if (discoverRes.isFailure) {
             val err = discoverRes.exceptionOrNull()?.message ?: "Server perusahaan tidak terjangkau."
-            moduleNoteDao.upsert(note.copy(lastSyncError = err))
+            penjualanDao.upsert(item.copy(lastSyncError = err))
             return Result.failure(IllegalStateException(err))
         }
 
         val tableMeta = discoverRes.getOrNull()
         if (tableMeta == null || !tableMeta.isBaseTable) {
-            val err = "Tabel penyimpanan di server untuk modul ini belum tersedia. Data tetap tersimpan aman di perangkat."
-            moduleNoteDao.upsert(note.copy(lastSyncError = err))
+            val err = "Tabel penyimpanan penjualan di server belum tersedia. Data tetap tersimpan aman di perangkat."
+            penjualanDao.upsert(item.copy(lastSyncError = err))
             return Result.failure(IllegalStateException(err))
         }
 
         val fqTable = "${safeSqlIdent(tableMeta.schema)}.${safeSqlIdent(tableMeta.table)}"
         val insertPairs = linkedMapOf<String, Any?>()
-
-        tableMeta.codeCol?.let { insertPairs[it.name] = note.kodeDokumen }
-        tableMeta.dateCol?.let { insertPairs[it.name] = note.tanggal }
+        tableMeta.codeCol?.let { insertPairs[it.name] = item.kodeDokumen }
+        tableMeta.dateCol?.let { insertPairs[it.name] = item.tanggal }
         tableMeta.partyCol?.let { col ->
             if (col.dataType in listOf("int", "bigint", "smallint", "mediumint", "tinyint")) {
-                val numericId = note.pihakTerkait.filter { ch -> ch.isDigit() }.toLongOrNull() ?: 0L
-                insertPairs[col.name] = numericId
+                insertPairs[col.name] = item.pembeli.filter { it.isDigit() }.toLongOrNull() ?: 0L
             } else {
-                insertPairs[col.name] = note.pihakTerkait
+                insertPairs[col.name] = item.pembeli
             }
         }
-        tableMeta.specCol?.let { insertPairs[it.name] = note.spesifikasi }
-        tableMeta.qtyCol?.let { insertPairs[it.name] = note.jumlah }
-        tableMeta.unitCol?.let { insertPairs[it.name] = note.satuan }
-        tableMeta.valueCol?.let { insertPairs[it.name] = note.nilaiRp }
-        tableMeta.noteCol?.let { insertPairs[it.name] = note.catatan }
-        tableMeta.operatorCol?.let { insertPairs[it.name] = note.operatorNama }
+        tableMeta.specCol?.let { insertPairs[it.name] = item.spesifikasi }
+        tableMeta.qtyCol?.let { insertPairs[it.name] = item.jumlah }
+        tableMeta.unitCol?.let { insertPairs[it.name] = item.satuan }
+        tableMeta.valueCol?.let { insertPairs[it.name] = item.nilaiRp }
+        tableMeta.noteCol?.let { insertPairs[it.name] = item.catatan }
+        tableMeta.operatorCol?.let { insertPairs[it.name] = item.operatorNama }
 
         if (insertPairs.isEmpty()) {
-            val err = "Kolom tabel ${tableMeta.schema}.${tableMeta.table} tidak cocok untuk pengiriman otomatis."
-            moduleNoteDao.upsert(note.copy(lastSyncError = err))
+            val err = "Kolom tabel ${tableMeta.schema}.${tableMeta.table} tidak cocok untuk pengiriman penjualan."
+            penjualanDao.upsert(item.copy(lastSyncError = err))
             return Result.failure(IllegalStateException(err))
         }
 
@@ -1156,7 +2342,6 @@ class TimberRepository(
                 insertPairs[idCol.name] = nextId
                 manualId = nextId
             }
-
             val colsSql = insertPairs.keys.joinToString(", ") { safeSqlIdent(it) }
             val placeholdersSql = insertPairs.keys.joinToString(", ") { "?" }
             val insertSql = "INSERT INTO $fqTable ($colsSql) VALUES ($placeholdersSql)"
@@ -1164,45 +2349,42 @@ class TimberRepository(
             val generatedId = conn.prepareStatement(insertSql, java.sql.Statement.RETURN_GENERATED_KEYS).use { stmt ->
                 DatabaseHelpers.bindParameters(stmt, insertPairs.values.toList())
                 stmt.executeUpdate()
-                stmt.generatedKeys.use { rs ->
-                    if (rs.next()) rs.getLong(1) else 0L
-                }
+                stmt.generatedKeys.use { rs -> if (rs.next()) rs.getLong(1) else 0L }
             }
             manualId ?: generatedId
         }
 
         if (txResult.isFailure) {
-            val err = txResult.exceptionOrNull()?.localizedMessage ?: "Gagal mengirim data ke pusat data."
-            moduleNoteDao.upsert(note.copy(lastSyncError = err))
+            val err = txResult.exceptionOrNull()?.localizedMessage ?: "Gagal mengirim data penjualan ke pusat data."
+            penjualanDao.upsert(item.copy(lastSyncError = err))
             return Result.failure(IllegalStateException(err))
         }
 
         val serverId = txResult.getOrThrow().takeIf { it > 0L }
-        val locked = note.copy(
-            serverId = serverId ?: note.serverId,
+        val locked = item.copy(
+            serverId = serverId ?: item.serverId,
             syncStatus = SyncStatus.SYNCED_LOCKED,
             lastSyncError = null,
             updatedAtMs = System.currentTimeMillis()
         )
-        moduleNoteDao.upsert(locked)
+        penjualanDao.upsert(locked)
         return Result.success(locked)
     }
 
-    suspend fun syncAllReadyModuleNotes(moduleType: String): Pair<Int, Int> {
-        val pending = moduleNoteDao.getPendingByModule(moduleType)
+    suspend fun syncAllReadyPenjualan(jenisPenjualan: String): Pair<Int, Int> {
+        val pending = penjualanDao.getPendingByJenis(jenisPenjualan)
             .filter { it.syncStatus == SyncStatus.READY_TO_SYNC }
         var ok = 0
         var fail = 0
-        pending.forEach { note ->
-            if (syncModuleNoteToMySql(note.localId).isSuccess) ok++ else fail++
+        pending.forEach { item ->
+            if (syncPenjualanToMySql(item.localId).isSuccess) ok++ else fail++
         }
         return ok to fail
     }
 
-    suspend fun lockModuleNoteAfterServerCheck(note: ModuleNoteEntity): Result<ModuleNoteEntity> {
-        val saved = saveModuleNote(note)
-        val persisted = saved.getOrElse { return Result.failure(it) }
-        return syncModuleNoteToMySql(persisted.localId)
+    suspend fun lockPenjualanAfterServerCheck(item: PenjualanEntity): Result<PenjualanEntity> {
+        val persisted = savePenjualan(item).getOrElse { return Result.failure(it) }
+        return syncPenjualanToMySql(persisted.localId)
     }
 
     // --- Modul Penerimaan Galaran (`produksi.papan_graji` + `produksi.papan_palet` + `produksi.sepekan`) ---
