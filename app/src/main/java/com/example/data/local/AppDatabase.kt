@@ -168,6 +168,9 @@ interface PenerimaanDao {
     @Query("SELECT * FROM penerimaan WHERE jenisPenerimaan = :jenisPenerimaan AND syncStatus != 'SYNCED_LOCKED' ORDER BY updatedAtMs ASC")
     suspend fun getPendingByJenis(jenisPenerimaan: String): List<PenerimaanEntity>
 
+    @Query("SELECT kodeDokumen FROM penerimaan WHERE jenisPenerimaan = :jenisPenerimaan")
+    suspend fun getAllKodeDokumenByJenis(jenisPenerimaan: String): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: PenerimaanEntity): Long
 
@@ -308,6 +311,12 @@ interface GalaranDao {
     @Query("SELECT * FROM galaran_graji WHERE paletLocalId = :paletLocalId ORDER BY urutU1 ASC, kodePapan ASC, localId ASC")
     suspend fun getItemsForPalet(paletLocalId: Long): List<GalaranItemEntity>
 
+    @Query("SELECT kodePalet FROM galaran_palet")
+    suspend fun getAllKodePalet(): List<String>
+
+    @Query("SELECT DISTINCT admin FROM galaran_palet WHERE TRIM(admin) != '' ORDER BY admin ASC")
+    suspend fun getDistinctAdmins(): List<String>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPalet(palet: GalaranPaletEntity): Long
 
@@ -419,6 +428,27 @@ interface PapanDao {
     }
 }
 
+@Dao
+interface MdfTebalDao {
+    @Query("SELECT * FROM mdf_tebal ORDER BY nama ASC, tebal ASC")
+    fun observeAll(): Flow<List<MdfTebalEntity>>
+
+    @Query("SELECT * FROM mdf_tebal ORDER BY nama ASC, tebal ASC")
+    suspend fun getAll(): List<MdfTebalEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<MdfTebalEntity>)
+
+    @Query("DELETE FROM mdf_tebal")
+    suspend fun deleteAll()
+
+    @androidx.room.Transaction
+    suspend fun replaceAll(items: List<MdfTebalEntity>) {
+        deleteAll()
+        if (items.isNotEmpty()) upsertAll(items)
+    }
+}
+
 @Database(
     entities = [
         SessionAndConfigEntity::class,
@@ -428,13 +458,14 @@ interface PapanDao {
         KayuLogEntity::class,
         PenerimaanEntity::class,
         PenerimaanDetailEntity::class,
+        MdfTebalEntity::class,
         PenjualanEntity::class,
         GalaranPaletEntity::class,
         GalaranItemEntity::class,
         PapanPaletEntity::class,
         PapanItemEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 @TypeConverters(KayuTypeConverters::class)
@@ -443,6 +474,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun supplierDao(): SupplierDao
     abstract fun timberDao(): TimberDao
     abstract fun penerimaanDao(): PenerimaanDao
+    abstract fun mdfTebalDao(): MdfTebalDao
     abstract fun penjualanDao(): PenjualanDao
     abstract fun galaranDao(): GalaranDao
     abstract fun papanDao(): PapanDao

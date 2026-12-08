@@ -29,7 +29,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -50,8 +49,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.PapanItemEntity
 import com.example.data.local.PapanPaletEntity
 import com.example.data.local.PapanSubType
@@ -365,6 +366,8 @@ private fun PapanPaletDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.95f),
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -389,139 +392,319 @@ private fun PapanPaletDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 300.dp)
+                    .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
-                    value = kode,
-                    onValueChange = { if (!isLocked) kode = it },
-                    readOnly = isLocked,
-                    label = { Text(if (papanType == PapanSubType.KERING) "Nama Oven (*)" else "Kode Palet (*)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("papan_form_kode_input")
-                )
-                OutlinedTextField(
-                    value = tglDisplay,
-                    onValueChange = { if (!isLocked) tglDisplay = it },
-                    readOnly = isLocked,
-                    label = { Text(if (papanType == PapanSubType.KERING) "Tanggal Keluar (yyyy-MM-dd) (*)" else "Tanggal Palet (yyyy-MM-dd) (*)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("papan_form_tgl_input")
-                )
-                OutlinedTextField(
-                    value = admin,
-                    onValueChange = { if (!isLocked) admin = it },
-                    readOnly = isLocked,
-                    label = { Text("Admin / Teli") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("papan_form_admin_input")
-                )
+                if (isLocked) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, ext.hairlineDivider.copy(alpha = 0.6f), MaterialTheme.shapes.small)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (papanType == PapanSubType.KERING) "Nama Oven" else "Kode Palet",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ext.textSecondary
+                                    )
+                                    Text(
+                                        text = kode.ifBlank { "-" },
+                                        style = TabularNumberStyle.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = MaterialTheme.typography.bodySmall.fontSize
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (papanType == PapanSubType.KERING) "Tanggal Keluar" else "Tanggal Palet",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ext.textSecondary
+                                    )
+                                    Text(
+                                        text = tglDisplay.ifBlank { "-" },
+                                        style = TabularNumberStyle.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = MaterialTheme.typography.bodySmall.fontSize
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Admin / Teli",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ext.textSecondary
+                                    )
+                                    Text(
+                                        text = admin.ifBlank { "-" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Total (${papanType.label})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ext.textSecondary
+                                    )
+                                    Text(
+                                        text = "${draftItems.size} Pcs • ${AppHelpers.formatDecimalId(draftItems.sumOf { it.cbm }, 3)} m³",
+                                        style = TabularNumberStyle.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = MaterialTheme.typography.bodySmall.fontSize
+                                        ),
+                                        color = ext.teakAmber,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = kode,
+                            onValueChange = { kode = it },
+                            label = { Text(if (papanType == PapanSubType.KERING) "Nama Oven (*)" else "Kode Palet (*)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("papan_form_kode_input")
+                        )
+                        OutlinedTextField(
+                            value = tglDisplay,
+                            onValueChange = { tglDisplay = it },
+                            label = { Text(if (papanType == PapanSubType.KERING) "Tgl Keluar (*)" else "Tanggal (*)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("papan_form_tgl_input")
+                        )
+                    }
+                    OutlinedTextField(
+                        value = admin,
+                        onValueChange = { admin = it },
+                        label = { Text("Admin / Teli") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("papan_form_admin_input")
+                    )
+                }
 
-                HorizontalDivider()
                 Text(
-                    text = "Detail Papan (${draftItems.size} Pcs • ${AppHelpers.formatDecimalId(draftItems.sumOf { it.cbm }, 3)} m³)",
+                    text = "Detail ${papanType.label} (${draftItems.size} Pcs • ${AppHelpers.formatDecimalId(draftItems.sumOf { it.cbm }, 3)} m³)",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary
                 )
 
                 if (!isLocked) {
-                    OutlinedTextField(
-                        value = newKayu,
-                        onValueChange = { newKayu = it },
-                        label = { Text("Jenis Kayu") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = newUkuran,
-                            onValueChange = { newUkuran = it },
-                            label = { Text("Ukuran") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1.2f)
-                        )
-                        OutlinedTextField(
-                            value = newCbm,
-                            onValueChange = { newCbm = it },
-                            label = { Text("CBM") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.weight(0.8f)
-                        )
-                        OutlinedTextField(
-                            value = newHargaRibuan,
-                            onValueChange = { newHargaRibuan = it },
-                            label = { Text("Harga(rb)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(0.8f)
-                        )
-                        IconButton(
-                            onClick = {
-                                val nextIdx = draftItems.size + 1
-                                val parsedCbm = newCbm.replace(",", ".").toDoubleOrNull() ?: 0.0
-                                val parsedHarga = newHargaRibuan.replace(",", ".").toDoubleOrNull() ?: 0.0
-                                if (parsedCbm > 0.0) {
-                                    draftItems.add(
-                                        PapanItemEntity(
-                                            paletLocalId = existingPalet?.localId ?: 0L,
-                                            kodePapan = "${kode.trim().ifBlank { defaultKode }}$nextIdx",
-                                            ukuran = newUkuran.trim().ifBlank { "-" },
-                                            cbm = parsedCbm,
-                                            hargaRibuan = parsedHarga,
-                                            kayu = newKayu.trim().ifBlank { "Bayur" },
-                                            urutU1 = nextIdx
-                                        )
-                                    )
-                                }
-                            },
-                            modifier = Modifier.size(48.dp).testTag("papan_form_add_item_button")
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = "Tambah papan")
+                            OutlinedTextField(
+                                value = newKayu,
+                                onValueChange = { newKayu = it },
+                                label = { Text("Jenis Kayu") },
+                                singleLine = true,
+                                modifier = Modifier.weight(0.95f)
+                            )
+                            OutlinedTextField(
+                                value = newUkuran,
+                                onValueChange = { newUkuran = it },
+                                label = { Text("Ukuran") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.15f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = newCbm,
+                                onValueChange = { newCbm = it },
+                                label = { Text("CBM") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = newHargaRibuan,
+                                onValueChange = { newHargaRibuan = it },
+                                label = { Text("Harga(rb)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = {
+                                    val nextIdx = draftItems.size + 1
+                                    val parsedCbm = newCbm.replace(",", ".").toDoubleOrNull() ?: 0.0
+                                    val parsedHarga = newHargaRibuan.replace(",", ".").toDoubleOrNull() ?: 0.0
+                                    if (parsedCbm > 0.0) {
+                                        draftItems.add(
+                                            PapanItemEntity(
+                                                paletLocalId = existingPalet?.localId ?: 0L,
+                                                kodePapan = "${nextIdx}${kode.trim().ifBlank { defaultKode }}",
+                                                ukuran = newUkuran.trim().ifBlank { "-" },
+                                                cbm = parsedCbm,
+                                                hargaRibuan = parsedHarga,
+                                                kayu = newKayu.trim().ifBlank { "Bayur" },
+                                                urutU1 = nextIdx
+                                            )
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.size(48.dp).testTag("papan_form_add_item_button")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Tambah papan")
+                            }
                         }
                     }
                 }
 
-                draftItems.forEachIndexed { idx, item ->
-                    Surface(
-                        color = if (idx % 2 == 0) ext.zebraEven else ext.zebraOdd,
-                        shape = MaterialTheme.shapes.small,
+                // Tabel Detail Papan rapat seperti Detail Penerimaan MDF & Galaran
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, ext.hairlineDivider, MaterialTheme.shapes.small)
+                        .testTag("papan_detail_table")
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, ext.hairlineDivider.copy(alpha = 0.5f), MaterialTheme.shapes.small)
+                            .background(ext.teakAmber.copy(alpha = 0.24f))
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "KODE",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(0.9f)
+                        )
+                        Text(
+                            text = "KAYU",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(0.75f)
+                        )
+                        Text(
+                            text = "UKURAN",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1.15f)
+                        )
+                        Text(
+                            text = "CBM",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(0.7f)
+                        )
+                        Text(
+                            text = "HARGA",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(0.7f)
+                        )
+                        if (!isLocked) {
+                            Spacer(modifier = Modifier.width(32.dp))
+                        }
+                    }
+                    if (draftItems.isEmpty()) {
+                        Text(
+                            text = "Belum ada detail item papan.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.textSecondary,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    } else {
+                        draftItems.forEachIndexed { idx, item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (idx % 2 == 0) ext.zebraEven else ext.zebraOdd)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = "${item.kodePapan} (${item.kayu}) • ${item.ukuran}",
-                                    style = TabularNumberStyle.copy(fontWeight = FontWeight.SemiBold),
+                                    text = item.kodePapan,
+                                    style = TabularNumberStyle.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = MaterialTheme.typography.bodySmall.fontSize
+                                    ),
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(0.9f)
                                 )
                                 Text(
-                                    text = "${AppHelpers.formatDecimalId(item.cbm, 3)} m³ • Harga ${AppHelpers.formatIntId(item.hargaRibuan.toInt())}k",
-                                    style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-                                    color = ext.textSecondary
+                                    text = item.kayu.ifBlank { "-" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(0.75f)
                                 )
-                            }
-                            if (!isLocked) {
-                                IconButton(
-                                    onClick = { draftItems.removeAt(idx) },
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Hapus item", tint = ext.systemRed)
+                                Text(
+                                    text = item.ukuran.ifBlank { "-" },
+                                    style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1.15f)
+                                )
+                                Text(
+                                    text = AppHelpers.formatDecimalId(item.cbm, 3),
+                                    style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(0.7f)
+                                )
+                                Text(
+                                    text = "${AppHelpers.formatIntId(item.hargaRibuan.toInt())}k",
+                                    style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(0.7f)
+                                )
+                                if (!isLocked) {
+                                    IconButton(
+                                        onClick = { draftItems.removeAt(idx) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Delete,
+                                            contentDescription = "Hapus item",
+                                            tint = ext.systemRed,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

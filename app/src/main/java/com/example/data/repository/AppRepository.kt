@@ -6,6 +6,8 @@ import com.example.data.local.GalaranItemEntity
 import com.example.data.local.GalaranPaletEntity
 import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
+import com.example.data.local.MdfTebalDao
+import com.example.data.local.MdfTebalEntity
 import com.example.data.local.PapanDao
 import com.example.data.local.PapanItemEntity
 import com.example.data.local.PapanPaletEntity
@@ -78,10 +80,13 @@ class AppRepository(
     private val penerimaanDao: PenerimaanDao,
     private val penjualanDao: PenjualanDao,
     private val galaranDao: GalaranDao,
-    private val papanDao: PapanDao
+    private val papanDao: PapanDao,
+    private val mdfTebalDao: MdfTebalDao? = null
 ) {
     val periodsFlow: Flow<List<SepekanPeriodEntity>> = supplierDao.observePeriods()
     val suppliersFlow: Flow<List<SupplierEntity>> = supplierDao.observeAllSuppliers()
+    val mdfTebalFlow: Flow<List<MdfTebalEntity>> =
+        mdfTebalDao?.observeAll() ?: kotlinx.coroutines.flow.flowOf(emptyList())
 
     fun observeNotasWithLogs(tglAwal: String, tglAkhir: String): Flow<List<NotaWithLogs>> {
         return combine(
@@ -154,29 +159,47 @@ class AppRepository(
     }
 
     /**
-     * Memuat daftar supplier terurut berdasarkan frekuensi pengiriman 1 tahun terakhir
-     * dan menyimpannya ke SQLite untuk dukungan scrolling bertahap per 7 baris.
+     * Memuat daftar supplier dari `bahan.suppliers` terurut berdasarkan frekuensi pengiriman
+     * 1 tahun terakhir (baik Kayu Log maupun MDF) dan menyimpannya ke SQLite.
      */
     suspend fun refreshSuppliers(): Result<List<SupplierEntity>> {
         val sql = """
-            select a.id_sup, b.name_ nama_sup, lpad(ifnull(b.code_, a.id_sup), 3, '0') kode_sup, a.lokasi, a.asal
-            from (
-               select a.id_sup, count(a.ID) jml, a.lokasi, a.asal
-               from (
-                  select id_sup, ID, lokasi, asal
-                  from produksi.kayu_masuk
-                  where tgl between adddate(curdate(), interval -1 year) and curdate()
-                  order by id_sup, ID desc
-               ) a
-               group by id_sup order by jml desc
-            ) a
-            left outer join bahan.suppliers b on b._id = a.id_sup
-            order by a.jml desc
+            select
+                b._id id_sup,
+                b.name_ nama_sup,
+                right(lpad(ifnull(b.code_, b._id), 3, '0'), 3) kode_sup,
+                coalesce(k.lokasi, '') lokasi,
+                coalesce(k.asal, '') asal,
+                (coalesce(k.jml, 0) + coalesce(m.jml, 0)) total_freq
+            from bahan.suppliers b
+            left outer join (
+                select id_sup, count(ID) jml, max(lokasi) lokasi, max(asal) asal
+                from produksi.kayu_masuk
+                where tgl between adddate(curdate(), interval -1 year) and curdate()
+                group by id_sup
+            ) k on k.id_sup = b._id
+            left outer join (
+                select id_sup, count(ID) jml
+                from produksi.mdf_masuk
+                where tgl_trima between adddate(curdate(), interval -1 year) and curdate()
+                group by id_sup
+            ) m on m.id_sup = b._id
+            order by total_freq desc, b.name_ asc
+            limit 500
         """.trimIndent()
 
-        val res = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql)
+        var res = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql)
+        if (res.isFailure || res.getOrDefault(emptyList()).isEmpty()) {
+            val fallbackSql = """
+                select _id id_sup, name_ nama_sup, right(lpad(ifnull(code_, _id), 3, '0'), 3) kode_sup
+                from bahan.suppliers
+                order by name_ asc
+                limit 500
+            """.trimIndent()
+            res = DatabaseHelpers.selQry(context, sessionDao, "bahan", fallbackSql)
+        }
         if (res.isSuccess) {
-            var list = res.getOrDefault(emptyList()).mapIndexedNotNull { idx, row ->
+            val list = res.getOrDefault(emptyList()).mapIndexedNotNull { idx, row ->
                 val id = row["id_sup"]?.trim()?.toLongOrNull() ?: return@mapIndexedNotNull null
                 SupplierEntity(
                     idSup = id,
@@ -187,28 +210,6 @@ class AppRepository(
                     frequencyRank = idx
                 )
             }
-            if (list.isEmpty()) {
-                val fallbackSql = """
-                    select _id id_sup, name_ nama_sup, lpad(ifnull(code_, _id), 3, '0') kode_sup
-                    from bahan.suppliers
-                    order by name_ asc
-                    limit 100
-                """.trimIndent()
-                val fallbackRes = DatabaseHelpers.selQry(context, sessionDao, "bahan", fallbackSql)
-                if (fallbackRes.isSuccess) {
-                    list = fallbackRes.getOrDefault(emptyList()).mapIndexedNotNull { idx, row ->
-                        val id = row["id_sup"]?.trim()?.toLongOrNull() ?: return@mapIndexedNotNull null
-                        SupplierEntity(
-                            idSup = id,
-                            namaSup = row["nama_sup"].orEmpty().ifBlank { "Supplier #$id" },
-                            kodeSup3Digit = row["kode_sup"].orEmpty().padStart(3, '0').takeLast(3),
-                            lastLokasi = "",
-                            lastAsal = "",
-                            frequencyRank = idx
-                        )
-                    }
-                }
-            }
             if (list.isNotEmpty()) {
                 supplierDao.replaceAllSuppliers(list)
                 return Result.success(list)
@@ -217,6 +218,46 @@ class AppRepository(
         val cached = supplierDao.getSuppliersPaged(limit = 50, offset = 0)
         return if (res.isFailure && cached.isEmpty()) {
             Result.failure(res.exceptionOrNull() ?: IllegalStateException("Gagal memuat daftar supplier."))
+        } else {
+            Result.success(cached)
+        }
+    }
+
+    /**
+     * Memuat katalog ketebalan & harga MDF dari `produksi.mdf_tebal` ke SQLite lokal
+     * untuk pemilihan item detail otomatis beserta harganya pada form Penerimaan MDF.
+     */
+    suspend fun refreshMdfTebalCatalog(): Result<List<MdfTebalEntity>> {
+        val sql = """
+            select
+                a.ID,
+                ifnull(a.nama, '') as nama,
+                coalesce(a.tebal, 0) as tebal,
+                coalesce(a.harga, 0) as harga
+            from produksi.mdf_tebal a
+            order by a.nama asc, a.tebal asc
+        """.trimIndent()
+
+        val res = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql)
+        if (res.isSuccess) {
+            val list = res.getOrDefault(emptyList()).mapNotNull { row ->
+                val id = row["ID"]?.trim()?.toLongOrNull() ?: return@mapNotNull null
+                val tebal = parseRemoteNumber(row["tebal"]) ?: 0.0
+                val rawNama = row["nama"]?.trim().orEmpty()
+                val nama = rawNama.ifBlank {
+                    if (tebal > 0.0) "MDF ${formatTrimmedDim(tebal)}mm" else "MDF #$id"
+                }
+                val harga = parseRemoteNumber(row["harga"]) ?: 0.0
+                MdfTebalEntity(id = id, nama = nama, tebal = tebal, harga = harga)
+            }
+            if (list.isNotEmpty()) {
+                mdfTebalDao?.replaceAll(list)
+                return Result.success(list)
+            }
+        }
+        val cached = mdfTebalDao?.getAll().orEmpty()
+        return if (res.isFailure && cached.isEmpty()) {
+            Result.failure(res.exceptionOrNull() ?: IllegalStateException("Gagal memuat katalog ketebalan MDF."))
         } else {
             Result.success(cached)
         }
@@ -1490,6 +1531,13 @@ class AppRepository(
                     jmlDetail = mappedDetails.size,
                     catatan = noteParts.joinToString(" • "),
                     operatorNama = "",
+                    idSup = row["id_sup"]?.trim()?.toLongOrNull(),
+                    invoiceNo = invo.takeIf { it != "0" }.orEmpty(),
+                    pinvNo = pinv.takeIf { it != "0" }.orEmpty(),
+                    shieldNo = shield.takeIf { it != "0" }.orEmpty(),
+                    truckNo = truck,
+                    sopirNama = sopir,
+                    merk = merk,
                     syncStatus = SyncStatus.SYNCED_LOCKED,
                     lastSyncError = null,
                     updatedAtMs = now
@@ -1514,6 +1562,49 @@ class AppRepository(
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    /**
+     * Menghitung nomor urut berikutnya dari cache/draf SQLite lokal untuk Penerimaan MDF.
+     */
+    suspend fun getLocalNextMdfSequenceNumber(
+        yearTwoDigits: String = AppHelpers.currentTwoDigitYear()
+    ): Int {
+        val yy = yearTwoDigits.filter { it.isDigit() }.padStart(2, '0').takeLast(2)
+        val localMax = penerimaanDao.getAllKodeDokumenByJenis(PenerimaanJenis.MDF_MASUK.key)
+            .mapNotNull { AppHelpers.extractMdfSequence(it, yy) }
+            .maxOrNull() ?: 0
+        return localMax + 1
+    }
+
+    /**
+     * Mengambil nomor urut berikutnya untuk Penerimaan MDF:
+     * memeriksa nilai maksimum kolom `nomer` dari `produksi.mdf_masuk` (MySQL) serta data lokal SQLite,
+     * lalu ditambah 1 (contoh: terakhir `MDF26000-039` -> `40` -> `040`).
+     */
+    suspend fun getNextMdfSequenceNumber(
+        yearTwoDigits: String = AppHelpers.currentTwoDigitYear()
+    ): Int {
+        val yy = yearTwoDigits.filter { it.isDigit() }.padStart(2, '0').takeLast(2)
+        val sql = """
+            select coalesce(max(cast(substring_index(nomer, '-', -1) as unsigned)), 0) as max_seq
+            from produksi.mdf_masuk
+            where nomer like concat('MDF', ?, '%-%')
+              and substring_index(nomer, '-', -1) regexp '^[0-9]+$'
+        """.trimIndent()
+        val serverMax = DatabaseHelpers.selQr(context, sessionDao, "produksi", sql, listOf(yy))
+            ?.trim()
+            ?.toIntOrNull() ?: 0
+        val localNext = getLocalNextMdfSequenceNumber(yy)
+        return maxOf(serverMax + 1, localNext, 1)
+    }
+
+    suspend fun generateNextMdfDocCode(
+        supplierThreeDigits: String = "000",
+        yearTwoDigits: String = AppHelpers.currentTwoDigitYear()
+    ): String {
+        val seq = getNextMdfSequenceNumber(yearTwoDigits)
+        return AppHelpers.buildMdfDocCode(yearTwoDigits, supplierThreeDigits, seq)
     }
 
     suspend fun refreshPenerimaanFromServer(
@@ -1803,7 +1894,12 @@ class AppRepository(
         val aggQty = if (cleanDetails.isNotEmpty()) cleanDetails.sumOf { it.qty } else item.jumlah
         val aggCbm = if (cleanDetails.isNotEmpty()) cleanDetails.sumOf { it.cbm } else item.totalCbm
         val aggNilai = if (cleanDetails.isNotEmpty()) cleanDetails.sumOf { it.subtotal } else item.nilaiRp
-        val aggSpec = if (item.spesifikasi.isNotBlank() && item.spesifikasi != "-") {
+        val aggSpec = if (item.jenisPenerimaan.equals(PenerimaanJenis.MDF_MASUK.key, ignoreCase = true) && cleanDetails.isNotEmpty()) {
+            cleanDetails.joinToString(" | ") { d ->
+                val q = if (d.qty == d.qty.toLong().toDouble()) d.qty.toLong().toString() else AppHelpers.formatDecimalId(d.qty, 0)
+                "$q ${d.namaBarang.replace("mm", "", ignoreCase = true).trim().replace(" ", "-")}"
+            }
+        } else if (item.spesifikasi.isNotBlank() && item.spesifikasi != "-") {
             item.spesifikasi
         } else if (cleanDetails.isNotEmpty()) {
             cleanDetails.take(2).joinToString(", ") { d ->
@@ -1811,6 +1907,25 @@ class AppRepository(
             }
         } else {
             "-"
+        }
+
+        val catatanComputed = if (
+            item.jenisPenerimaan.equals(PenerimaanJenis.MDF_MASUK.key, ignoreCase = true) &&
+            item.catatan.isBlank()
+        ) {
+            buildList {
+                if (item.merk.isNotBlank()) add("Merk: ${item.merk}")
+                val armada = listOfNotNull(
+                    item.truckNo.takeIf { it.isNotBlank() },
+                    item.sopirNama.takeIf { it.isNotBlank() }?.let { "($it)" }
+                ).joinToString(" ")
+                if (armada.isNotBlank()) add("Truk: $armada")
+                if (item.pinvNo.isNotBlank()) add("PINV: ${item.pinvNo}")
+                if (item.invoiceNo.isNotBlank()) add("INV: ${item.invoiceNo}")
+                if (item.shieldNo.isNotBlank()) add("Shield: ${item.shieldNo}")
+            }.joinToString(" • ")
+        } else {
+            item.catatan
         }
 
         val nextStatus = if (
@@ -1828,6 +1943,7 @@ class AppRepository(
             nilaiRp = aggNilai,
             totalCbm = (aggCbm * 1000.0).toLong() / 1000.0,
             jmlDetail = cleanDetails.size,
+            catatan = catatanComputed,
             syncStatus = nextStatus,
             lastSyncError = null,
             updatedAtMs = System.currentTimeMillis()
@@ -1856,6 +1972,162 @@ class AppRepository(
         else Result.failure(IllegalStateException("Dokumen penerimaan terkunci tidak dapat dihapus."))
     }
 
+    private suspend fun syncMdfMasukToMySql(
+        item: PenerimaanEntity,
+        details: List<PenerimaanDetailEntity>
+    ): Result<PenerimaanEntity> {
+        if (details.isEmpty()) {
+            return Result.failure(
+                IllegalStateException("Tambahkan minimal 1 ketebalan MDF terlebih dahulu sebelum mengirim data.")
+            )
+        }
+        val supId = item.idSup ?: 0L
+        if (supId <= 0L) {
+            return Result.failure(
+                IllegalStateException("Pilih Supplier MDF dari daftar supplier terlebih dahulu.")
+            )
+        }
+
+        val columnsRes = withContext(Dispatchers.IO) {
+            val openRes = DatabaseHelpers.openDB(context, sessionDao, "produksi")
+            val conn = openRes.connection
+                ?: return@withContext Result.failure<Pair<List<RemoteColumnMeta>, List<RemoteColumnMeta>>>(
+                    IllegalStateException(openRes.errorMessage ?: "Tidak dapat terhubung ke server perusahaan.")
+                )
+            try {
+                conn.use { c ->
+                    val mCols = readColumnsFromTable(c, "produksi", "mdf_masuk")
+                    val dCols = readColumnsFromTable(c, "produksi", "mdf_plus")
+                    Result.success(mCols to dCols)
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+        if (columnsRes.isFailure) {
+            val err = columnsRes.exceptionOrNull()?.message ?: "Tabel produksi.mdf_masuk / mdf_plus tidak dapat diakses."
+            penerimaanDao.upsert(item.copy(lastSyncError = err))
+            return Result.failure(IllegalStateException(err))
+        }
+
+        val (masterCols, detailCols) = columnsRes.getOrThrow()
+        if (masterCols.isEmpty() || detailCols.isEmpty()) {
+            val err = "Struktur kolom tabel produksi.mdf_masuk atau produksi.mdf_plus tidak ditemukan."
+            penerimaanDao.upsert(item.copy(lastSyncError = err))
+            return Result.failure(IllegalStateException(err))
+        }
+
+        val txResult = DatabaseHelpers.execTransaction(context, sessionDao, "produksi") { conn ->
+            val idCol = findRemoteColumn(masterCols, "ID", "id") ?: masterCols.firstOrNull { it.isAutoIncrement }
+            val nomerCol = findRemoteColumn(masterCols, "nomer", "kode", "no_nota")
+            val tglCol = findRemoteColumn(masterCols, "tgl_trima", "tgl_terima", "tgl_masuk", "tgl", "tanggal")
+            val supCol = findRemoteColumn(masterCols, "id_sup", "id_supplier", "sup_id")
+            val invoCol = findRemoteColumn(masterCols, "invo", "invoice")
+            val pinvCol = findRemoteColumn(masterCols, "pinv")
+            val shieldCol = findRemoteColumn(masterCols, "shield")
+            val truckCol = findRemoteColumn(masterCols, "truck", "kendaraan", "nopol")
+            val sopirCol = findRemoteColumn(masterCols, "sopir", "driver")
+            val merkCol = findRemoteColumn(masterCols, "merk", "kayu")
+
+            val insertPairs = linkedMapOf<String, Any?>()
+            var manualId: Long? = null
+            if (idCol != null && !idCol.isAutoIncrement) {
+                val nextId = conn.prepareStatement("SELECT COALESCE(MAX(${safeSqlIdent(idCol.name)}), 0) + 1 FROM produksi.mdf_masuk")
+                    .use { stmt -> stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 1L } }
+                insertPairs[idCol.name] = nextId
+                manualId = nextId
+            }
+
+            nomerCol?.let { insertPairs[it.name] = item.kodeDokumen }
+            tglCol?.let { insertPairs[it.name] = item.tanggal }
+            supCol?.let { insertPairs[it.name] = supId }
+            invoCol?.let { insertPairs[it.name] = item.invoiceNo }
+            pinvCol?.let { insertPairs[it.name] = item.pinvNo }
+            shieldCol?.let { insertPairs[it.name] = item.shieldNo }
+            truckCol?.let { insertPairs[it.name] = item.truckNo }
+            sopirCol?.let { insertPairs[it.name] = item.sopirNama }
+            merkCol?.let { insertPairs[it.name] = item.merk }
+
+            val colsSql = insertPairs.keys.joinToString(", ") { safeSqlIdent(it) }
+            val placeholdersSql = insertPairs.keys.joinToString(", ") { "?" }
+            val insertMasterSql = "INSERT INTO produksi.mdf_masuk ($colsSql) VALUES ($placeholdersSql)"
+            val generatedId = conn.prepareStatement(insertMasterSql, java.sql.Statement.RETURN_GENERATED_KEYS).use { stmt ->
+                DatabaseHelpers.bindParameters(stmt, insertPairs.values.toList())
+                stmt.executeUpdate()
+                stmt.generatedKeys.use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+            }
+            val savedMasterId = manualId ?: generatedId
+            if (savedMasterId <= 0L) {
+                throw IllegalStateException("ID master produksi.mdf_masuk gagal diperoleh setelah insert.")
+            }
+
+            val dIdCol = findRemoteColumn(detailCols, "ID", "id") ?: detailCols.firstOrNull { it.isAutoIncrement }
+            val dFkCol = findRemoteColumn(detailCols, "id_masuk", "id_master", "masuk_id")
+                ?: throw IllegalStateException("Kolom foreign key id_masuk tidak ditemukan pada produksi.mdf_plus.")
+            val dMdfCol = findRemoteColumn(detailCols, "id_mdf", "mdf_id", "id_tebal")
+                ?: throw IllegalStateException("Kolom id_mdf tidak ditemukan pada produksi.mdf_plus.")
+            val dQtyCol = findRemoteColumn(detailCols, "qty", "jml", "jumlah", "lembar")
+                ?: throw IllegalStateException("Kolom qty tidak ditemukan pada produksi.mdf_plus.")
+            val dHargaCol = findRemoteColumn(detailCols, "harga", "hrg")
+
+            var nextDetailId = dIdCol?.takeIf { !it.isAutoIncrement }?.let { dId ->
+                conn.prepareStatement("SELECT COALESCE(MAX(${safeSqlIdent(dId.name)}), 0) + 1 FROM produksi.mdf_plus")
+                    .use { s -> s.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 1L } }
+            } ?: 0L
+
+            for (detail in details) {
+                val idMdf = detail.kodeDetail.toLongOrNull() ?: detail.serverId ?: 0L
+                if (idMdf <= 0L) {
+                    throw IllegalStateException("ID ketebalan MDF tidak valid untuk item ${detail.namaBarang}.")
+                }
+                val dPairs = linkedMapOf<String, Any?>()
+                if (dIdCol != null && !dIdCol.isAutoIncrement) {
+                    dPairs[dIdCol.name] = nextDetailId++
+                }
+                dPairs[dFkCol.name] = savedMasterId
+                dPairs[dMdfCol.name] = idMdf
+                dPairs[dQtyCol.name] = detail.qty
+                dHargaCol?.let { dPairs[it.name] = detail.harga }
+
+                val dColsSql = dPairs.keys.joinToString(", ") { safeSqlIdent(it) }
+                val dPlaceholdersSql = dPairs.keys.joinToString(", ") { "?" }
+                conn.prepareStatement("INSERT INTO produksi.mdf_plus ($dColsSql) VALUES ($dPlaceholdersSql)").use { stmt ->
+                    DatabaseHelpers.bindParameters(stmt, dPairs.values.toList())
+                    stmt.executeUpdate()
+                }
+            }
+            savedMasterId
+        }
+
+        if (txResult.isFailure) {
+            val err = txResult.exceptionOrNull()?.localizedMessage ?: "Gagal mengirim Penerimaan MDF ke server."
+            penerimaanDao.upsert(item.copy(lastSyncError = err))
+            return Result.failure(IllegalStateException(err))
+        }
+
+        val serverId = txResult.getOrThrow().takeIf { it > 0L }
+        val locked = item.copy(
+            serverId = serverId ?: item.serverId,
+            syncStatus = SyncStatus.SYNCED_LOCKED,
+            lastSyncError = null,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        penerimaanDao.upsert(locked)
+        penerimaanDao.deleteDetailsForPenerimaan(locked.localId)
+        penerimaanDao.insertDetails(
+            details.map {
+                it.copy(
+                    localId = 0L,
+                    penerimaanLocalId = locked.localId,
+                    idMasterServer = locked.serverId,
+                    syncStatus = SyncStatus.SYNCED_LOCKED
+                )
+            }
+        )
+        return Result.success(locked)
+    }
+
     suspend fun syncPenerimaanToMySql(localId: Long): Result<PenerimaanEntity> {
         val item = penerimaanDao.getById(localId)
             ?: return Result.failure(IllegalArgumentException("Data penerimaan tidak ditemukan."))
@@ -1863,6 +2135,14 @@ class AppRepository(
             return Result.success(item)
         }
         val details = penerimaanDao.getDetailsForPenerimaan(localId)
+        if (item.jenisPenerimaan.equals(PenerimaanJenis.MDF_MASUK.key, ignoreCase = true)) {
+            if (item.supplierAtauBagian.isBlank() || item.tanggal.isBlank() || item.jumlah <= 0.0) {
+                return Result.failure(
+                    IllegalStateException("Lengkapi Tanggal, Supplier, dan minimal 1 ketebalan MDF (> 0) sebelum mengirim data.")
+                )
+            }
+            return syncMdfMasukToMySql(item, details)
+        }
         if (item.supplierAtauBagian.isBlank() || item.tanggal.isBlank() || item.jumlah <= 0.0) {
             return Result.failure(
                 IllegalStateException("Lengkapi Tanggal, Supplier / Bagian, dan Jumlah (> 0) sebelum mengirim data.")
@@ -2553,6 +2833,78 @@ class AppRepository(
         return@withContext Result.success(entries.size)
     }
 
+    suspend fun getLocalNextGalaranPaletNumber(): Int {
+        val localMax = galaranDao.getAllKodePalet()
+            .mapNotNull { AppHelpers.extractGalaranNumber(it) }
+            .maxOrNull() ?: 0
+        return localMax + 1
+    }
+
+    /**
+     * Mengambil nomor urut palet Galaran berikutnya (`"G" + (angka terakhir + 1)`)
+     * dari `produksi.papan_palet` menggunakan `REGEXP_REPLACE(kode, '[^0-9]+', '')` serta draf lokal SQLite.
+     */
+    suspend fun getNextGalaranPaletNumber(): Int {
+        val galaranSql = """
+            select cast(REGEXP_REPLACE(kode, '[^0-9]+', '') as unsigned) as angka
+            from produksi.papan_palet
+            where kayu = 'Galaran' or left(kode, 1) = 'G'
+            order by angka desc
+            limit 1
+        """.trimIndent()
+        var serverMax = DatabaseHelpers.selQr(context, sessionDao, "produksi", galaranSql)
+            ?.trim()
+            ?.toIntOrNull()
+        if (serverMax == null) {
+            val allPaletSql = """
+                select cast(REGEXP_REPLACE(kode, '[^0-9]+', '') as unsigned) as angka
+                from produksi.papan_palet
+                order by angka desc
+                limit 1
+            """.trimIndent()
+            serverMax = DatabaseHelpers.selQr(context, sessionDao, "produksi", allPaletSql)
+                ?.trim()
+                ?.toIntOrNull()
+        }
+        if (serverMax == null) {
+            val fallbackListSql = """
+                select kode
+                from produksi.papan_palet
+                where kayu = 'Galaran'
+                order by kode desc
+                limit 200
+            """.trimIndent()
+            val rows = DatabaseHelpers.selQry(context, sessionDao, "produksi", fallbackListSql)
+                .getOrDefault(emptyList())
+            serverMax = rows.mapNotNull { AppHelpers.extractGalaranNumber(it["kode"].orEmpty()) }.maxOrNull()
+        }
+        val localNext = getLocalNextGalaranPaletNumber()
+        return maxOf((serverMax ?: 0) + 1, localNext, 1)
+    }
+
+    /**
+     * Mengambil daftar nama Admin / Teli Galaran 8 bulan terakhir dari `produksi.papan_palet`
+     * digabung dengan histori lokal agar muncul saat pengguna mengetik pada ComboBox.
+     */
+    suspend fun fetchGalaranAdminSuggestions(): List<String> {
+        val sql = """
+            select distinct trim(admin) as admin
+            from produksi.papan_palet
+            where ifnull(admin, '') <> ''
+              and date(tgl_palet) >= date_add(curdate(), interval - 8 month)
+            order by admin
+        """.trimIndent()
+        val remoteAdmins = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql)
+            .getOrDefault(emptyList())
+            .mapNotNull { row -> row["admin"]?.trim()?.takeIf { it.isNotBlank() } }
+        val localAdmins = galaranDao.getDistinctAdmins()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        return (remoteAdmins + localAdmins)
+            .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
+    }
+
     suspend fun saveLocalGalaranPalet(
         paletInput: GalaranPaletEntity,
         itemsInput: List<GalaranItemEntity>
@@ -2602,7 +2954,7 @@ class AppRepository(
             item.copy(
                 localId = 0L,
                 paletLocalId = savedId,
-                kayu = "galaran",
+                kayu = "Galaran",
                 urutU1 = if (item.urutU1 > 0) item.urutU1 else idx + 1,
                 syncStatus = nextStatus
             )
@@ -2640,10 +2992,21 @@ class AppRepository(
         }
 
         val txResult = DatabaseHelpers.execTransaction(context, sessionDao, "produksi") { conn ->
-            val insertPaletSql = """
+            val paletCols = runCatching { readColumnsFromTable(conn, "produksi", "papan_palet") }
+                .getOrDefault(emptyList())
+            val hasKayuCol = paletCols.any { it.name.equals("kayu", ignoreCase = true) }
+
+            val insertPaletSql = if (hasKayuCol) {
+                """
+                insert into produksi.papan_palet(kode, tgl_palet, cbm, admin, kayu)
+                values (?, ?, ?, ?, ?)
+                """.trimIndent()
+            } else {
+                """
                 insert into produksi.papan_palet(kode, tgl_palet, cbm, admin)
                 values (?, ?, ?, ?)
-            """.trimIndent()
+                """.trimIndent()
+            }
             val generatedPaletId = conn.prepareStatement(
                 insertPaletSql,
                 java.sql.Statement.RETURN_GENERATED_KEYS
@@ -2652,6 +3015,9 @@ class AppRepository(
                 stmt.setString(2, palet.tglPalet)
                 stmt.setDouble(3, palet.totalCbm)
                 stmt.setString(4, palet.admin)
+                if (hasKayuCol) {
+                    stmt.setString(5, "Galaran")
+                }
                 stmt.executeUpdate()
                 stmt.generatedKeys.use { rs ->
                     if (rs.next()) rs.getLong(1) else 0L
@@ -2663,7 +3029,7 @@ class AppRepository(
 
             val insertItemSql = """
                 insert into produksi.papan_graji(id_palet, kode_papan, T, LA, LB, TA, TB, volum, harga, kayu, id_jual)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'galaran', 0)
+                values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Galaran', 0)
             """.trimIndent()
             conn.prepareStatement(insertItemSql).use { stmt ->
                 for (item in items) {

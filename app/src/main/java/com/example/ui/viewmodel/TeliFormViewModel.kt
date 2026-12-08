@@ -70,7 +70,8 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
         db.penerimaanDao(),
         db.penjualanDao(),
         db.galaranDao(),
-        db.papanDao()
+        db.papanDao(),
+        db.mdfTebalDao()
     )
 
     private val _uiState = MutableStateFlow(TeliFormUiState())

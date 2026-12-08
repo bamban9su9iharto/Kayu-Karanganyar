@@ -14,6 +14,8 @@ import android.webkit.WebViewClient
 import androidx.core.content.ContextCompat
 import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
+import com.example.data.local.PenerimaanDetailEntity
+import com.example.data.local.PenerimaanEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.DecimalFormat
@@ -127,6 +129,54 @@ object AppHelpers {
         val supPadded = supplierThreeDigits.filter { it.isDigit() }.padStart(3, '0').takeLast(3)
         val seqPadded = nextSequence.coerceAtLeast(1).toString().padStart(4, '0')
         return "TK${yearTwoDigits.takeLast(2)}$supPadded-$seqPadded"
+    }
+
+    /**
+     * Menghasilkan nomor dokumen Penerimaan MDF sesuai format resmi:
+     * "MDF" + 2 digit tahun + 3 digit kode supplier (`bahan.suppliers.code_`) + "-" + nomor urut (min 3 digit).
+     * Contoh: "MDF26787-040".
+     */
+    fun buildMdfDocCode(
+        yearTwoDigits: String,
+        supplierThreeDigits: String,
+        nextSequence: Int
+    ): String {
+        val yy = yearTwoDigits.filter { it.isDigit() }.padStart(2, '0').takeLast(2)
+        val sup3 = supplierThreeDigits.filter { it.isDigit() }.padStart(3, '0').takeLast(3)
+        val seqPadded = nextSequence.coerceAtLeast(1).toString().padStart(3, '0')
+        return "MDF$yy$sup3-$seqPadded"
+    }
+
+    /**
+     * Mengekstrak nomor urut integer di bagian akhir kode dokumen MDF (setelah `-`).
+     * Contoh: "MDF26000-039" -> 39, "MDF26787-040" -> 40.
+     */
+    fun extractMdfSequence(kodeDokumen: String, yearTwoDigits: String? = null): Int? {
+        val trimmed = kodeDokumen.trim().uppercase(Locale.ROOT)
+        if (!trimmed.startsWith("MDF")) return null
+        if (!yearTwoDigits.isNullOrBlank()) {
+            val yy = yearTwoDigits.filter { it.isDigit() }.padStart(2, '0').takeLast(2)
+            if (!trimmed.startsWith("MDF$yy")) return null
+        }
+        val dashIdx = trimmed.lastIndexOf('-')
+        if (dashIdx < 0 || dashIdx >= trimmed.lastIndex) return null
+        return trimmed.substring(dashIdx + 1).toIntOrNull()
+    }
+
+    /**
+     * Mengekstrak angka dari kode palet Galaran (menghapus karakter non-angka).
+     * Contoh: "G218" -> 218.
+     */
+    fun extractGalaranNumber(kodePalet: String): Int? {
+        val digits = kodePalet.replace(Regex("[^0-9]+"), "")
+        return digits.toIntOrNull()
+    }
+
+    /**
+     * Menghasilkan kode palet Galaran baru format "G" + nomor terakhir + 1 (contoh: "G219").
+     */
+    fun buildGalaranPaletCode(nextNumber: Int): String {
+        return "G${nextNumber.coerceAtLeast(1)}"
     }
 
     /**
@@ -360,6 +410,192 @@ object AppHelpers {
         triggerHtmlPrintJob(
             context = context,
             jobName = "Struk_${paperMm}mm_${nota.kodeNota}",
+            htmlContent = html,
+            mediaSize = media
+        )
+    }
+
+    private fun escapeHtml(raw: String): String = raw
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+
+    /**
+     * Menyusun teks struk thermal Penerimaan MDF (58mm = 32 kolom atau 80mm = 48 kolom).
+     */
+    fun buildMdfThermalReceiptText(
+        master: PenerimaanEntity,
+        details: List<PenerimaanDetailEntity>,
+        companyAddress: String,
+        paperChars: Int = 32
+    ): String {
+        val line = "-".repeat(paperChars)
+        return buildString {
+            appendLine("PT PIJAR SUKMA")
+            appendLine("PENERIMAAN MDF - KARANG ANYAR")
+            if (companyAddress.isNotBlank()) appendLine(companyAddress.take(paperChars))
+            appendLine(line)
+            appendLine("NO.DOC : ${master.kodeDokumen}")
+            appendLine("TGL    : ${master.tanggal}")
+            appendLine("SUP    : ${master.supplierAtauBagian.take(paperChars - 9)}")
+            if (master.invoiceNo.isNotBlank()) appendLine("INVOICE: ${master.invoiceNo}")
+            if (master.pinvNo.isNotBlank()) appendLine("PINV   : ${master.pinvNo}")
+            if (master.shieldNo.isNotBlank()) appendLine("SHIELD : ${master.shieldNo}")
+            if (master.merk.isNotBlank()) appendLine("MERK   : ${master.merk}")
+            if (master.truckNo.isNotBlank()) appendLine("TRUK   : ${master.truckNo}")
+            if (master.sopirNama.isNotBlank()) appendLine("SOPIR  : ${master.sopirNama}")
+            appendLine(line)
+            appendLine("NAMA MDF         JML     HARGA")
+            details.forEach { d ->
+                val qtyStr = if (d.qty == d.qty.toLong().toDouble()) {
+                    d.qty.toLong().toString()
+                } else {
+                    formatDecimalId(d.qty, 2)
+                }
+                val hargaStr = formatDecimalId(d.harga, 0)
+                appendLine("${d.namaBarang.take(15).padEnd(15)} ${qtyStr.padStart(5)} ${hargaStr.padStart(9)}")
+            }
+            appendLine(line)
+            val totalQtyStr = if (master.jumlah == master.jumlah.toLong().toDouble()) {
+                formatIntId(master.jumlah.toInt())
+            } else {
+                formatDecimalId(master.jumlah, 2)
+            }
+            appendLine("TOTAL MDF : $totalQtyStr ${master.satuan}")
+            appendLine("TOTAL RP  : ${formatRupiahId(master.nilaiRp)}")
+            appendLine(line)
+            appendLine("Status: ${statusLabel(master.syncStatus)}")
+            appendLine("\n\n")
+        }
+    }
+
+    /**
+     * Mencetak dokumen arsip resmi A4 Penerimaan MDF (PDF via Android PrintManager).
+     */
+    fun printMdfA4Document(
+        context: Context,
+        master: PenerimaanEntity,
+        details: List<PenerimaanDetailEntity>,
+        companyAddress: String
+    ) {
+        val htmlRows = details.mapIndexed { index, d ->
+            val qtyStr = if (d.qty == d.qty.toLong().toDouble()) {
+                formatIntId(d.qty.toInt())
+            } else {
+                formatDecimalId(d.qty, 2)
+            }
+            val sub = if (d.subtotal > 0.0) d.subtotal else (d.qty * d.harga)
+            """
+            <tr>
+              <td style="text-align:center;">${index + 1}</td>
+              <td>${escapeHtml(d.namaBarang)}</td>
+              <td style="text-align:right;font-family:monospace;">$qtyStr</td>
+              <td style="text-align:right;font-family:monospace;">${formatRupiahId(d.harga)}</td>
+              <td style="text-align:right;font-family:monospace;">${formatRupiahId(sub)}</td>
+            </tr>
+            """.trimIndent()
+        }.joinToString("\n")
+
+        val totalQtyStr = if (master.jumlah == master.jumlah.toLong().toDouble()) {
+            formatIntId(master.jumlah.toInt())
+        } else {
+            formatDecimalId(master.jumlah, 2)
+        }
+
+        val html = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta charset="utf-8"/>
+              <style>
+                body { font-family: sans-serif; color: #1c1c1e; padding: 24px; font-size: 12px; }
+                .banner { background: #3D6B09; color: #fff; padding: 10px 14px; border-radius: 6px; margin-bottom: 12px; }
+                .banner h1 { margin: 0; font-size: 16px; }
+                .sub { color: #555; margin-bottom: 14px; font-size: 11px; }
+                .grid-meta { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+                .grid-meta td { padding: 6px 8px; border: 1px solid #d1d1d6; vertical-align: top; }
+                table.items { width: 100%; border-collapse: collapse; }
+                table.items th { background: #FCE081; color: #193B2A; padding: 7px 8px; border: 1px solid #d1d1d6; text-align: left; }
+                table.items td { padding: 7px 8px; border: 1px solid #e5e5ea; }
+                table.items tr:nth-child(odd) td { background: #f8f9fa; }
+                .summary { margin-top: 16px; text-align: right; font-size: 14px; font-weight: bold; }
+              </style>
+            </head>
+            <body>
+              <div class="banner">
+                <h1>PENERIMAAN MDF DARI ${escapeHtml(master.supplierAtauBagian.uppercase())} • TGL ${escapeHtml(master.tanggal)}</h1>
+              </div>
+              <div class="sub">MDF - KARANG ANYAR • ${escapeHtml(companyAddress)}</div>
+              <table class="grid-meta">
+                <tr>
+                  <td><b>No. Dokumen:</b> ${escapeHtml(master.kodeDokumen)}</td>
+                  <td><b>Tanggal Nota:</b> ${escapeHtml(master.tanggal)}</td>
+                  <td><b>Status:</b> ${statusLabel(master.syncStatus)}</td>
+                </tr>
+                <tr>
+                  <td><b>Supplier:</b> ${escapeHtml(master.supplierAtauBagian)}</td>
+                  <td><b>Invoice:</b> ${escapeHtml(master.invoiceNo.ifBlank { "-" })}</td>
+                  <td><b>PINV / Shield:</b> ${escapeHtml(master.pinvNo.ifBlank { "-" })} / ${escapeHtml(master.shieldNo.ifBlank { "-" })}</td>
+                </tr>
+                <tr>
+                  <td><b>No. Kendaraan:</b> ${escapeHtml(master.truckNo.ifBlank { "-" })}</td>
+                  <td><b>Supir:</b> ${escapeHtml(master.sopirNama.ifBlank { "-" })}</td>
+                  <td><b>Merk:</b> ${escapeHtml(master.merk.ifBlank { "-" })}</td>
+                </tr>
+              </table>
+              <table class="items">
+                <thead>
+                  <tr>
+                    <th style="width:40px;text-align:center;">No</th>
+                    <th>NAMA MDF</th>
+                    <th style="text-align:right;">JUMLAH</th>
+                    <th style="text-align:right;">HARGA</th>
+                    <th style="text-align:right;">SUBTOTAL</th>
+                  </tr>
+                </thead>
+                <tbody>$htmlRows</tbody>
+              </table>
+              <div class="summary">
+                Total Jumlah: $totalQtyStr ${escapeHtml(master.satuan)} &nbsp;|&nbsp; Total Rupiah: ${formatRupiahId(master.nilaiRp)}
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+
+        triggerHtmlPrintJob(
+            context = context,
+            jobName = "MDF_A4_${master.kodeDokumen}",
+            htmlContent = html,
+            mediaSize = PrintAttributes.MediaSize.ISO_A4
+        )
+    }
+
+    /**
+     * Mencetak struk thermal Penerimaan MDF melalui layanan Print Android (58mm atau 80mm).
+     */
+    fun printMdfThermalViaSystem(
+        context: Context,
+        master: PenerimaanEntity,
+        details: List<PenerimaanDetailEntity>,
+        companyAddress: String,
+        paperMm: Int
+    ) {
+        val chars = if (paperMm >= 80) 48 else 32
+        val text = buildMdfThermalReceiptText(master, details, companyAddress, chars)
+        val escaped = escapeHtml(text)
+        val html = """
+            <!DOCTYPE html>
+            <html><body style="font-family:monospace;font-size:10px;white-space:pre;">$escaped</body></html>
+        """.trimIndent()
+        val media = if (paperMm >= 80) {
+            PrintAttributes.MediaSize.ISO_C7
+        } else {
+            PrintAttributes.MediaSize.ISO_C8
+        }
+        triggerHtmlPrintJob(
+            context = context,
+            jobName = "MDF_Struk_${paperMm}mm_${master.kodeDokumen}",
             htmlContent = html,
             mediaSize = media
         )

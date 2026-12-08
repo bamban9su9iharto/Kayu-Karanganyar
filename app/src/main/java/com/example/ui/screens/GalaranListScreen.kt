@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,6 +23,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.ArrowDropUp
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Refresh
@@ -38,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,10 +49,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.GalaranItemEntity
 import com.example.data.local.GalaranPaletEntity
 import com.example.data.local.SepekanPeriodEntity
@@ -76,9 +84,12 @@ fun GalaranListScreen(
     periods: List<SepekanPeriodEntity>,
     selectedPeriod: SepekanPeriodEntity?,
     paletsWithItems: List<GalaranPaletWithItems>,
+    nextGalaranNumber: Int = 1,
+    adminOptions: List<String> = emptyList(),
     isRefreshing: Boolean,
     onSelectPeriod: (SepekanPeriodEntity) -> Unit,
     onRefresh: () -> Unit,
+    onRefreshSupport: () -> Unit = {},
     onSyncAllReady: () -> Unit,
     onSavePalet: (GalaranPaletEntity, List<GalaranItemEntity>, Boolean) -> Unit,
     onDeletePalet: (Long) -> Unit,
@@ -90,6 +101,16 @@ fun GalaranListScreen(
     var periodMenuExpanded by remember { mutableStateOf(false) }
     var activeDialogEntry by remember { mutableStateOf<GalaranPaletWithItems?>(null) }
     var showFormDialog by remember { mutableStateOf(false) }
+
+    val localMaxGalaranNum = remember(paletsWithItems) {
+        paletsWithItems.mapNotNull { AppHelpers.extractGalaranNumber(it.palet.kodePalet) }.maxOrNull() ?: 0
+    }
+    val resolvedNextGalaranNum = maxOf(nextGalaranNumber, localMaxGalaranNum + 1, 1)
+    val mergedAdminOptions = remember(adminOptions, paletsWithItems) {
+        (adminOptions + paletsWithItems.mapNotNull { it.palet.admin.trim().takeIf { a -> a.isNotBlank() } })
+            .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
+    }
 
     Column(
         modifier = Modifier
@@ -161,6 +182,7 @@ fun GalaranListScreen(
                         }
                         Button(
                             onClick = {
+                                onRefreshSupport()
                                 activeDialogEntry = null
                                 showFormDialog = true
                             },
@@ -214,6 +236,7 @@ fun GalaranListScreen(
                             }
                             Button(
                                 onClick = {
+                                    onRefreshSupport()
                                     activeDialogEntry = null
                                     showFormDialog = true
                                 },
@@ -249,6 +272,8 @@ fun GalaranListScreen(
         GalaranPaletDialog(
             session = session,
             existingEntry = activeDialogEntry,
+            nextGalaranNumber = resolvedNextGalaranNum,
+            adminOptions = mergedAdminOptions,
             onSave = { palet, items, syncNow ->
                 onSavePalet(palet, items, syncNow)
                 showFormDialog = false
@@ -271,6 +296,8 @@ fun GalaranListScreen(
 private fun GalaranPaletDialog(
     session: ActiveUserSession,
     existingEntry: GalaranPaletWithItems?,
+    nextGalaranNumber: Int = 1,
+    adminOptions: List<String> = emptyList(),
     onSave: (GalaranPaletEntity, List<GalaranItemEntity>, Boolean) -> Unit,
     onDelete: (Long) -> Unit,
     onDismiss: () -> Unit
@@ -279,15 +306,29 @@ private fun GalaranPaletDialog(
     val existingPalet = existingEntry?.palet
     val isLocked = existingPalet?.syncStatus == SyncStatus.SYNCED_LOCKED
 
+    var hasEditedKodeManually by remember(existingPalet) { mutableStateOf(false) }
     val defaultKode = remember(existingPalet) {
-        existingPalet?.kodePalet ?: "GL${AppHelpers.currentTwoDigitYear()}-${System.currentTimeMillis() % 10000}"
+        existingPalet?.kodePalet ?: AppHelpers.buildGalaranPaletCode(nextGalaranNumber)
     }
     var kodePalet by remember(existingPalet) { mutableStateOf(defaultKode) }
+    LaunchedEffect(existingPalet, nextGalaranNumber) {
+        if (existingPalet == null && !hasEditedKodeManually) {
+            kodePalet = AppHelpers.buildGalaranPaletCode(nextGalaranNumber)
+        }
+    }
     var tglPalet by remember(existingPalet) {
         mutableStateOf(existingPalet?.tglPalet ?: AppHelpers.todayIsoDate())
     }
-    var admin by remember(existingPalet) {
-        mutableStateOf(existingPalet?.admin?.ifBlank { null } ?: session.nama.ifBlank { session.userName })
+    val initialAdmin = remember(existingPalet, session) {
+        existingPalet?.admin?.ifBlank { null } ?: session.nama.ifBlank { session.userName }
+    }
+    var admin by remember(existingPalet) { mutableStateOf(initialAdmin) }
+    var adminExpanded by remember(existingPalet) { mutableStateOf(false) }
+    var filterAdminByQuery by remember(existingPalet) { mutableStateOf(false) }
+    val filteredAdminOptions = remember(admin, adminOptions, filterAdminByQuery) {
+        val q = admin.trim()
+        if (!filterAdminByQuery || q.isBlank()) adminOptions
+        else adminOptions.filter { it.contains(q, ignoreCase = true) }
     }
 
     val draftItems = remember(existingEntry) {
@@ -324,6 +365,8 @@ private fun GalaranPaletDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth(0.95f),
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -346,36 +389,205 @@ private fun GalaranPaletDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 320.dp)
+                    .heightIn(max = 460.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
-                    value = kodePalet,
-                    onValueChange = { if (!isLocked) kodePalet = it },
-                    readOnly = isLocked,
-                    label = { Text("Kode Palet (*)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("galaran_form_kode_input")
-                )
-                OutlinedTextField(
-                    value = tglPalet,
-                    onValueChange = { if (!isLocked) tglPalet = it },
-                    readOnly = isLocked,
-                    label = { Text("Tanggal Palet (yyyy-MM-dd) (*)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("galaran_form_tgl_input")
-                )
-                OutlinedTextField(
-                    value = admin,
-                    onValueChange = { if (!isLocked) admin = it },
-                    readOnly = isLocked,
-                    label = { Text("Admin / Teli") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("galaran_form_admin_input")
-                )
+                if (isLocked) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, ext.hairlineDivider.copy(alpha = 0.6f), MaterialTheme.shapes.small)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Kode Palet", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                                    Text(
+                                        text = kodePalet.ifBlank { "-" },
+                                        style = TabularNumberStyle.copy(fontWeight = FontWeight.Bold, fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Tanggal Palet", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                                    Text(
+                                        text = tglPalet.ifBlank { "-" },
+                                        style = TabularNumberStyle.copy(fontWeight = FontWeight.Medium, fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Admin / Teli", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                                    Text(
+                                        text = admin.ifBlank { "-" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Total", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                                    Text(
+                                        text = "${draftItems.size} Pcs • ${AppHelpers.formatDecimalId(draftItems.sumOf { it.cbm }, 3)} m³",
+                                        style = TabularNumberStyle.copy(fontWeight = FontWeight.Bold, fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                                        color = ext.teakAmber,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = kodePalet,
+                            onValueChange = {
+                                hasEditedKodeManually = true
+                                kodePalet = it
+                            },
+                            label = { Text("Kode Palet (*)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("galaran_form_kode_input")
+                        )
+                        OutlinedTextField(
+                            value = tglPalet,
+                            onValueChange = { tglPalet = it },
+                            label = { Text("Tanggal (*)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("galaran_form_tgl_input")
+                        )
+                    }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = admin,
+                                onValueChange = {
+                                    admin = it
+                                    filterAdminByQuery = true
+                                    adminExpanded = true
+                                },
+                                label = { Text("Admin / Teli") },
+                                placeholder = { Text("Ketik atau pilih admin...") },
+                                singleLine = true,
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = {
+                                            filterAdminByQuery = false
+                                            adminExpanded = !adminExpanded
+                                        },
+                                        modifier = Modifier.testTag("galaran_admin_dropdown_toggle")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (adminExpanded) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
+                                            contentDescription = "Daftar Admin Galaran"
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onFocusChanged { focusState ->
+                                        if (focusState.isFocused) {
+                                            filterAdminByQuery = admin.isNotBlank() && admin != initialAdmin
+                                            adminExpanded = true
+                                        }
+                                    }
+                                    .testTag("galaran_form_admin_input")
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                    MaterialTheme.shapes.small
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "Kayu",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                                    )
+                                    Text(
+                                        text = "Galaran",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                        }
+                        if (adminExpanded && filteredAdminOptions.isNotEmpty()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = MaterialTheme.shapes.small,
+                                shadowElevation = 3.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 3.dp)
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                        MaterialTheme.shapes.small
+                                    )
+                                    .testTag("galaran_admin_dropdown_list")
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 150.dp)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
+                                    filteredAdminOptions.forEachIndexed { idx, option ->
+                                        if (idx > 0) {
+                                            HorizontalDivider(color = ext.hairlineDivider.copy(alpha = 0.5f))
+                                        }
+                                        Text(
+                                            text = option,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    admin = option
+                                                    adminExpanded = false
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
-                HorizontalDivider()
                 Text(
                     text = "Detail Galaran (${draftItems.size} Pcs • ${AppHelpers.formatDecimalId(draftItems.sumOf { it.cbm }, 3)} m³)",
                     style = MaterialTheme.typography.labelLarge,
@@ -421,11 +633,11 @@ private fun GalaranPaletDialog(
                                     draftItems.add(
                                         GalaranItemEntity(
                                             paletLocalId = existingPalet?.localId ?: 0L,
-                                            kodePapan = "${kodePalet.trim().ifBlank { defaultKode }}$nextIdx",
+                                            kodePapan = "${nextIdx}${kodePalet.trim().ifBlank { defaultKode }}",
                                             ukuran = newUkuran.trim().ifBlank { "-" },
                                             cbm = parsedCbm,
                                             hargaRibuan = parsedHarga,
-                                            kayu = "galaran",
+                                            kayu = "Galaran",
                                             urutU1 = nextIdx
                                         )
                                     )
@@ -438,38 +650,109 @@ private fun GalaranPaletDialog(
                     }
                 }
 
-                draftItems.forEachIndexed { idx, item ->
-                    Surface(
-                        color = if (idx % 2 == 0) ext.zebraEven else ext.zebraOdd,
-                        shape = MaterialTheme.shapes.small,
+                // Tabel Detail Galaran rapat seperti Detail Penerimaan MDF
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, ext.hairlineDivider, MaterialTheme.shapes.small)
+                        .testTag("galaran_detail_table")
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, ext.hairlineDivider.copy(alpha = 0.5f), MaterialTheme.shapes.small)
+                            .background(ext.teakAmber.copy(alpha = 0.24f))
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "KODE",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(0.95f)
+                        )
+                        Text(
+                            text = "UKURAN",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1.15f)
+                        )
+                        Text(
+                            text = "CBM",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(0.75f)
+                        )
+                        Text(
+                            text = "HARGA",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(0.75f)
+                        )
+                        if (!isLocked) {
+                            Spacer(modifier = Modifier.width(32.dp))
+                        }
+                    }
+                    if (draftItems.isEmpty()) {
+                        Text(
+                            text = "Belum ada detail item galaran.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.textSecondary,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    } else {
+                        draftItems.forEachIndexed { idx, item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (idx % 2 == 0) ext.zebraEven else ext.zebraOdd)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = "${item.kodePapan} • ${item.ukuran}",
-                                    style = TabularNumberStyle.copy(fontWeight = FontWeight.SemiBold)
+                                    text = item.kodePapan,
+                                    style = TabularNumberStyle.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = MaterialTheme.typography.bodySmall.fontSize
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(0.95f)
                                 )
                                 Text(
-                                    text = "${AppHelpers.formatDecimalId(item.cbm, 3)} m³ • Harga ${AppHelpers.formatIntId(item.hargaRibuan.toInt())}k",
-                                    style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-                                    color = ext.textSecondary
+                                    text = item.ukuran.ifBlank { "-" },
+                                    style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1.15f)
                                 )
-                            }
-                            if (!isLocked) {
-                                IconButton(
-                                    onClick = { draftItems.removeAt(idx) },
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Hapus item", tint = ext.systemRed)
+                                Text(
+                                    text = AppHelpers.formatDecimalId(item.cbm, 3),
+                                    style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(0.75f)
+                                )
+                                Text(
+                                    text = "${AppHelpers.formatIntId(item.hargaRibuan.toInt())}k",
+                                    style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(0.75f)
+                                )
+                                if (!isLocked) {
+                                    IconButton(
+                                        onClick = { draftItems.removeAt(idx) },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Delete,
+                                            contentDescription = "Hapus item",
+                                            tint = ext.systemRed,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

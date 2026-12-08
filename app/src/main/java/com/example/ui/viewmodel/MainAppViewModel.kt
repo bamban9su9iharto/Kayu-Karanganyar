@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
 import com.example.data.local.GalaranItemEntity
 import com.example.data.local.GalaranPaletEntity
+import com.example.data.local.MdfTebalEntity
 import com.example.data.local.PapanItemEntity
 import com.example.data.local.PapanPaletEntity
 import com.example.data.local.PapanSubType
@@ -16,6 +17,7 @@ import com.example.data.local.PenjualanEntity
 import com.example.data.local.PenjualanJenis
 import com.example.data.local.SepekanPeriodEntity
 import com.example.data.local.SessionAndConfigEntity
+import com.example.data.local.SupplierEntity
 import com.example.data.local.SyncStatus
 import com.example.data.repository.ActiveUserSession
 import com.example.data.repository.AppRepository
@@ -77,7 +79,8 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         db.penerimaanDao(),
         db.penjualanDao(),
         db.galaranDao(),
-        db.papanDao()
+        db.papanDao(),
+        db.mdfTebalDao()
     )
 
     val sessionState: StateFlow<ActiveUserSession> = authRepository.activeSessionFlow
@@ -112,6 +115,15 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
 
     val periodsState: StateFlow<List<SepekanPeriodEntity>> = appRepository.periodsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val suppliersState: StateFlow<List<SupplierEntity>> = appRepository.suppliersFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val mdfTebalState: StateFlow<List<MdfTebalEntity>> = appRepository.mdfTebalFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _nextMdfSequence = MutableStateFlow(1)
+    val nextMdfSequence: StateFlow<Int> = _nextMdfSequence.asStateFlow()
 
     private val _selectedPeriod = MutableStateFlow<SepekanPeriodEntity?>(null)
     val selectedPeriod: StateFlow<SepekanPeriodEntity?> = _selectedPeriod.asStateFlow()
@@ -159,6 +171,12 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _nextGalaranNumber = MutableStateFlow(1)
+    val nextGalaranNumber: StateFlow<Int> = _nextGalaranNumber.asStateFlow()
+
+    private val _galaranAdminOptions = MutableStateFlow<List<String>>(emptyList())
+    val galaranAdminOptions: StateFlow<List<String>> = _galaranAdminOptions.asStateFlow()
 
     private val _selectedPapanType = MutableStateFlow(PapanSubType.BASAH)
     val selectedPapanType: StateFlow<PapanSubType> = _selectedPapanType.asStateFlow()
@@ -426,6 +444,14 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
 
     fun openPenerimaanModule(jenisPenerimaan: String) {
         _activePenerimaanJenis.value = jenisPenerimaan
+        if (jenisPenerimaan.equals(PenerimaanJenis.MDF_MASUK.key, ignoreCase = true)) {
+            viewModelScope.launch {
+                _nextMdfSequence.value = appRepository.getLocalNextMdfSequenceNumber()
+                appRepository.refreshSuppliers()
+                appRepository.refreshMdfTebalCatalog()
+                _nextMdfSequence.value = appRepository.getNextMdfSequenceNumber()
+            }
+        }
         refreshPenerimaan(jenisPenerimaan)
     }
 
@@ -435,12 +461,25 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         refreshPenerimaan(jenisPenerimaan)
     }
 
+    fun refreshMdfSupportData() {
+        viewModelScope.launch {
+            _nextMdfSequence.value = maxOf(_nextMdfSequence.value, appRepository.getLocalNextMdfSequenceNumber())
+            appRepository.refreshSuppliers()
+            appRepository.refreshMdfTebalCatalog()
+            _nextMdfSequence.value = appRepository.getNextMdfSequenceNumber()
+        }
+    }
+
     fun refreshPenerimaan(jenisPenerimaan: String) {
         _activePenerimaanJenis.value = jenisPenerimaan
         penerimaanRefreshJob?.cancel()
         penerimaanRefreshJob = viewModelScope.launch {
             _isRefreshingPenerimaan.value = true
             try {
+                if (jenisPenerimaan.equals(PenerimaanJenis.MDF_MASUK.key, ignoreCase = true)) {
+                    _nextMdfSequence.value = maxOf(_nextMdfSequence.value, appRepository.getLocalNextMdfSequenceNumber())
+                    appRepository.refreshMdfTebalCatalog()
+                }
                 var period = _selectedPeriod.value
                 if (period == null || periodsState.value.isEmpty()) {
                     val periodRes = appRepository.refreshSepekanPeriods()
@@ -455,6 +494,9 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                     tglAwal = period?.tglAwal.orEmpty(),
                     tglAkhir = period?.tglAkhir.orEmpty()
                 )
+                if (jenisPenerimaan.equals(PenerimaanJenis.MDF_MASUK.key, ignoreCase = true)) {
+                    _nextMdfSequence.value = appRepository.getNextMdfSequenceNumber()
+                }
                 if (res.isSuccess) {
                     val info = res.getOrThrow()
                     if (!info.tableMatched) {
@@ -479,6 +521,9 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     ) {
         viewModelScope.launch {
             val res = appRepository.savePenerimaan(item, details)
+            if (item.jenisPenerimaan.equals(PenerimaanJenis.MDF_MASUK.key, ignoreCase = true)) {
+                _nextMdfSequence.value = appRepository.getNextMdfSequenceNumber()
+            }
             _statusBanner.value = if (res.isSuccess) {
                 val saved = res.getOrThrow()
                 if (saved.syncStatus == SyncStatus.READY_TO_SYNC) {
@@ -500,6 +545,9 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
             _isRefreshingPenerimaan.value = true
             _connectionState.value = authRepository.probeConnection()
             val res = appRepository.lockPenerimaanAfterServerCheck(item, details)
+            if (item.jenisPenerimaan.equals(PenerimaanJenis.MDF_MASUK.key, ignoreCase = true)) {
+                _nextMdfSequence.value = appRepository.getNextMdfSequenceNumber()
+            }
             _statusBanner.value = if (res.isSuccess) {
                 "Dokumen ${item.kodeDokumen} berhasil dikirim ke server & terkunci."
             } else {
@@ -514,6 +562,9 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
             _isRefreshingPenerimaan.value = true
             _connectionState.value = authRepository.probeConnection()
             val (ok, fail) = appRepository.syncAllReadyPenerimaan(jenisPenerimaan)
+            if (jenisPenerimaan.equals(PenerimaanJenis.MDF_MASUK.key, ignoreCase = true)) {
+                _nextMdfSequence.value = appRepository.getNextMdfSequenceNumber()
+            }
             _statusBanner.value = when {
                 ok == 0 && fail == 0 -> "Semua dokumen penerimaan lengkap sudah terkirim dan terkunci."
                 fail == 0 -> "$ok dokumen penerimaan berhasil dikirim ke server & dikunci."
@@ -526,6 +577,9 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     fun deletePenerimaan(localId: Long) {
         viewModelScope.launch {
             val res = appRepository.deletePenerimaan(localId)
+            if (_activePenerimaanJenis.value.equals(PenerimaanJenis.MDF_MASUK.key, ignoreCase = true)) {
+                _nextMdfSequence.value = appRepository.getNextMdfSequenceNumber()
+            }
             _statusBanner.value = if (res.isSuccess) {
                 "Dokumen penerimaan lokal berhasil dihapus."
             } else {
@@ -643,6 +697,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     // --- Penerimaan Galaran (`produksi.papan_graji` + `produksi.papan_palet`) ---
 
     fun openGalaranModule() {
+        refreshGalaranSupportData()
         refreshGalaranList()
     }
 
@@ -651,11 +706,23 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         refreshGalaranList()
     }
 
+    fun refreshGalaranSupportData() {
+        viewModelScope.launch {
+            _nextGalaranNumber.value = maxOf(_nextGalaranNumber.value, appRepository.getLocalNextGalaranPaletNumber())
+            val admins = appRepository.fetchGalaranAdminSuggestions()
+            if (admins.isNotEmpty()) {
+                _galaranAdminOptions.value = admins
+            }
+            _nextGalaranNumber.value = appRepository.getNextGalaranPaletNumber()
+        }
+    }
+
     fun refreshGalaranList() {
         galaranRefreshJob?.cancel()
         galaranRefreshJob = viewModelScope.launch {
             _isRefreshingGalaran.value = true
             try {
+                _nextGalaranNumber.value = maxOf(_nextGalaranNumber.value, appRepository.getLocalNextGalaranPaletNumber())
                 var period = _selectedPeriod.value
                 if (period == null || periodsState.value.isEmpty()) {
                     val periodRes = appRepository.refreshSepekanPeriods()
@@ -675,6 +742,11 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                         _statusBanner.value = "Menampilkan data galaran yang tersimpan di perangkat."
                     }
                 }
+                val admins = appRepository.fetchGalaranAdminSuggestions()
+                if (admins.isNotEmpty()) {
+                    _galaranAdminOptions.value = admins
+                }
+                _nextGalaranNumber.value = appRepository.getNextGalaranPaletNumber()
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (_: Throwable) {
@@ -714,6 +786,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                     "Palet ${saved.kodePalet} tersimpan sebagai draf."
                 }
             }
+            refreshGalaranSupportData()
         }
     }
 
@@ -727,6 +800,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 fail == 0 -> "$ok palet galaran berhasil dikirim ke server & dikunci."
                 else -> "$ok palet galaran terkirim & terkunci, $fail palet masih tersimpan aman di perangkat."
             }
+            refreshGalaranSupportData()
             _isRefreshingGalaran.value = false
         }
     }
@@ -739,6 +813,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 res.exceptionOrNull()?.message
             }
+            refreshGalaranSupportData()
         }
     }
 

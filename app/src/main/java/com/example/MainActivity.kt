@@ -245,6 +245,9 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     val penerimaanItems by mainVm.penerimaanListState.collectAsStateWithLifecycle()
                                     val isRefreshingPenerimaan by mainVm.isRefreshingPenerimaan.collectAsStateWithLifecycle()
+                                    val suppliers by mainVm.suppliersState.collectAsStateWithLifecycle()
+                                    val mdfTebalOptions by mainVm.mdfTebalState.collectAsStateWithLifecycle()
+                                    val nextMdfSequence by mainVm.nextMdfSequence.collectAsStateWithLifecycle()
 
                                     LaunchedEffect(jenis) {
                                         mainVm.openPenerimaanModule(jenis)
@@ -258,9 +261,14 @@ class MainActivity : ComponentActivity() {
                                         periods = periods,
                                         selectedPeriod = selectedPeriod,
                                         items = penerimaanItems,
+                                        suppliers = suppliers,
+                                        mdfTebalOptions = mdfTebalOptions,
+                                        nextMdfSequence = nextMdfSequence,
+                                        companyAddress = config.alamatPerusahaan,
                                         isRefreshing = isRefreshingPenerimaan,
                                         onSelectPeriod = { period -> mainVm.selectPeriodForPenerimaan(period, jenis) },
                                         onRefresh = { mainVm.refreshPenerimaan(jenis) },
+                                        onRefreshMdfSupport = mainVm::refreshMdfSupportData,
                                         onSyncAllReady = { mainVm.syncAllReadyPenerimaan(jenis) },
                                         onSaveItem = { master, details -> mainVm.savePenerimaan(master, details) },
                                         onLockItem = { master, details -> mainVm.lockPenerimaanOnline(master, details) },
@@ -302,6 +310,8 @@ class MainActivity : ComponentActivity() {
                             composable(AppRoutes.ROUTE_GALARAN_LIST) {
                                 val galaranWithItems by mainVm.galaranWithItemsState.collectAsStateWithLifecycle()
                                 val isRefreshingGalaran by mainVm.isRefreshingGalaran.collectAsStateWithLifecycle()
+                                val nextGalaranNumber by mainVm.nextGalaranNumber.collectAsStateWithLifecycle()
+                                val galaranAdminOptions by mainVm.galaranAdminOptions.collectAsStateWithLifecycle()
 
                                 LaunchedEffect(Unit) {
                                     mainVm.openGalaranModule()
@@ -313,9 +323,12 @@ class MainActivity : ComponentActivity() {
                                     periods = periods,
                                     selectedPeriod = selectedPeriod,
                                     paletsWithItems = galaranWithItems,
+                                    nextGalaranNumber = nextGalaranNumber,
+                                    adminOptions = galaranAdminOptions,
                                     isRefreshing = isRefreshingGalaran,
                                     onSelectPeriod = mainVm::selectPeriodForGalaran,
                                     onRefresh = mainVm::refreshGalaranList,
+                                    onRefreshSupport = mainVm::refreshGalaranSupportData,
                                     onSyncAllReady = mainVm::syncAllReadyGalaran,
                                     onSavePalet = mainVm::saveGalaranPalet,
                                     onDeletePalet = mainVm::deleteGalaranPalet,

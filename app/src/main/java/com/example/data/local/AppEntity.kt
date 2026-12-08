@@ -162,9 +162,27 @@ data class PenerimaanEntity(
     val jmlDetail: Int = 0, // Jumlah baris detail item
     val catatan: String = "",
     val operatorNama: String = "",
+    val idSup: Long? = null, // bahan.suppliers._id (khususnya untuk produksi.mdf_masuk)
+    val invoiceNo: String = "", // produksi.mdf_masuk.invo
+    val pinvNo: String = "", // produksi.mdf_masuk.pinv
+    val shieldNo: String = "", // produksi.mdf_masuk.shield
+    val truckNo: String = "", // produksi.mdf_masuk.truck
+    val sopirNama: String = "", // produksi.mdf_masuk.sopir
+    val merk: String = "", // produksi.mdf_masuk.merk
     val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT,
     val lastSyncError: String? = null,
     val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Katalog ketebalan & harga MDF dari `produksi.mdf_tebal`.
+ */
+@Entity(tableName = "mdf_tebal")
+data class MdfTebalEntity(
+    @PrimaryKey val id: Long,
+    val nama: String,
+    val tebal: Double = 0.0,
+    val harga: Double = 0.0
 )
 
 /**
@@ -301,7 +319,7 @@ data class GalaranItemEntity(
     val hargaRibuan: Double = 0.0, // round(a.harga/1000)
     val ukuran: String = "", // p_jadi x l_jadi x t_jadi
     val cbm: Double = 0.0, // round(a.volum, 3)
-    val kayu: String = "galaran", // a.kayu
+    val kayu: String = "Galaran", // a.kayu
     val urutU1: Int = 0, // round(replace(a.kode_papan, b.kode, ""))
     val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT
 )

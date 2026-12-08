@@ -7,13 +7,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
@@ -21,6 +25,7 @@ import com.example.data.local.GalaranItemEntity
 import com.example.data.local.GalaranPaletEntity
 import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
+import com.example.data.local.MdfTebalEntity
 import com.example.data.local.PapanItemEntity
 import com.example.data.local.PapanPaletEntity
 import com.example.data.local.PapanSubType
@@ -30,6 +35,7 @@ import com.example.data.local.PenerimaanJenis
 import com.example.data.local.PenjualanEntity
 import com.example.data.local.PenjualanJenis
 import com.example.data.local.SepekanPeriodEntity
+import com.example.data.local.SupplierEntity
 import com.example.data.local.SyncStatus
 import com.example.data.repository.ActiveUserSession
 import com.example.data.repository.GalaranPaletWithItems
@@ -432,31 +438,64 @@ class ExampleRobolectricTest {
             localId = 1L,
             serverId = 201L,
             jenisPenerimaan = PenerimaanJenis.MDF_MASUK.key,
-            kodeDokumen = "MDF26787-038",
+            kodeDokumen = "MDF26000-039",
             tanggal = "2026-12-02",
-            supplierAtauBagian = "PT Panel Makmur (787)",
-            spesifikasi = "MDF Plain 12mm (244×122×1.2)",
-            jumlah = 80.0,
+            supplierAtauBagian = "CV Rejeki Jaya Makmur Abadi 787",
+            spesifikasi = "300 E2-6 | 200 E2-9",
+            jumlah = 500.0,
             satuan = "Lembar",
-            nilaiRp = 12_400_000.0,
-            totalCbm = 2.858,
-            jmlDetail = 1,
+            nilaiRp = 42_500_000.0,
+            totalCbm = 0.0,
+            jmlDetail = 2,
+            idSup = 20260000000091L,
+            invoiceNo = "RJMA/SJ-2200020498",
+            truckNo = "H 9525 PG",
             syncStatus = SyncStatus.SYNCED_LOCKED
         )
         val details = listOf(
             PenerimaanDetailEntity(
                 localId = 1L,
                 penerimaanLocalId = 1L,
-                namaBarang = "MDF Plain 12mm",
-                ukuran = "244×122×1.2",
-                qty = 80.0,
+                kodeDetail = "11",
+                namaBarang = "E2 6mm",
+                ukuran = "Ketebalan 6mm",
+                qty = 300.0,
                 satuan = "Lembar",
-                cbm = 2.858,
-                harga = 155_000.0,
-                subtotal = 12_400_000.0,
+                cbm = 0.0,
+                harga = 75_000.0,
+                subtotal = 22_500_000.0,
+                syncStatus = SyncStatus.SYNCED_LOCKED
+            ),
+            PenerimaanDetailEntity(
+                localId = 2L,
+                penerimaanLocalId = 1L,
+                kodeDetail = "12",
+                namaBarang = "E2 9mm",
+                ukuran = "Ketebalan 9mm",
+                qty = 200.0,
+                satuan = "Lembar",
+                cbm = 0.0,
+                harga = 100_000.0,
+                subtotal = 20_000_000.0,
                 syncStatus = SyncStatus.SYNCED_LOCKED
             )
         )
+        val suppliers = listOf(
+            SupplierEntity(
+                idSup = 20260000000091L,
+                namaSup = "CV Rejeki Jaya Makmur Abadi",
+                kodeSup3Digit = "787",
+                lastLokasi = "KARANG ANYAR",
+                lastAsal = "JAWA TENGAH",
+                frequencyRank = 1
+            )
+        )
+        val mdfTebalOptions = listOf(
+            MdfTebalEntity(id = 11L, nama = "E2 6mm", tebal = 6.0, harga = 75_000.0),
+            MdfTebalEntity(id = 12L, nama = "E2 9mm", tebal = 9.0, harga = 100_000.0)
+        )
+        var savedMaster: PenerimaanEntity? = null
+        var savedDetails: List<PenerimaanDetailEntity> = emptyList()
 
         composeTestRule.setContent {
             KayuKaranganyarTheme {
@@ -471,11 +510,16 @@ class ExampleRobolectricTest {
                     periods = listOf(period),
                     selectedPeriod = period,
                     items = listOf(PenerimaanWithDetails(item, details)),
+                    suppliers = suppliers,
+                    mdfTebalOptions = mdfTebalOptions,
                     isRefreshing = false,
                     onSelectPeriod = {},
                     onRefresh = {},
                     onSyncAllReady = {},
-                    onSaveItem = { _, _ -> },
+                    onSaveItem = { m, d ->
+                        savedMaster = m
+                        savedDetails = d
+                    },
                     onLockItem = { _, _ -> },
                     onDeleteItem = {},
                     onHomeClick = {},
@@ -486,14 +530,73 @@ class ExampleRobolectricTest {
 
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("PENERIMAAN MDF BULAN DESEMBER 2026").assertIsDisplayed()
-        composeTestRule.onNodeWithText("2026-12-02 • PT Panel Makmur (787)").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Total MDF: 80 Lembar • MDF Plain 12mm (244×122×1.2)").assertIsDisplayed()
-        composeTestRule.onNodeWithText("• MDF Plain 12mm (244×122×1.2)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("2026-12-02 • CV Rejeki Jaya Makmur Abadi 787").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Total MDF: 500 Lembar • 300 E2-6 | 200 E2-9").assertIsDisplayed()
+        composeTestRule.onNodeWithText("• E2 6mm (Ketebalan 6mm)").assertIsDisplayed()
         composeTestRule.onNodeWithTag("penerimaan_op_list").assertIsDisplayed()
+
+        // Buka popup detail terkunci dan pastikan rincian + tombol Cetak muncul
         composeTestRule.onNodeWithTag("penerimaan_op_card_1").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("RJMA/SJ-2200020498").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("H 9525 PG").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_mdf_detail_table").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_mdf_print_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("penerimaan_mdf_print_a4_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_mdf_print_close_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("penerimaan_form_close_button").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
+
+        // Buka + Tambah MDF: default no.dokumen terakhir (MDF26000-039) + 1 -> MDF26000-040
+        // Lalu pilih supplier 20260000000091 (kode 787) -> berubah jadi MDF26787-040
+        composeTestRule.onNodeWithTag("penerimaan_op_add_button").performClick()
+        composeTestRule.waitForIdle()
+        val yy = com.example.helpers.AppHelpers.currentTwoDigitYear()
+        composeTestRule.onNodeWithTag("penerimaan_form_kode_input").assertTextContains("MDF${yy}000-040")
+        composeTestRule.onNodeWithTag("penerimaan_mdf_pick_supplier_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("CV Rejeki Jaya Makmur Abadi (787)").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("penerimaan_form_kode_input").assertTextContains("MDF${yy}787-040")
+        composeTestRule.onNodeWithTag("penerimaan_mdf_detail_qty_input").performScrollTo().performTextInput("150")
+        composeTestRule.onNodeWithTag("penerimaan_mdf_add_detail_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("penerimaan_form_save_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(20260000000091L, savedMaster?.idSup)
+        assertEquals("MDF${yy}787-040", savedMaster?.kodeDokumen)
+        assertEquals(150.0, savedMaster?.jumlah ?: 0.0, 0.01)
+        assertEquals(11_250_000.0, savedMaster?.nilaiRp ?: 0.0, 0.01)
+        assertEquals(1, savedDetails.size)
+        assertEquals(75_000.0, savedDetails.first().harga, 0.01)
+    }
+
+    @Test
+    fun appHelpers_mdfDocCode_parsesAndIncrementsCorrectly() {
+        assertEquals(39, com.example.helpers.AppHelpers.extractMdfSequence("MDF26000-039", "26"))
+        assertEquals(null, com.example.helpers.AppHelpers.extractMdfSequence("MDF25000-039", "26"))
+        assertEquals("MDF26000-040", com.example.helpers.AppHelpers.buildMdfDocCode("26", "000", 40))
+        assertEquals("MDF26787-040", com.example.helpers.AppHelpers.buildMdfDocCode("26", "787", 40))
+    }
+
+    @Test
+    fun mdfTebalDao_replaceAllAndObserve_returnsOrderedCatalog() = runBlocking {
+        val dao = db.mdfTebalDao()
+        dao.replaceAll(
+            listOf(
+                MdfTebalEntity(id = 3L, nama = "E2 15mm", tebal = 15.0, harga = 160_000.0),
+                MdfTebalEntity(id = 1L, nama = "E2 6mm", tebal = 6.0, harga = 75_000.0),
+                MdfTebalEntity(id = 2L, nama = "E2 9mm", tebal = 9.0, harga = 100_000.0)
+            )
+        )
+        val rows = dao.getAll()
+        assertEquals(3, rows.size)
+        assertEquals("E2 15mm", rows[0].nama)
+        assertEquals("E2 6mm", rows[1].nama)
+        assertEquals(100_000.0, rows[2].harga, 0.01)
     }
 
     @Test
@@ -669,14 +772,14 @@ class ExampleRobolectricTest {
         val palet = GalaranPaletEntity(
             localId = 1L,
             serverId = 901L,
-            kodePalet = "GL2611-01",
+            kodePalet = "G218",
             tglPalet = "2026-11-26",
             bulan = "NOVEMBER",
             wk = 48,
             wik = "48",
             wln = "11",
             hariLabel = "26/11 Kamis",
-            admin = "Afid",
+            admin = "Khamid dan Nurul",
             jmlPcs = 1,
             totalCbm = 0.042,
             syncStatus = SyncStatus.SYNCED_LOCKED
@@ -685,16 +788,17 @@ class ExampleRobolectricTest {
             GalaranItemEntity(
                 localId = 1L,
                 paletLocalId = 1L,
-                kodePapan = "GL2611-011",
+                kodePapan = "1G218",
                 ukuran = "120×12×2",
                 cbm = 0.042,
                 hargaRibuan = 2500.0,
-                kayu = "galaran",
+                kayu = "Galaran",
                 urutU1 = 1,
                 syncStatus = SyncStatus.SYNCED_LOCKED
             )
         )
-        var savedCalled = false
+        var savedPalet: GalaranPaletEntity? = null
+        var savedItems: List<GalaranItemEntity> = emptyList()
 
         composeTestRule.setContent {
             KayuKaranganyarTheme {
@@ -712,11 +816,15 @@ class ExampleRobolectricTest {
                     periods = listOf(period),
                     selectedPeriod = period,
                     paletsWithItems = listOf(GalaranPaletWithItems(palet, items)),
+                    adminOptions = listOf("Khamid dan Nurul", "Suyono"),
                     isRefreshing = false,
                     onSelectPeriod = {},
                     onRefresh = {},
                     onSyncAllReady = {},
-                    onSavePalet = { _, _, _ -> savedCalled = true },
+                    onSavePalet = { p, itms, _ ->
+                        savedPalet = p
+                        savedItems = itms
+                    },
                     onDeletePalet = {},
                     onHomeClick = {},
                     onLogoutClick = {}
@@ -728,21 +836,39 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("DAFTAR GALARAN BULAN NOVEMBER 2026").assertIsDisplayed()
         composeTestRule.onNodeWithTag("has_galaran_grid").assertIsDisplayed()
 
-        // Tap palet terkunci -> buka dialog detail lalu tutup
+        // Tap palet terkunci -> buka dialog detail rapat seperti MDF lalu tutup
         composeTestRule.onNodeWithTag("galaran_palet_card_1").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("galaran_detail_table").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("galaran_form_close_button").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
 
-        // Tap +Penerimaan -> tambah item galaran dan simpan draf lokal
+        // Tap +Penerimaan -> default kode = "G" + (218 + 1) = "G219", combobox admin muncul & bisa tulis manual
         composeTestRule.onNodeWithTag("galaran_add_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("galaran_form_add_item_button").performClick()
+        composeTestRule.onNodeWithTag("galaran_form_kode_input").assertTextContains("G219")
+        composeTestRule.onNodeWithTag("galaran_admin_dropdown_toggle").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("galaran_admin_dropdown_list").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Khamid dan Nurul").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("galaran_form_admin_input").assertTextContains("Khamid dan Nurul")
+        composeTestRule.onNodeWithTag("galaran_form_admin_input").performTextReplacement("FICO OKTAPRIYANTO")
+        composeTestRule.onNodeWithTag("galaran_form_add_item_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("galaran_form_save_button").performClick()
         composeTestRule.waitForIdle()
 
-        assertTrue(savedCalled)
+        assertEquals("G219", savedPalet?.kodePalet)
+        assertEquals("FICO OKTAPRIYANTO", savedPalet?.admin)
+        assertEquals(1, savedItems.size)
+        assertEquals("Galaran", savedItems.first().kayu)
+    }
+
+    @Test
+    fun appHelpers_galaranCode_extractsAndBuildsCorrectly() {
+        assertEquals(218, com.example.helpers.AppHelpers.extractGalaranNumber("G218"))
+        assertEquals("G219", com.example.helpers.AppHelpers.buildGalaranPaletCode(219))
     }
 
     @Test
@@ -938,19 +1064,21 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         assertEquals("Desember 2026", selectedPeriod.wulan)
 
-        // Tap palet terkunci -> buka dialog detail lalu tutup
+        // Tap palet terkunci -> buka dialog detail rapat lalu tutup
         composeTestRule.onNodeWithTag("has_papan_grid")
             .performScrollToNode(hasTestTag("papan_palet_card_1"))
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("papan_palet_card_1").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("papan_detail_table").assertIsDisplayed()
         composeTestRule.onNodeWithTag("papan_form_close_button").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
 
-        // Tap +Penerimaan -> tambah item papan dan simpan draf lokal
+        // Tap +Penerimaan -> tambah item papan pada tabel rapat dan simpan draf lokal
         composeTestRule.onNodeWithTag("papan_add_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("papan_form_add_item_button").performClick()
+        composeTestRule.onNodeWithTag("papan_detail_table").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("papan_form_add_item_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("papan_form_save_button").performClick()
         composeTestRule.waitForIdle()
