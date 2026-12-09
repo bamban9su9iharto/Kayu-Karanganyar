@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.OvenDetailEntity
+import com.example.data.local.OvenMasterEntity
 import com.example.data.local.SepekanPeriodEntity
 import com.example.data.repository.ActiveUserSession
 import com.example.data.repository.OvenWithDetails
@@ -844,3 +845,149 @@ private fun OvenDetailDialog(
         }
     )
 }
+
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Preview Oven Kayu Screen",
+    showBackground = true,
+    showSystemUi = true
+)
+@Composable
+private fun OvenListScreenPreview() {
+    val samplePeriod = SepekanPeriodEntity(
+        wulan = "November 2026",
+        tglAwal = "2026-11-01",
+        tglAkhir = "2026-11-30",
+        sortOrder = 0
+    )
+    val sampleBundle = OvenWithDetails(
+        master = OvenMasterEntity(
+            localId = 1L,
+            idOven = 412L,
+            tgl = "2026-11-26",
+            hariRaw = "Kamis, 26/11\r 2026 Week 48",
+            hariLabel = "26/11 Kamis • Week 48",
+            weekNumber = 48,
+            nota = "OV-2611-08",
+            admin = "Budi Oven",
+            ket = "OVEN OV-2611-08 Budi Oven",
+            uNota = "OVEN0000000412",
+            detailNota = "⬇️ Kode Palet PP2611-01 2Pcs 0.096 m3",
+            uItem = 2.5,
+            jml = 2.0,
+            cbm = 0.096,
+            aKey = "412Bayur",
+            tbsh = 4,
+            hargaTotal = 640000.0
+        ),
+        details = listOf(
+            OvenDetailEntity(
+                localId = 1L,
+                ovenLocalId = 1L,
+                idOven = 412L,
+                idPalet = 801L,
+                kode = "PP2611-01",
+                kodePapan = "PP2611-011",
+                detailNota = "⬇️ Kode Palet PP2611-01 2Pcs 0.096 m3",
+                aKey = "1Bayur",
+                tValue = 2.5,
+                la = 20.0,
+                lb = 20.0,
+                ta = 2.5,
+                tb = 2.5,
+                volum = 0.048,
+                sttp = "OVEN",
+                kayu = "Bayur",
+                harga = 320000.0,
+                ukuran = "200×20×2.5"
+            ),
+            OvenDetailEntity(
+                localId = 2L,
+                ovenLocalId = 1L,
+                idOven = 412L,
+                idPalet = 801L,
+                kode = "PP2611-01",
+                kodePapan = "PP2611-012",
+                detailNota = "⬇️ Kode Palet PP2611-01 2Pcs 0.096 m3",
+                aKey = "2Bayur",
+                tValue = 2.5,
+                la = 20.0,
+                lb = 20.0,
+                ta = 2.5,
+                tb = 2.5,
+                volum = 0.048,
+                sttp = "OVEN",
+                kayu = "Bayur",
+                harga = 320000.0,
+                ukuran = "200×20×2.5"
+            )
+        )
+    )
+    com.example.ui.theme.KayuKaranganyarTheme {
+        OvenListScreen(
+            session = ActiveUserSession(
+                isLoggedIn = true,
+                nama = "Budi Oven",
+                nik = "OV01",
+                permPenerimaan = true
+            ),
+            connectionState = DatabaseHelpers.ConnectionProbeResult(
+                routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                detailMessage = "Jaringan Kantor"
+            ),
+            periods = listOf(samplePeriod),
+            selectedPeriod = samplePeriod,
+            ovenItems = listOf(sampleBundle),
+            isRefreshing = false,
+            onSelectPeriod = {},
+            onRefresh = {},
+            onHomeClick = {},
+            onLogoutClick = {}
+        )
+    }
+}
+
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Preview Dialog Detail Oven",
+    showBackground = true
+)
+@Composable
+private fun OvenDetailDialogPreview() {
+    val sampleBundle = OvenWithDetails(
+        master = OvenMasterEntity(
+            localId = 1L,
+            idOven = 412L,
+            tgl = "2026-11-26",
+            hariLabel = "26/11 Kamis • Week 48",
+            weekNumber = 48,
+            nota = "OV-2611-08",
+            admin = "Budi Oven",
+            ket = "OVEN OV-2611-08 Budi Oven",
+            uNota = "OVEN0000000412",
+            detailNota = "⬇️ Kode Palet PP2611-01 2Pcs 0.096 m3",
+            jml = 2.0,
+            cbm = 0.096,
+            hargaTotal = 640000.0
+        ),
+        details = listOf(
+            OvenDetailEntity(
+                localId = 1L,
+                ovenLocalId = 1L,
+                idOven = 412L,
+                idPalet = 801L,
+                kode = "PP2611-01",
+                kodePapan = "PP2611-011",
+                volum = 0.048,
+                kayu = "Bayur",
+                harga = 320000.0,
+                ukuran = "200×20×2.5"
+            )
+        )
+    )
+    com.example.ui.theme.KayuKaranganyarTheme {
+        OvenDetailDialog(
+            bundle = sampleBundle,
+            onDismiss = {}
+        )
+    }
+}
+
