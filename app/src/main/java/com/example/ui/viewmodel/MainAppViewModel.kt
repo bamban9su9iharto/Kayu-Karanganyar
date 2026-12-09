@@ -19,6 +19,7 @@ import com.example.data.local.SepekanPeriodEntity
 import com.example.data.local.SessionAndConfigEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SyncStatus
+import com.example.data.local.TimberKayuFilter
 import com.example.data.repository.ActiveUserSession
 import com.example.data.repository.AppRepository
 import com.example.data.repository.AuthAndSettingsRepository
@@ -128,15 +129,22 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     private val _selectedPeriod = MutableStateFlow<SepekanPeriodEntity?>(null)
     val selectedPeriod: StateFlow<SepekanPeriodEntity?> = _selectedPeriod.asStateFlow()
 
+    private val _selectedTimberKayuType = MutableStateFlow(TimberKayuFilter.BAYUR)
+    val selectedTimberKayuType: StateFlow<TimberKayuFilter> = _selectedTimberKayuType.asStateFlow()
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    val notasWithLogsState: StateFlow<List<NotaWithLogs>> = _selectedPeriod
-        .flatMapLatest { period ->
-            appRepository.observeNotasWithLogs(
-                tglAwal = period?.tglAwal.orEmpty(),
-                tglAkhir = period?.tglAkhir.orEmpty()
-            )
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val notasWithLogsState: StateFlow<List<NotaWithLogs>> = combine(
+        _selectedPeriod,
+        _selectedTimberKayuType
+    ) { period, kayuFilter ->
+        period to kayuFilter
+    }.flatMapLatest { (period, kayuFilter) ->
+        appRepository.observeNotasWithLogs(
+            tglAwal = period?.tglAwal.orEmpty(),
+            tglAkhir = period?.tglAkhir.orEmpty(),
+            kayuFilter = kayuFilter
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _activePenerimaanJenis = MutableStateFlow(PenerimaanJenis.MDF_MASUK.key)
 
@@ -385,8 +393,14 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         }
         appRepository.refreshSuppliers()
         _selectedPeriod.value?.let { p ->
-            appRepository.refreshTimberListFromServer(p.tglAwal, p.tglAkhir)
+            appRepository.refreshTimberListFromServer(p.tglAwal, p.tglAkhir, _selectedTimberKayuType.value)
         }
+    }
+
+    fun selectTimberKayuType(type: TimberKayuFilter) {
+        if (_selectedTimberKayuType.value == type) return
+        _selectedTimberKayuType.value = type
+        refreshTimberList()
     }
 
     fun selectPeriod(period: SepekanPeriodEntity) {
@@ -411,7 +425,11 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 }
                 val activePeriod = period
                 if (activePeriod != null) {
-                    val res = appRepository.refreshTimberListFromServer(activePeriod.tglAwal, activePeriod.tglAkhir)
+                    val res = appRepository.refreshTimberListFromServer(
+                        tglAwal = activePeriod.tglAwal,
+                        tglAkhir = activePeriod.tglAkhir,
+                        kayuFilter = _selectedTimberKayuType.value
+                    )
                     if (res.isFailure) {
                         _statusBanner.value = "Menampilkan data yang tersimpan di perangkat."
                     }

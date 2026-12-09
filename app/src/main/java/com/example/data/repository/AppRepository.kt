@@ -25,6 +25,7 @@ import com.example.data.local.SupplierDao
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SyncStatus
 import com.example.data.local.TimberDao
+import com.example.data.local.TimberKayuFilter
 import com.example.helpers.AppHelpers
 import com.example.helpers.DatabaseHelpers
 import kotlinx.coroutines.Dispatchers
@@ -88,20 +89,50 @@ class AppRepository(
     val mdfTebalFlow: Flow<List<MdfTebalEntity>> =
         mdfTebalDao?.observeAll() ?: kotlinx.coroutines.flow.flowOf(emptyList())
 
-    fun observeNotasWithLogs(tglAwal: String, tglAkhir: String): Flow<List<NotaWithLogs>> {
+    fun observeNotasWithLogs(
+        tglAwal: String,
+        tglAkhir: String,
+        kayuFilter: TimberKayuFilter? = null
+    ): Flow<List<NotaWithLogs>> {
         return combine(
             timberDao.observeNotasInRange(tglAwal, tglAkhir),
             timberDao.observeAllLogs()
         ) { notas, allLogs ->
             val grouped = allLogs.groupBy { it.notaLocalId }
-            notas.map { nota ->
-                val logsForNota = grouped[nota.localId].orEmpty().sortedWith(
+            notas.mapNotNull { nota ->
+                val allNotaLogs = grouped[nota.localId].orEmpty().sortedWith(
                     compareBy<KayuLogEntity> { it.kayu }
                         .thenBy { if (it.tipeLog == "A10") 1 else 0 }
                         .thenBy { it.tipeLog }
                         .thenBy { it.localId }
                 )
-                NotaWithLogs(nota = nota, logs = logsForNota)
+                if (kayuFilter == null) {
+                    NotaWithLogs(nota = nota, logs = allNotaLogs)
+                } else {
+                    val filteredLogs = allNotaLogs.filter { kayuFilter.matches(it.kayu) }
+                    when {
+                        filteredLogs.isEmpty() -> {
+                            if (allNotaLogs.isEmpty() && nota.syncStatus != SyncStatus.SYNCED_LOCKED) {
+                                NotaWithLogs(nota = nota, logs = emptyList())
+                            } else {
+                                null
+                            }
+                        }
+                        filteredLogs.size == allNotaLogs.size && filteredLogs.size == nota.jmlPcs -> {
+                            NotaWithLogs(nota = nota, logs = filteredLogs)
+                        }
+                        else -> {
+                            NotaWithLogs(
+                                nota = nota.copy(
+                                    jmlPcs = filteredLogs.size,
+                                    totalCbm = filteredLogs.sumOf { it.cbmLog },
+                                    totalRp = filteredLogs.sumOf { it.rpBeli }
+                                ),
+                                logs = filteredLogs
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -293,7 +324,12 @@ class AppRepository(
      * Mengunduh daftar kayu log periode terpilih dari MySQL dan menyimpannya ke SQLite
      * dengan status `SYNCED_LOCKED` (karena berasal dari arsip server pusat).
      */
-    suspend fun refreshTimberListFromServer(tglAwal: String, tglAkhir: String): Result<Int> {
+    suspend fun refreshTimberListFromServer(
+        tglAwal: String,
+        tglAkhir: String,
+        kayuFilter: TimberKayuFilter? = null
+    ): Result<Int> {
+        val kayuWhereClause = kayuFilter?.let { "\n            and ${it.sqlCondition("a.kayu")}" }.orEmpty()
         val sql = """
             select concat(c.bulan, ' ', c.tahun) wulan,
                    c.w53,
@@ -323,7 +359,7 @@ class AppRepository(
             left outer join produksi.kayu_masuk b on b.id = a.id_masuk
             left outer join produksi.sepekan c on c.tgl = b.tgl
             left outer join bahan.suppliers d on d._id = b.id_sup
-            where b.tgl between ? and ?
+            where b.tgl between ? and ?$kayuWhereClause
             order by b.tgl desc, nota, a.id_masuk, nama_sup, a.kayu, if(a.tipe_log='A10',1,0), a.tipe_log
         """.trimIndent()
 
@@ -378,28 +414,41 @@ class AppRepository(
 
             // Ganti detail lokal untuk nota server yang sudah tersinkron agar sesuai database pusat
             val existingLogs = timberDao.getLogsForNota(notaLocalId)
-            if (existingLogs.isEmpty() || existingLogs.size != detailRows.size) {
-                val mappedLogs = detailRows.map { r ->
-                    KayuLogEntity(
-                        serverId = r["id_log"]?.toLongOrNull(),
-                        notaLocalId = notaLocalId,
-                        idMasukServer = serverId,
-                        kodeLog = r["kode_log"].orEmpty(),
-                        nomerBarcode = r["nomer"].orEmpty(),
-                        kayu = r["kayu"].orEmpty(),
-                        tipeLog = r["tipe_log"].orEmpty(),
-                        panjang = r["P"]?.toDoubleOrNull() ?: 0.0,
-                        diameter = r["D"]?.toDoubleOrNull() ?: 0.0,
-                        cbmLog = r["cbm_log"]?.toDoubleOrNull() ?: 0.0,
-                        rpBeli = r["rp_beli"]?.toDoubleOrNull() ?: 0.0,
-                        syncStatus = SyncStatus.SYNCED_LOCKED
-                    )
+            val mappedLogs = detailRows.map { r ->
+                KayuLogEntity(
+                    serverId = r["id_log"]?.toLongOrNull(),
+                    notaLocalId = notaLocalId,
+                    idMasukServer = serverId,
+                    kodeLog = r["kode_log"].orEmpty(),
+                    nomerBarcode = r["nomer"].orEmpty(),
+                    kayu = r["kayu"].orEmpty(),
+                    tipeLog = r["tipe_log"].orEmpty(),
+                    panjang = r["P"]?.toDoubleOrNull() ?: 0.0,
+                    diameter = r["D"]?.toDoubleOrNull() ?: 0.0,
+                    cbmLog = r["cbm_log"]?.toDoubleOrNull() ?: 0.0,
+                    rpBeli = r["rp_beli"]?.toDoubleOrNull() ?: 0.0,
+                    syncStatus = SyncStatus.SYNCED_LOCKED
+                )
+            }
+            if (kayuFilter == null) {
+                if (existingLogs.isEmpty() || existingLogs.size != detailRows.size) {
+                    if (mappedLogs.isNotEmpty()) {
+                        if (existingLogs.isNotEmpty()) {
+                            timberDao.deleteAllLogsForNota(notaLocalId)
+                        }
+                        timberDao.insertLogs(mappedLogs)
+                    }
                 }
-                if (mappedLogs.isNotEmpty()) {
+            } else {
+                val preservedOtherLogs = existingLogs.filter { !kayuFilter.matches(it.kayu) }
+                val currentScopedLogs = existingLogs.filter { kayuFilter.matches(it.kayu) }
+                val serverIdsChanged = currentScopedLogs.map { it.serverId } != mappedLogs.map { it.serverId }
+                if (mappedLogs.isNotEmpty() && (currentScopedLogs.size != mappedLogs.size || serverIdsChanged)) {
+                    val merged = preservedOtherLogs.map { it.copy(localId = 0L, notaLocalId = notaLocalId) } + mappedLogs
                     if (existingLogs.isNotEmpty()) {
                         timberDao.deleteAllLogsForNota(notaLocalId)
                     }
-                    timberDao.insertLogs(mappedLogs)
+                    timberDao.insertLogs(merged)
                 }
             }
         }

@@ -91,6 +91,7 @@ class MainActivity : ComponentActivity() {
                 val statusBanner by mainVm.statusBanner.collectAsStateWithLifecycle()
                 val periods by mainVm.periodsState.collectAsStateWithLifecycle()
                 val selectedPeriod by mainVm.selectedPeriod.collectAsStateWithLifecycle()
+                val selectedTimberKayuType by mainVm.selectedTimberKayuType.collectAsStateWithLifecycle()
                 val notasWithLogs by mainVm.notasWithLogsState.collectAsStateWithLifecycle()
                 val isRefreshing by mainVm.isRefreshingList.collectAsStateWithLifecycle()
 
@@ -228,16 +229,22 @@ class MainActivity : ComponentActivity() {
                                         connectionState = connectionState,
                                         periods = periods,
                                         selectedPeriod = selectedPeriod,
+                                        selectedKayuType = selectedTimberKayuType,
                                         notasWithLogs = notasWithLogs,
                                         isRefreshing = isRefreshing,
+                                        onSelectKayuType = mainVm::selectTimberKayuType,
                                         onSelectPeriod = mainVm::selectPeriod,
                                         onRefresh = mainVm::refreshTimberList,
                                         onSyncAllReady = mainVm::syncAllReadyNotas,
                                         onAddPenerimaan = {
-                                            navController.navigate(AppRoutes.teliFormRoute(0L, "Bayur"))
+                                            navController.navigate(
+                                                AppRoutes.teliFormRoute(0L, selectedTimberKayuType.defaultInputKayu)
+                                            )
                                         },
                                         onOpenNota = { localId ->
-                                            navController.navigate(AppRoutes.teliFormRoute(localId, "Bayur"))
+                                            navController.navigate(
+                                                AppRoutes.teliFormRoute(localId, selectedTimberKayuType.defaultInputKayu)
+                                            )
                                         },
                                         onHomeClick = navigateHome,
                                         onLogoutClick = handleLogout

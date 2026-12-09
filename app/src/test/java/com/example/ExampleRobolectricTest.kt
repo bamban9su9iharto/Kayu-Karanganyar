@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -37,8 +38,11 @@ import com.example.data.local.PenjualanJenis
 import com.example.data.local.SepekanPeriodEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SyncStatus
+import com.example.data.local.TimberKayuFilter
 import com.example.data.repository.ActiveUserSession
+import com.example.data.repository.AppRepository
 import com.example.data.repository.GalaranPaletWithItems
+import com.example.data.repository.NotaWithLogs
 import com.example.data.repository.PapanPaletWithItems
 import com.example.data.repository.PenerimaanWithDetails
 import com.example.helpers.DatabaseHelpers
@@ -603,6 +607,32 @@ class ExampleRobolectricTest {
     fun penerimaanListScreen_kayuLogMode_rendersHasGridWithoutCrash() {
         val period = SepekanPeriodEntity("Desember 2026", "2026-12-01", "2026-12-31", 0)
         var addClicked = false
+        var selectedKayu by mutableStateOf(TimberKayuFilter.BAYUR)
+        val mixedNota = KayuMasukEntity(
+            localId = 1L,
+            serverId = 100L,
+            kodeNota = "TM26495-0237",
+            tgl = "2026-12-02",
+            weekNumber = 49,
+            hariLabel = "02/12 Rabu",
+            wulanLabel = "Desember 2026",
+            idSup = 1L,
+            namaSup = "Rizka KECAPI",
+            kodeSup3Digit = "495",
+            lokasi = "KECAPI",
+            gudang = "KARANG ANYAR",
+            asal = "Jepara",
+            adminTeli = "Budi",
+            jmlPcs = 3,
+            totalCbm = 0.600,
+            totalRp = 600_000.0,
+            syncStatus = SyncStatus.SYNCED_LOCKED
+        )
+        val mixedLogs = listOf(
+            KayuLogEntity(1L, 1L, 1L, 100L, "Y0001", "111", "Bayur", "A5", 200.0, 30.0, 0.200, 200_000.0, SyncStatus.SYNCED_LOCKED),
+            KayuLogEntity(2L, 2L, 1L, 100L, "J0001", "222", "Jati", "A4", 200.0, 30.0, 0.200, 250_000.0, SyncStatus.SYNCED_LOCKED),
+            KayuLogEntity(3L, 3L, 1L, 100L, "N930", "333", "GALARAN", "A3", 160.0, 35.0, 0.200, 150_000.0, SyncStatus.SYNCED_LOCKED)
+        )
 
         composeTestRule.setContent {
             KayuKaranganyarTheme {
@@ -616,8 +646,10 @@ class ExampleRobolectricTest {
                     ),
                     periods = listOf(period),
                     selectedPeriod = period,
-                    notasWithLogs = emptyList(),
+                    selectedKayuType = selectedKayu,
+                    notasWithLogs = listOf(NotaWithLogs(mixedNota, mixedLogs)),
                     isRefreshing = false,
+                    onSelectKayuType = { selectedKayu = it },
                     onSelectPeriod = {},
                     onRefresh = {},
                     onSyncAllReady = {},
@@ -630,8 +662,102 @@ class ExampleRobolectricTest {
         }
 
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("kayu_filter_bayur").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("kayu_filter_jati").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("kayu_filter_lain").assertIsDisplayed()
+        composeTestRule.onNodeWithText("DAFTAR KAYU BAYUR BULAN DESEMBER 2026").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("has_timber_grid")
+            .performScrollToNode(hasTestTag("nota_card_1"))
+        composeTestRule.onNodeWithText("Y0001").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("kayu_filter_jati").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(TimberKayuFilter.JATI, selectedKayu)
+        composeTestRule.onNodeWithTag("has_timber_grid")
+            .performScrollToNode(hasText("DAFTAR KAYU JATI BULAN DESEMBER 2026"))
+        composeTestRule.onNodeWithText("DAFTAR KAYU JATI BULAN DESEMBER 2026").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("has_timber_grid")
+            .performScrollToNode(hasTestTag("nota_card_1"))
+        composeTestRule.onNodeWithText("J0001").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("kayu_filter_lain").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(TimberKayuFilter.LAIN, selectedKayu)
+        composeTestRule.onNodeWithTag("has_timber_grid")
+            .performScrollToNode(hasText("DAFTAR KAYU LAIN BULAN DESEMBER 2026"))
+        composeTestRule.onNodeWithText("DAFTAR KAYU LAIN BULAN DESEMBER 2026").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("has_timber_grid")
+            .performScrollToNode(hasTestTag("nota_card_1"))
+        composeTestRule.onNodeWithText("N930").assertIsDisplayed()
+
         composeTestRule.onNodeWithTag("add_penerimaan_button").assertIsDisplayed().performClick()
         assertTrue(addClicked)
+    }
+
+    @Test
+    fun timberKayuFilter_sqlConditionsAndRepositoryObserve_filterCorrectly() = runBlocking {
+        assertEquals("a.kayu = 'Bayur'", TimberKayuFilter.BAYUR.sqlCondition())
+        assertEquals("a.kayu = 'Jati'", TimberKayuFilter.JATI.sqlCondition())
+        assertEquals("a.kayu not in ('Bayur', 'Jati')", TimberKayuFilter.LAIN.sqlCondition())
+
+        val repo = AppRepository(
+            context = context,
+            sessionDao = db.sessionDao(),
+            supplierDao = db.supplierDao(),
+            timberDao = db.timberDao(),
+            penerimaanDao = db.penerimaanDao(),
+            penjualanDao = db.penjualanDao(),
+            galaranDao = db.galaranDao(),
+            papanDao = db.papanDao(),
+            mdfTebalDao = db.mdfTebalDao()
+        )
+        val notaId = db.timberDao().insertNota(
+            KayuMasukEntity(
+                serverId = 200L,
+                kodeNota = "TM26495-0300",
+                tgl = "2026-12-05",
+                weekNumber = 49,
+                hariLabel = "05/12 Sabtu",
+                wulanLabel = "Desember 2026",
+                idSup = 1L,
+                namaSup = "Rizka",
+                kodeSup3Digit = "495",
+                lokasi = "KECAPI",
+                gudang = "KARANG ANYAR",
+                asal = "Jepara",
+                adminTeli = "Budi",
+                jmlPcs = 4,
+                totalCbm = 0.85,
+                totalRp = 950_000.0,
+                syncStatus = SyncStatus.SYNCED_LOCKED
+            )
+        )
+        db.timberDao().insertLogs(
+            listOf(
+                KayuLogEntity(0L, 1L, notaId, 200L, "Y0010", "1", "Bayur", "A5", 200.0, 30.0, 0.25, 300_000.0, SyncStatus.SYNCED_LOCKED),
+                KayuLogEntity(0L, 2L, notaId, 200L, "J0010", "2", "Jati", "A5", 200.0, 30.0, 0.20, 350_000.0, SyncStatus.SYNCED_LOCKED),
+                KayuLogEntity(0L, 3L, notaId, 200L, "Z0010", "3", "Mahoni", "A4", 200.0, 30.0, 0.22, 180_000.0, SyncStatus.SYNCED_LOCKED),
+                KayuLogEntity(0L, 4L, notaId, 200L, "N930", "4", "GALARAN", "A3", 160.0, 35.0, 0.18, 120_000.0, SyncStatus.SYNCED_LOCKED)
+            )
+        )
+
+        val bayurList = repo.observeNotasWithLogs("2026-12-01", "2026-12-31", TimberKayuFilter.BAYUR).first()
+        assertEquals(1, bayurList.size)
+        assertEquals(1, bayurList.first().logs.size)
+        assertEquals("Bayur", bayurList.first().logs.first().kayu)
+        assertEquals(1, bayurList.first().nota.jmlPcs)
+        assertEquals(0.25, bayurList.first().nota.totalCbm, 0.001)
+
+        val jatiList = repo.observeNotasWithLogs("2026-12-01", "2026-12-31", TimberKayuFilter.JATI).first()
+        assertEquals(1, jatiList.size)
+        assertEquals(1, jatiList.first().logs.size)
+        assertEquals("Jati", jatiList.first().logs.first().kayu)
+
+        val lainList = repo.observeNotasWithLogs("2026-12-01", "2026-12-31", TimberKayuFilter.LAIN).first()
+        assertEquals(1, lainList.size)
+        assertEquals(2, lainList.first().logs.size)
+        assertEquals(2, lainList.first().nota.jmlPcs)
+        assertEquals(0.40, lainList.first().nota.totalCbm, 0.001)
     }
 
     @Test

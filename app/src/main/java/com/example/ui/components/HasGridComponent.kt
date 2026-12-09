@@ -49,6 +49,7 @@ fun HasTimberGrid(
     monthTitle: String,
     notasWithLogs: List<NotaWithLogs>,
     onNotaClick: (Long) -> Unit,
+    kayuTypeLabel: String? = null,
     modifier: Modifier = Modifier
 ) {
     val ext = LocalKayuColors.current
@@ -85,8 +86,13 @@ fun HasTimberGrid(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
+                            val titlePrefix = if (kayuTypeLabel.isNullOrBlank()) {
+                                "DAFTAR KAYU"
+                            } else {
+                                "DAFTAR KAYU ${kayuTypeLabel.uppercase()}"
+                            }
                             Text(
-                                text = "DAFTAR KAYU BULAN ${monthTitle.uppercase()}",
+                                text = "$titlePrefix BULAN ${monthTitle.uppercase()}",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer

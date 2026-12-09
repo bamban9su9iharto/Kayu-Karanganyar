@@ -119,6 +119,38 @@ data class KayuLogEntity(
 )
 
 /**
+ * Filter tipe kayu log pada layar Daftar Kayu Log (`PenerimaanListScreen`):
+ * - `BAYUR`: `kayu = 'Bayur'`
+ * - `JATI`: `kayu = 'Jati'`
+ * - `LAIN`: `kayu not in ('Bayur', 'Jati')` (misal Mahoni, Galaran, Sengon, dll.)
+ */
+enum class TimberKayuFilter(
+    val key: String,
+    val label: String,
+    val defaultInputKayu: String
+) {
+    BAYUR("BAYUR", "Bayur", "Bayur"),
+    JATI("JATI", "Jati", "Jati"),
+    LAIN("LAIN", "Lain", "Mahoni");
+
+    fun matches(kayuValue: String): Boolean {
+        val normalized = kayuValue.trim()
+        return when (this) {
+            BAYUR -> normalized.equals("Bayur", ignoreCase = true)
+            JATI -> normalized.equals("Jati", ignoreCase = true)
+            LAIN -> !normalized.equals("Bayur", ignoreCase = true) &&
+                !normalized.equals("Jati", ignoreCase = true)
+        }
+    }
+
+    fun sqlCondition(columnAlias: String = "a.kayu"): String = when (this) {
+        BAYUR -> "$columnAlias = 'Bayur'"
+        JATI -> "$columnAlias = 'Jati'"
+        LAIN -> "$columnAlias not in ('Bayur', 'Jati')"
+    }
+}
+
+/**
  * Kategori modul penerimaan non-log/non-papan (`MDF_MASUK` dan `REBUSAN`).
  * (Penerimaan Kayu menggunakan `KayuMasukEntity` + `KayuLogEntity`,
  * Penerimaan Papan menggunakan `PapanPaletEntity` + `PapanItemEntity`,

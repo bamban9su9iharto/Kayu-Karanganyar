@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -42,6 +43,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -79,6 +81,7 @@ import com.example.data.local.PenerimaanJenis
 import com.example.data.local.SepekanPeriodEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SyncStatus
+import com.example.data.local.TimberKayuFilter
 import com.example.data.repository.ActiveUserSession
 import com.example.data.repository.NotaWithLogs
 import com.example.data.repository.PenerimaanWithDetails
@@ -108,6 +111,7 @@ fun PenerimaanListScreen(
     connectionState: DatabaseHelpers.ConnectionProbeResult,
     periods: List<SepekanPeriodEntity>,
     selectedPeriod: SepekanPeriodEntity?,
+    selectedKayuType: TimberKayuFilter = TimberKayuFilter.BAYUR,
     notasWithLogs: List<NotaWithLogs> = emptyList(),
     items: List<PenerimaanWithDetails> = emptyList(),
     suppliers: List<SupplierEntity> = emptyList(),
@@ -115,6 +119,7 @@ fun PenerimaanListScreen(
     nextMdfSequence: Int = 1,
     companyAddress: String = "",
     isRefreshing: Boolean,
+    onSelectKayuType: (TimberKayuFilter) -> Unit = {},
     onSelectPeriod: (SepekanPeriodEntity) -> Unit,
     onRefresh: () -> Unit,
     onRefreshMdfSupport: () -> Unit = {},
@@ -148,7 +153,7 @@ fun PenerimaanListScreen(
 
     val topTitle = if (isKayuLog) moduleTitle.ifBlank { "Daftar Kayu Log" } else moduleTitle
     val topSubtitle = if (isKayuLog) {
-        "Daftar Penerimaan • Bayur, Mahoni & Jati"
+        "Daftar Penerimaan • Kayu ${selectedKayuType.label}"
     } else {
         "Penerimaan Operasional PT Pijar Sukma"
     }
@@ -205,6 +210,34 @@ fun PenerimaanListScreen(
             val isLandscape = maxWidth >= 680.dp
 
             Column(modifier = Modifier.fillMaxSize()) {
+                if (isKayuLog) {
+                    // Filter 1: Tipe Kayu (Bayur, Jati, Lain) seperti tap filter di menu Penerimaan Papan
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TimberKayuFilter.entries.forEach { kayuType ->
+                            val tag = when (kayuType) {
+                                TimberKayuFilter.BAYUR -> "kayu_filter_bayur"
+                                TimberKayuFilter.JATI -> "kayu_filter_jati"
+                                TimberKayuFilter.LAIN -> "kayu_filter_lain"
+                            }
+                            FilterChip(
+                                selected = selectedKayuType == kayuType,
+                                onClick = { onSelectKayuType(kayuType) },
+                                label = { Text(kayuType.label, maxLines = 1) },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag(tag)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+
                 PenerimaanListToolbar(
                     isLandscape = isLandscape,
                     isKayuLog = isKayuLog,
@@ -224,9 +257,33 @@ fun PenerimaanListScreen(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 if (isKayuLog) {
+                    val filteredNotasWithLogs = remember(notasWithLogs, selectedKayuType) {
+                        notasWithLogs.mapNotNull { bundle ->
+                            val matching = bundle.logs.filter { selectedKayuType.matches(it.kayu) }
+                            when {
+                                matching.isNotEmpty() &&
+                                    matching.size == bundle.logs.size &&
+                                    matching.size == bundle.nota.jmlPcs -> bundle
+                                matching.isNotEmpty() -> {
+                                    val nota = bundle.nota
+                                    bundle.copy(
+                                        nota = nota.copy(
+                                            jmlPcs = matching.size,
+                                            totalCbm = matching.sumOf { it.cbmLog },
+                                            totalRp = matching.sumOf { it.rpBeli }
+                                        ),
+                                        logs = matching
+                                    )
+                                }
+                                bundle.logs.isEmpty() && bundle.nota.syncStatus != SyncStatus.SYNCED_LOCKED -> bundle
+                                else -> null
+                            }
+                        }
+                    }
                     HasTimberGrid(
                         monthTitle = selectedPeriod?.wulan ?: "Periode Aktif",
-                        notasWithLogs = notasWithLogs,
+                        kayuTypeLabel = selectedKayuType.label,
+                        notasWithLogs = filteredNotasWithLogs,
                         onNotaClick = onOpenNota,
                         modifier = Modifier.weight(1f)
                     )
