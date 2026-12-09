@@ -153,7 +153,9 @@ fun PenerimaanListScreen(
 
     val topTitle = if (isKayuLog) moduleTitle.ifBlank { "Daftar Kayu Log" } else moduleTitle
     val topSubtitle = if (isKayuLog) {
-        "Daftar Penerimaan • Kayu ${selectedKayuType.label}"
+        val lbl = selectedKayuType.label.trim()
+        if (lbl.startsWith("Kayu", ignoreCase = true)) "Daftar Penerimaan • $lbl"
+        else "Daftar Penerimaan • Kayu $lbl"
     } else {
         "Penerimaan Operasional PT Pijar Sukma"
     }

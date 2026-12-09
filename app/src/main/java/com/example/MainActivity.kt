@@ -30,6 +30,7 @@ import com.example.ui.screens.AiImageStudioScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.GalaranListScreen
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.OvenListScreen
 import com.example.ui.screens.PENERIMAAN_JENIS_KAYU_LOG
 import com.example.ui.screens.PapanListScreen
 import com.example.ui.screens.PenerimaanListScreen
@@ -49,6 +50,7 @@ object AppRoutes {
     const val ROUTE_SETTINGS = "settings"
     const val ROUTE_PENERIMAAN = "penerimaan/{jenis}/{title}"
     const val ROUTE_PAPAN_LIST = "papan_list"
+    const val ROUTE_OVEN_LIST = "oven_list"
     const val ROUTE_GALARAN_LIST = "galaran_list"
     const val ROUTE_TELI_FORM = "teli_form/{notaId}/{kayu}"
     const val ROUTE_PENJUALAN = "penjualan/{jenis}/{title}"
@@ -160,6 +162,9 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onOpenPapanList = {
                                         navController.navigate(AppRoutes.ROUTE_PAPAN_LIST)
+                                    },
+                                    onOpenOvenList = {
+                                        navController.navigate(AppRoutes.ROUTE_OVEN_LIST)
                                     },
                                     onOpenGalaranList = {
                                         navController.navigate(AppRoutes.ROUTE_GALARAN_LIST)
@@ -309,6 +314,28 @@ class MainActivity : ComponentActivity() {
                                     onSyncAllReady = mainVm::syncAllReadyPapan,
                                     onSavePalet = mainVm::savePapanPalet,
                                     onDeletePalet = mainVm::deletePapanPalet,
+                                    onHomeClick = navigateHome,
+                                    onLogoutClick = handleLogout
+                                )
+                            }
+
+                            composable(AppRoutes.ROUTE_OVEN_LIST) {
+                                val ovenItems by mainVm.ovenWithDetailsState.collectAsStateWithLifecycle()
+                                val isRefreshingOven by mainVm.isRefreshingOven.collectAsStateWithLifecycle()
+
+                                LaunchedEffect(Unit) {
+                                    mainVm.openOvenModule()
+                                }
+
+                                OvenListScreen(
+                                    session = session,
+                                    connectionState = connectionState,
+                                    periods = periods,
+                                    selectedPeriod = selectedPeriod,
+                                    ovenItems = ovenItems,
+                                    isRefreshing = isRefreshingOven,
+                                    onSelectPeriod = mainVm::selectPeriodForOven,
+                                    onRefresh = mainVm::refreshOvenList,
                                     onHomeClick = navigateHome,
                                     onLogoutClick = handleLogout
                                 )

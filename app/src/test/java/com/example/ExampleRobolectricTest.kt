@@ -27,6 +27,8 @@ import com.example.data.local.GalaranPaletEntity
 import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
 import com.example.data.local.MdfTebalEntity
+import com.example.data.local.OvenDetailEntity
+import com.example.data.local.OvenMasterEntity
 import com.example.data.local.PapanItemEntity
 import com.example.data.local.PapanPaletEntity
 import com.example.data.local.PapanSubType
@@ -43,12 +45,14 @@ import com.example.data.repository.ActiveUserSession
 import com.example.data.repository.AppRepository
 import com.example.data.repository.GalaranPaletWithItems
 import com.example.data.repository.NotaWithLogs
+import com.example.data.repository.OvenWithDetails
 import com.example.data.repository.PapanPaletWithItems
 import com.example.data.repository.PenerimaanWithDetails
 import com.example.helpers.DatabaseHelpers
 import com.example.ui.components.SepekanPeriodComboBox
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.GalaranListScreen
+import com.example.ui.screens.OvenListScreen
 import com.example.ui.screens.PENERIMAAN_JENIS_KAYU_LOG
 import com.example.ui.screens.PapanListScreen
 import com.example.ui.screens.PenerimaanListScreen
@@ -687,8 +691,8 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         assertEquals(TimberKayuFilter.LAIN, selectedKayu)
         composeTestRule.onNodeWithTag("has_timber_grid")
-            .performScrollToNode(hasText("DAFTAR KAYU LAIN BULAN DESEMBER 2026"))
-        composeTestRule.onNodeWithText("DAFTAR KAYU LAIN BULAN DESEMBER 2026").assertIsDisplayed()
+            .performScrollToNode(hasText("DAFTAR KAYU LAIN - LAIN BULAN DESEMBER 2026"))
+        composeTestRule.onNodeWithText("DAFTAR KAYU LAIN - LAIN BULAN DESEMBER 2026").assertIsDisplayed()
         composeTestRule.onNodeWithTag("has_timber_grid")
             .performScrollToNode(hasTestTag("nota_card_1"))
         composeTestRule.onNodeWithText("N930").assertIsDisplayed()
@@ -1375,5 +1379,181 @@ class ExampleRobolectricTest {
         job.cancel()
         job.join()
         assertTrue(caughtCancellation)
+    }
+
+    @Test
+    fun dashboardScreen_showsSingleInputTeliKayuAndOvenKayu_navigatesProperly() {
+        var openedTeli = false
+        var openedOven = false
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                DashboardScreen(
+                    session = ActiveUserSession(
+                        isLoggedIn = true,
+                        nama = "Afid",
+                        nik = "001",
+                        permPenerimaan = true,
+                        permPenjualan = true,
+                        permAdmin = true
+                    ),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.WAN_KNOCKED,
+                        detailMessage = "Terhubung Online"
+                    ),
+                    changePasswordState = ChangePasswordUiState.Idle,
+                    timberProofState = TimberProofUiState.Idle,
+                    showProofDialog = false,
+                    onOpenLogin = {},
+                    onLogout = {},
+                    onRefreshConnection = {},
+                    onRunProofCheck = {},
+                    onDismissProofDialog = {},
+                    onChangePassword = { _, _, _ -> },
+                    onResetChangePassword = {},
+                    onOpenPenerimaan = { _, _ -> },
+                    onOpenTeli = { openedTeli = true },
+                    onOpenPapanList = {},
+                    onOpenOvenList = { openedOven = true },
+                    onOpenSettings = {},
+                    onOpenAiChat = {},
+                    onOpenAiImageStudio = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("btn_teli_bayur").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("btn_teli_mahoni").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("btn_teli_jati").assertDoesNotExist()
+
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("btn_teli_kayu"))
+        composeTestRule.onNodeWithTag("btn_teli_kayu").assertIsDisplayed().performClick()
+        assertTrue(openedTeli)
+
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("btn_oven_kayu"))
+        composeTestRule.onNodeWithTag("btn_oven_kayu").assertIsDisplayed().performClick()
+        assertTrue(openedOven)
+    }
+
+    @Test
+    fun ovenDao_replaceInRange_storesMastersAndDetails() = runBlocking {
+        val dao = db.ovenDao()
+        val master = OvenMasterEntity(
+            idOven = 42L,
+            tgl = "2026-11-20",
+            hariRaw = "Jumat, 20/11\r 2026 Week 47",
+            hariLabel = "Jumat, 20/11 2026 Week 47",
+            weekNumber = 47,
+            nota = "OV-11",
+            admin = "Suyono",
+            ket = "OVEN OV-11 Suyono",
+            uNota = "OVEN0000000042",
+            detailNota = "⬇️ Kode Palet P210 2Pcs 0.350 m3",
+            uItem = 6.2,
+            jml = 2.0,
+            cbm = 0.350,
+            aKey = "1001Bayur",
+            tbsh = 4,
+            hargaTotal = 750_000.0
+        )
+        val details = listOf(
+            OvenDetailEntity(
+                ovenLocalId = 0L,
+                idOven = 42L,
+                idPalet = 210L,
+                kode = "P210",
+                kodePapan = "1P210",
+                detailNota = "⬇️ Kode Palet P210 2Pcs 0.350 m3",
+                aKey = "1001Bayur",
+                tValue = 6.2,
+                la = 35.0,
+                lb = 34.0,
+                ta = 6.2,
+                tb = 6.2,
+                volum = 0.175,
+                sttp = "OK",
+                kayu = "Bayur",
+                harga = 375_000.0,
+                ukuran = "250×35×6.2"
+            )
+        )
+
+        dao.replaceInRange("2026-11-01", "2026-11-30", listOf(master to details))
+
+        val storedMasters = dao.observeMastersInRange("2026-11-01", "2026-11-30").first()
+        val storedDetails = dao.observeAllDetails().first()
+        assertEquals(1, storedMasters.size)
+        assertEquals("OV-11", storedMasters.first().nota)
+        assertEquals(1, storedDetails.size)
+        assertEquals("1P210", storedDetails.first().kodePapan)
+    }
+
+    @Test
+    fun ovenListScreen_rendersMasterDetailWithoutFilterTabsAndOpensDialog() {
+        val period = SepekanPeriodEntity("November 2026", "2026-11-01", "2026-11-30", 0)
+        val master = OvenMasterEntity(
+            localId = 1L,
+            idOven = 42L,
+            tgl = "2026-11-20",
+            hariLabel = "Jumat, 20/11 2026 Week 47",
+            weekNumber = 47,
+            nota = "OV-11",
+            admin = "Suyono",
+            ket = "OVEN OV-11 Suyono",
+            uNota = "OVEN0000000042",
+            detailNota = "⬇️ Kode Palet P210 1Pcs 0.175 m3",
+            jml = 1.0,
+            cbm = 0.175,
+            hargaTotal = 375_000.0
+        )
+        val detail = OvenDetailEntity(
+            localId = 1L,
+            ovenLocalId = 1L,
+            idOven = 42L,
+            idPalet = 210L,
+            kode = "P210",
+            kodePapan = "1P210",
+            detailNota = "⬇️ Kode Palet P210 1Pcs 0.175 m3",
+            volum = 0.175,
+            kayu = "Bayur",
+            harga = 375_000.0,
+            ukuran = "250×35×6.2"
+        )
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                OvenListScreen(
+                    session = ActiveUserSession(isLoggedIn = true, nama = "Afid", nik = "001", permPenerimaan = true),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Jaringan Kantor"
+                    ),
+                    periods = listOf(period),
+                    selectedPeriod = period,
+                    ovenItems = listOf(OvenWithDetails(master, listOf(detail))),
+                    isRefreshing = false,
+                    onSelectPeriod = {},
+                    onRefresh = {},
+                    onHomeClick = {},
+                    onLogoutClick = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // Pastikan tidak ada filter tab Kayu Bayur / Kayu Jati / Kayu Lain - Lain
+        composeTestRule.onNodeWithTag("kayu_filter_bayur").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("kayu_filter_jati").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("kayu_filter_lain").assertDoesNotExist()
+
+        composeTestRule.onNodeWithText("DAFTAR OVEN KAYU BULAN NOVEMBER 2026").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("has_oven_grid").performScrollToNode(hasTestTag("oven_card_42"))
+        composeTestRule.onNodeWithTag("oven_card_42").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("oven_detail_close_button").assertIsDisplayed().performClick()
     }
 }

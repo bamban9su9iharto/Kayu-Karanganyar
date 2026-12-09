@@ -25,6 +25,7 @@ import com.example.data.repository.AppRepository
 import com.example.data.repository.AuthAndSettingsRepository
 import com.example.data.repository.GalaranPaletWithItems
 import com.example.data.repository.NotaWithLogs
+import com.example.data.repository.OvenWithDetails
 import com.example.data.repository.PapanPaletWithItems
 import com.example.data.repository.PenerimaanWithDetails
 import com.example.data.repository.TimberProofReport
@@ -81,7 +82,8 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         db.penjualanDao(),
         db.galaranDao(),
         db.papanDao(),
-        db.mdfTebalDao()
+        db.mdfTebalDao(),
+        db.ovenDao()
     )
 
     val sessionState: StateFlow<ActiveUserSession> = authRepository.activeSessionFlow
@@ -221,11 +223,25 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     private val _isRefreshingPapan = MutableStateFlow(false)
     val isRefreshingPapan: StateFlow<Boolean> = _isRefreshingPapan.asStateFlow()
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val ovenWithDetailsState: StateFlow<List<OvenWithDetails>> = _selectedPeriod
+        .flatMapLatest { period ->
+            appRepository.observeOvenWithDetails(
+                tglAwal = period?.tglAwal.orEmpty(),
+                tglAkhir = period?.tglAkhir.orEmpty()
+            )
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _isRefreshingOven = MutableStateFlow(false)
+    val isRefreshingOven: StateFlow<Boolean> = _isRefreshingOven.asStateFlow()
+
     private var timberRefreshJob: Job? = null
     private var penerimaanRefreshJob: Job? = null
     private var penjualanRefreshJob: Job? = null
     private var galaranRefreshJob: Job? = null
     private var papanRefreshJob: Job? = null
+    private var ovenRefreshJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -943,6 +959,52 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 "Palet papan lokal berhasil dihapus."
             } else {
                 res.exceptionOrNull()?.message
+            }
+        }
+    }
+
+    // --- Oven Kayu (`produksi.papan_oven` + `produksi.papan_graji`) ---
+
+    fun openOvenModule() {
+        refreshOvenList()
+    }
+
+    fun selectPeriodForOven(period: SepekanPeriodEntity) {
+        _selectedPeriod.value = period
+        refreshOvenList()
+    }
+
+    fun refreshOvenList() {
+        ovenRefreshJob?.cancel()
+        ovenRefreshJob = viewModelScope.launch {
+            _isRefreshingOven.value = true
+            try {
+                _connectionState.value = authRepository.probeConnection()
+                var period = _selectedPeriod.value
+                if (period == null || periodsState.value.isEmpty()) {
+                    val periodRes = appRepository.refreshSepekanPeriods()
+                    val list = periodRes.getOrDefault(emptyList())
+                    if (_selectedPeriod.value == null && list.isNotEmpty()) {
+                        _selectedPeriod.value = list.first()
+                        period = _selectedPeriod.value
+                    }
+                }
+                val activePeriod = period
+                if (activePeriod != null) {
+                    val res = appRepository.refreshOvenFromServer(
+                        tglAwal = activePeriod.tglAwal,
+                        tglAkhir = activePeriod.tglAkhir
+                    )
+                    if (res.isFailure) {
+                        _statusBanner.value = "Menampilkan data oven kayu yang tersimpan di perangkat."
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _statusBanner.value = "Menampilkan data oven kayu yang tersimpan di perangkat."
+            } finally {
+                _isRefreshingOven.value = false
             }
         }
     }

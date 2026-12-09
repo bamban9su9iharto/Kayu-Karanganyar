@@ -86,10 +86,11 @@ fun HasTimberGrid(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            val titlePrefix = if (kayuTypeLabel.isNullOrBlank()) {
-                                "DAFTAR KAYU"
-                            } else {
-                                "DAFTAR KAYU ${kayuTypeLabel.uppercase()}"
+                            val titlePrefix = when {
+                                kayuTypeLabel.isNullOrBlank() -> "DAFTAR KAYU"
+                                kayuTypeLabel.trim().startsWith("Kayu", ignoreCase = true) ->
+                                    "DAFTAR ${kayuTypeLabel.trim().uppercase()}"
+                                else -> "DAFTAR KAYU ${kayuTypeLabel.trim().uppercase()}"
                             }
                             Text(
                                 text = "$titlePrefix BULAN ${monthTitle.uppercase()}",

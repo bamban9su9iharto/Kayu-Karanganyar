@@ -449,6 +449,55 @@ interface MdfTebalDao {
     }
 }
 
+@Dao
+interface OvenDao {
+    @Query(
+        """
+        SELECT * FROM oven_master
+        WHERE (:tglAwal = '' OR tgl >= :tglAwal)
+          AND (:tglAkhir = '' OR tgl <= :tglAkhir)
+        ORDER BY tgl DESC, uNota DESC, uItem ASC, localId DESC
+        """
+    )
+    fun observeMastersInRange(tglAwal: String, tglAkhir: String): Flow<List<OvenMasterEntity>>
+
+    @Query("SELECT * FROM oven_detail ORDER BY idOven ASC, idPalet ASC, tValue ASC, localId ASC")
+    fun observeAllDetails(): Flow<List<OvenDetailEntity>>
+
+    @Query("SELECT * FROM oven_detail WHERE ovenLocalId = :ovenLocalId ORDER BY idPalet ASC, tValue ASC, localId ASC")
+    suspend fun getDetailsForOven(ovenLocalId: Long): List<OvenDetailEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMaster(item: OvenMasterEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDetails(items: List<OvenDetailEntity>)
+
+    @Query(
+        """
+        DELETE FROM oven_master
+        WHERE (:tglAwal = '' OR tgl >= :tglAwal)
+          AND (:tglAkhir = '' OR tgl <= :tglAkhir)
+        """
+    )
+    suspend fun deleteInRange(tglAwal: String, tglAkhir: String)
+
+    @androidx.room.Transaction
+    suspend fun replaceInRange(
+        tglAwal: String,
+        tglAkhir: String,
+        entries: List<Pair<OvenMasterEntity, List<OvenDetailEntity>>>
+    ) {
+        deleteInRange(tglAwal, tglAkhir)
+        for ((master, details) in entries) {
+            val savedId = insertMaster(master.copy(localId = 0L))
+            if (details.isNotEmpty()) {
+                insertDetails(details.map { it.copy(localId = 0L, ovenLocalId = savedId) })
+            }
+        }
+    }
+}
+
 @Database(
     entities = [
         SessionAndConfigEntity::class,
@@ -463,9 +512,11 @@ interface MdfTebalDao {
         GalaranPaletEntity::class,
         GalaranItemEntity::class,
         PapanPaletEntity::class,
-        PapanItemEntity::class
+        PapanItemEntity::class,
+        OvenMasterEntity::class,
+        OvenDetailEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 @TypeConverters(KayuTypeConverters::class)
@@ -478,6 +529,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun penjualanDao(): PenjualanDao
     abstract fun galaranDao(): GalaranDao
     abstract fun papanDao(): PapanDao
+    abstract fun ovenDao(): OvenDao
 
     companion object {
         @Volatile

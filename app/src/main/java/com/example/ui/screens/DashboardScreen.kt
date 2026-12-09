@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -128,6 +129,7 @@ fun DashboardScreen(
     onOpenPenerimaan: (String, String) -> Unit = { _, _ -> },
     onOpenTeli: (String) -> Unit,
     onOpenPapanList: () -> Unit = {},
+    onOpenOvenList: () -> Unit = {},
     onOpenGalaranList: () -> Unit = {},
     onOpenPenjualan: (String, String) -> Unit = { _, _ -> },
     onOpenSettings: () -> Unit,
@@ -146,34 +148,14 @@ fun DashboardScreen(
 
     val menus = listOf(
         DashboardMenuItem(
-            id = "teli_bayur",
-            title = "Input Teli Bayur",
-            subtitle = "Catat Penerimaan Log Bayur",
+            id = "teli_kayu",
+            title = "Input Teli Kayu",
+            subtitle = "Catat Penerimaan Kayu Log",
             icon = Icons.Rounded.Park,
             accentColor = ext.systemGreen,
             enabled = canPenerimaan,
-            testTag = "btn_teli_bayur",
+            testTag = "btn_teli_kayu",
             onClick = { onOpenTeli("Bayur") }
-        ),
-        DashboardMenuItem(
-            id = "teli_mahoni",
-            title = "Input Teli Mahoni",
-            subtitle = "Catat Penerimaan Log Mahoni",
-            icon = Icons.Rounded.Forest,
-            accentColor = ext.teakAmber,
-            enabled = canPenerimaan,
-            testTag = "btn_teli_mahoni",
-            onClick = { onOpenTeli("Mahoni") }
-        ),
-        DashboardMenuItem(
-            id = "teli_jati",
-            title = "Input Teli Jati",
-            subtitle = "Catat Penerimaan Log Jati",
-            icon = Icons.Rounded.Park,
-            accentColor = ext.systemOrange,
-            enabled = canPenerimaan,
-            testTag = "btn_teli_jati",
-            onClick = { onOpenTeli("Jati") }
         ),
         DashboardMenuItem(
             id = "daftar_kayu",
@@ -184,16 +166,6 @@ fun DashboardScreen(
             enabled = canPenerimaan,
             testTag = "btn_daftar_kayu",
             onClick = { onOpenPenerimaan(PENERIMAAN_JENIS_KAYU_LOG, "Daftar Kayu Log") }
-        ),
-        DashboardMenuItem(
-            id = "penerimaan_papan",
-            title = "Penerimaan Papan",
-            subtitle = "Papan Basah, Kering & Siap Pakai",
-            icon = Icons.Rounded.Layers,
-            accentColor = ext.systemTeal,
-            enabled = canPenerimaan,
-            testTag = "btn_penerimaan_papan",
-            onClick = onOpenPapanList
         ),
         DashboardMenuItem(
             id = "penerimaan_galaran",
@@ -214,6 +186,26 @@ fun DashboardScreen(
             enabled = canPenerimaan,
             testTag = "btn_penerimaan_mdf",
             onClick = { onOpenPenerimaan("MDF_MASUK", "Penerimaan MDF") }
+        ),
+        DashboardMenuItem(
+            id = "penerimaan_papan",
+            title = "Stock Papan",
+            subtitle = "Papan Basah, Kering & Siap Pakai",
+            icon = Icons.Rounded.Layers,
+            accentColor = ext.systemTeal,
+            enabled = canPenerimaan,
+            testTag = "btn_penerimaan_papan",
+            onClick = onOpenPapanList
+        ),
+        DashboardMenuItem(
+            id = "oven_kayu",
+            title = "Oven Kayu",
+            subtitle = "Daftar Papan Oven (papan_oven)",
+            icon = Icons.Rounded.Whatshot,
+            accentColor = ext.systemOrange,
+            enabled = canPenerimaan,
+            testTag = "btn_oven_kayu",
+            onClick = onOpenOvenList
         ),
         DashboardMenuItem(
             id = "rebusan",
@@ -1006,6 +998,7 @@ private fun DashboardScreenPreview() {
             onOpenPenerimaan = { _, _ -> },
             onOpenTeli = {},
             onOpenPapanList = {},
+            onOpenOvenList = {},
             onOpenGalaranList = {},
             onOpenPenjualan = { _, _ -> },
             onOpenSettings = {},

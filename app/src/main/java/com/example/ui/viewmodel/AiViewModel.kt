@@ -27,7 +27,13 @@ data class ChatMessageItem(
 sealed interface ImageGenUiState {
     data object Idle : ImageGenUiState
     data object Loading : ImageGenUiState
-    data class Success(val bitmap: Bitmap, val ratio: SupportedAspectRatio, val prompt: String) : ImageGenUiState
+    data class Success(
+        val bitmap: Bitmap,
+        val ratio: SupportedAspectRatio,
+        val prompt: String,
+        val modelUsed: String = AiRepository.IMAGE_MODEL_STANDARD,
+        val usedFallback: Boolean = false
+    ) : ImageGenUiState
     data class Error(val message: String) : ImageGenUiState
 }
 
@@ -164,12 +170,28 @@ class AiViewModel : ViewModel() {
 
         viewModelScope.launch {
             _imageUiState.value = ImageGenUiState.Loading
-            val res = aiRepository.generateTimberImage(trimmed, ratio, pro)
-            if (res.isSuccess) {
-                _imageUiState.value = ImageGenUiState.Success(res.getOrThrow(), ratio, trimmed)
-            } else {
+            try {
+                val res = aiRepository.generateTimberImage(trimmed, ratio, pro)
+                if (res.isSuccess) {
+                    val data = res.getOrThrow()
+                    _imageUiState.value = ImageGenUiState.Success(
+                        bitmap = data.bitmap,
+                        ratio = ratio,
+                        prompt = trimmed,
+                        modelUsed = data.modelUsed,
+                        usedFallback = data.usedFallback
+                    )
+                } else {
+                    _imageUiState.value = ImageGenUiState.Error(
+                        res.exceptionOrNull()?.message ?: "Gagal menghasilkan gambar."
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Image generation failed", e)
                 _imageUiState.value = ImageGenUiState.Error(
-                    res.exceptionOrNull()?.message ?: "Gagal menghasilkan gambar."
+                    e.localizedMessage ?: "Gagal menghasilkan gambar."
                 )
             }
         }

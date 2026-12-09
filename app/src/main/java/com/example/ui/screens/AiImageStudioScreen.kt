@@ -30,7 +30,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -191,22 +190,42 @@ private fun AiImageStudioContent(
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Kualitas Studio Pro", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = if (useStudioPro) "Model: gemini-3-pro-image" else "Model: gemini-nano-banana-2.1",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ext.textSecondary
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Metode Generasi Gambar:",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !useStudioPro,
+                            onClick = { onToggleStudioPro(false) },
+                            label = { Text("Standar (Cepat)") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("mode_standar_chip")
+                        )
+                        FilterChip(
+                            selected = useStudioPro,
+                            onClick = { onToggleStudioPro(true) },
+                            label = { Text("Studio Pro") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("mode_pro_chip")
                         )
                     }
-                    Switch(
-                        checked = useStudioPro,
-                        onCheckedChange = onToggleStudioPro
+                    Text(
+                        text = if (useStudioPro) {
+                            "Model: gemini-3-pro-image (otomatis ke Standar bila kuota penuh)"
+                        } else {
+                            "Model Standar: gemini-nano-banana-2.1 (fallback gemini-3.1-flash-lite-image)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.textSecondary
                     )
                 }
 
@@ -238,7 +257,7 @@ private fun AiImageStudioContent(
                     when (val state = imageUiState) {
                         is ImageGenUiState.Idle -> {
                             Text(
-                                text = "Pilih rasio aspek lalu tekan Buat Gambar.",
+                                text = "Pilih rasio aspek lalu tekan Buat Gambar (Metode Standar siap digunakan).",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = ext.textSecondary,
                                 modifier = Modifier.padding(16.dp)
@@ -255,20 +274,41 @@ private fun AiImageStudioContent(
                             }
                         }
                         is ImageGenUiState.Success -> {
-                            Image(
-                                bitmap = state.bitmap.asImageBitmap(),
-                                contentDescription = "Gambar AI (${state.ratio.label})",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                Image(
+                                    bitmap = state.bitmap.asImageBitmap(),
+                                    contentDescription = "Gambar AI (${state.ratio.label})",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxWidth()
+                                )
+                                val modeNote = if (state.usedFallback) {
+                                    "Model: ${state.modelUsed} (fallback otomatis)"
+                                } else {
+                                    "Model: ${state.modelUsed}"
+                                }
+                                Text(
+                                    text = modeNote,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                         is ImageGenUiState.Error -> {
-                            Text(
-                                text = "Gagal: ${state.message}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.padding(16.dp)
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(16.dp)
+                            ) {
+                                Text(
+                                    text = "Gagal: ${state.message}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
                         }
                     }
                 }

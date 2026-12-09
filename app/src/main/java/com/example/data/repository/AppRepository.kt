@@ -8,6 +8,9 @@ import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
 import com.example.data.local.MdfTebalDao
 import com.example.data.local.MdfTebalEntity
+import com.example.data.local.OvenDao
+import com.example.data.local.OvenDetailEntity
+import com.example.data.local.OvenMasterEntity
 import com.example.data.local.PapanDao
 import com.example.data.local.PapanItemEntity
 import com.example.data.local.PapanPaletEntity
@@ -69,6 +72,14 @@ data class PenerimaanWithDetails(
 )
 
 /**
+ * Model gabungan satu dokumen Oven Kayu (`produksi.papan_oven`) beserta daftar detail papan (`produksi.papan_graji`).
+ */
+data class OvenWithDetails(
+    val master: OvenMasterEntity,
+    val details: List<OvenDetailEntity>
+)
+
+/**
  * Repository utama operasional Kayu Karanganyar:
  * - Mengelola cache lokal SQLite (Room) agar stabil saat koneksi terputus
  * - Melakukan Smart Sync ke MySQL (LAN 192.168.0.1:3306 / WAN 210.87.88.182:12321 + Knocking)
@@ -83,7 +94,8 @@ class AppRepository(
     private val penjualanDao: PenjualanDao,
     private val galaranDao: GalaranDao,
     private val papanDao: PapanDao,
-    private val mdfTebalDao: MdfTebalDao? = null
+    private val mdfTebalDao: MdfTebalDao? = null,
+    private val ovenDao: OvenDao? = null
 ) {
     val periodsFlow: Flow<List<SepekanPeriodEntity>> = supplierDao.observePeriods()
     val suppliersFlow: Flow<List<SupplierEntity>> = supplierDao.observeAllSuppliers()
@@ -3608,5 +3620,203 @@ class AppRepository(
             if (syncPapanPaletToMySql(palet.localId).isSuccess) ok++ else fail++
         }
         return ok to fail
+    }
+
+    // --- Oven Kayu (`produksi.papan_oven` + `produksi.papan_graji`) ---
+
+    fun observeOvenWithDetails(
+        tglAwal: String,
+        tglAkhir: String
+    ): Flow<List<OvenWithDetails>> {
+        val dao = ovenDao ?: return kotlinx.coroutines.flow.flowOf(emptyList())
+        return combine(
+            dao.observeMastersInRange(tglAwal, tglAkhir),
+            dao.observeAllDetails()
+        ) { masters, allDetails ->
+            val grouped = allDetails.groupBy { it.ovenLocalId }
+            masters.map { master ->
+                OvenWithDetails(
+                    master = master,
+                    details = grouped[master.localId].orEmpty()
+                )
+            }
+        }
+    }
+
+    suspend fun refreshOvenFromServer(
+        tglAwal: String,
+        tglAkhir: String
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val dao = ovenDao ?: return@withContext Result.success(0)
+        val rangeStart = tglAwal.ifBlank { "1900-01-01" }
+        val rangeEnd = tglAkhir.ifBlank { "2099-12-31" }
+
+        val masterSql = """
+            select a.*
+            from(
+            select a.*
+            from (
+             select a.id_oven,b.tgl_masuk tgl,concat(c.hari,", ",date_format(b.tgl_masuk,"%e/%c\r %Y Week "),c.wik) hari
+                  ,b.nama nota 
+                  ,e.admin
+                  ,concat("OVEN ",b.nama," ",e.admin) ket 
+                  ,concat("OVEN",lpad(b.ID,10,"0")) u_nota
+                  ,concat("⬇️ Kode Palet "
+                    ,e.kode," ",trim(trailing "." from trim(trailing "0" from e.jml)),
+                    "Pcs ",(e.cbm)," m3" ) detail_nota 
+                  ,a.T u_item,e.jml,e.cbm
+                  ,concat(a.ID,a.kayu) AKey
+                  ,convert(4,unsigned) tbsh
+                  ,sum(ifnull(a.harga,0)) hargatotal
+                from produksi.papan_graji a 
+                  left outer join produksi.papan_oven b on b.ID=a.id_oven 
+                  left outer join produksi.papan_palet e on e.ID=a.id_palet
+                  left outer join produksi.sepekan c on c.tgl=b.tgl_masuk 
+                where b.tgl_masuk between ? and ?
+                group by a.id_oven
+                order by c.tgl desc,u_nota desc,u_item) a
+                ) a
+            order by a.tgl desc,a.u_nota desc,a.u_item
+        """.trimIndent()
+
+        val detailSql = """
+            select a.*
+            from (
+             select a.id_oven,b.tgl_masuk tgl,concat(c.hari,", ",date_format(b.tgl_masuk,"%e/%c\r %Y Week "),c.wik) hari
+                  ,b.nama nota 
+                  ,e.admin
+                  ,concat("⬇️ Kode Palet "
+                    ,e.kode," ",trim(trailing "." from trim(trailing "0" from e.jml)),
+                    "Pcs ",(e.cbm)," m3" ) detail_nota 
+                  ,a.T u_item
+                  ,concat(a.ID,a.kayu) AKey
+                  ,convert(4,unsigned) tbsh
+                  ,a.id_palet,a.kode,a.kode_papan,a.T,a.LA,a.LB,a.TA,a.TB,a.volum,a.sttp,a.kayu,a.harga
+                  ,concat(trim(trailing "." from trim(trailing "0" from a.p_jadi)),"×",trim(trailing "." from trim(trailing "0" from a.l_jadi)),"×",trim(trailing "." from trim(trailing "0" from a.t_jadi))) ukuran
+                from produksi.papan_graji a 
+                  left outer join produksi.papan_oven b on b.ID=a.id_oven 
+                  left outer join produksi.papan_palet e on e.ID=a.id_palet
+                  left outer join produksi.sepekan c on c.tgl=b.tgl_masuk 
+                where b.tgl_masuk between ? and ?
+                order by a.id_oven,a.id_palet,c.tgl desc,u_item) a
+        """.trimIndent()
+
+        val openRes = DatabaseHelpers.openDB(context, sessionDao, "produksi")
+        val conn = openRes.connection
+            ?: return@withContext Result.failure(
+                IllegalStateException(openRes.errorMessage ?: "Offline")
+            )
+
+        val fetchedPair = try {
+            conn.use { c ->
+                fun readRows(sql: String): List<Map<String, String>> {
+                    val rows = mutableListOf<Map<String, String>>()
+                    c.prepareStatement(sql).use { stmt ->
+                        DatabaseHelpers.bindParameters(stmt, listOf(rangeStart, rangeEnd))
+                        stmt.executeQuery().use { rs ->
+                            val meta = rs.metaData
+                            val colCount = meta.columnCount
+                            while (rs.next()) {
+                                val row = LinkedHashMap<String, String>(colCount)
+                                for (i in 1..colCount) {
+                                    val label = meta.getColumnLabel(i)
+                                    row[label] = runCatching { rs.getString(i) ?: "" }.getOrDefault("")
+                                }
+                                rows.add(row)
+                            }
+                        }
+                    }
+                    return rows
+                }
+                readRows(masterSql) to readRows(detailSql)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            return@withContext Result.failure(e)
+        }
+
+        val (masterRows, detailRows) = fetchedPair
+        val detailsByOvenId = detailRows.groupBy { it["id_oven"]?.trim()?.toLongOrNull() ?: 0L }
+        val now = System.currentTimeMillis()
+        val fallbackDate = tglAwal.ifBlank { AppHelpers.todayIsoDate() }
+        val weekRegex = Regex("Week\\s*(\\d+)", RegexOption.IGNORE_CASE)
+
+        val entries = masterRows.mapNotNull { mr ->
+            val idOven = mr["id_oven"]?.trim()?.toLongOrNull() ?: return@mapNotNull null
+            val rawTgl = mr["tgl"]?.trim().orEmpty()
+            val cleanTgl = if (
+                rawTgl.length >= 10 &&
+                rawTgl[4] == '-' &&
+                rawTgl[7] == '-' &&
+                !rawTgl.startsWith("0000")
+            ) {
+                rawTgl.substring(0, 10)
+            } else {
+                fallbackDate
+            }
+
+            val derived = AppHelpers.deriveDateGrouping(cleanTgl)
+            val hariRaw = mr["hari"]?.trim().orEmpty()
+            val weekNum = weekRegex.find(hariRaw)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: derived.weekNumber
+            val hariLabel = hariRaw
+                .replace('\r', ' ')
+                .replace('\n', ' ')
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .ifBlank { derived.hariLabel }
+
+            val masterEntity = OvenMasterEntity(
+                localId = 0L,
+                idOven = idOven,
+                tgl = cleanTgl,
+                hariRaw = hariRaw,
+                hariLabel = hariLabel,
+                weekNumber = weekNum,
+                nota = mr["nota"]?.trim().orEmpty().ifBlank { "OVEN-$idOven" },
+                admin = mr["admin"]?.trim().orEmpty(),
+                ket = mr["ket"]?.trim().orEmpty(),
+                uNota = mr["u_nota"]?.trim().orEmpty().ifBlank {
+                    "OVEN" + idOven.toString().padStart(10, '0')
+                },
+                detailNota = mr["detail_nota"]?.trim().orEmpty(),
+                uItem = parseRemoteNumber(mr["u_item"]) ?: 0.0,
+                jml = parseRemoteNumber(mr["jml"]) ?: 0.0,
+                cbm = parseRemoteNumber(mr["cbm"]) ?: 0.0,
+                aKey = mr["AKey"]?.trim().orEmpty(),
+                tbsh = mr["tbsh"]?.trim()?.toIntOrNull() ?: 4,
+                hargaTotal = parseRemoteNumber(mr["hargatotal"]) ?: 0.0,
+                updatedAtMs = now
+            )
+
+            val childEntities = detailsByOvenId[idOven].orEmpty().map { dr ->
+                OvenDetailEntity(
+                    localId = 0L,
+                    ovenLocalId = 0L,
+                    idOven = idOven,
+                    idPalet = dr["id_palet"]?.trim()?.toLongOrNull() ?: 0L,
+                    kode = dr["kode"]?.trim().orEmpty(),
+                    kodePapan = dr["kode_papan"]?.trim().orEmpty(),
+                    detailNota = dr["detail_nota"]?.trim().orEmpty(),
+                    aKey = dr["AKey"]?.trim().orEmpty(),
+                    tValue = parseRemoteNumber(dr["T"]) ?: 0.0,
+                    la = parseRemoteNumber(dr["LA"]) ?: 0.0,
+                    lb = parseRemoteNumber(dr["LB"]) ?: 0.0,
+                    ta = parseRemoteNumber(dr["TA"]) ?: 0.0,
+                    tb = parseRemoteNumber(dr["TB"]) ?: 0.0,
+                    volum = parseRemoteNumber(dr["volum"]) ?: 0.0,
+                    sttp = dr["sttp"]?.trim().orEmpty(),
+                    kayu = dr["kayu"]?.trim().orEmpty().ifBlank { "Papan" },
+                    harga = parseRemoteNumber(dr["harga"]) ?: 0.0,
+                    ukuran = dr["ukuran"]?.trim().orEmpty().ifBlank { "-" }
+                )
+            }
+
+            masterEntity to childEntities
+        }
+
+        dao.replaceInRange(tglAwal, tglAkhir, entries)
+        return@withContext Result.success(entries.size)
     }
 }

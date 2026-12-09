@@ -129,9 +129,9 @@ enum class TimberKayuFilter(
     val label: String,
     val defaultInputKayu: String
 ) {
-    BAYUR("BAYUR", "Bayur", "Bayur"),
-    JATI("JATI", "Jati", "Jati"),
-    LAIN("LAIN", "Lain", "Mahoni");
+    BAYUR("BAYUR", "Kayu Bayur", "Bayur"),
+    JATI("JATI", "Kayu Jati", "Jati"),
+    LAIN("LAIN", "Kayu Lain - Lain", "Galaran");
 
     fun matches(kayuValue: String): Boolean {
         val normalized = kayuValue.trim()
@@ -428,5 +428,71 @@ data class PapanItemEntity(
     val urutU1: Int = 0, // round(replace(a.kode_papan, kode_palet, ""))
     val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT
 )
+
+/**
+ * Tabel master Oven Kayu (`produksi.papan_oven` + `produksi.papan_graji` + `produksi.papan_palet` + `produksi.sepekan`)
+ * sesuai master query `OvenListScreen`.
+ */
+@Entity(
+    tableName = "oven_master",
+    indices = [Index(value = ["tgl", "uNota"])]
+)
+data class OvenMasterEntity(
+    @PrimaryKey(autoGenerate = true) val localId: Long = 0L,
+    val idOven: Long, // a.id_oven
+    val tgl: String, // b.tgl_masuk (yyyy-MM-dd)
+    val hariRaw: String = "", // hari dari query SQL
+    val hariLabel: String = "", // ringkasan tanggal & hari untuk header grup
+    val weekNumber: Int = 1, // wik / week year
+    val nota: String = "", // b.nama
+    val admin: String = "", // e.admin
+    val ket: String = "", // concat("OVEN ", b.nama, " ", e.admin)
+    val uNota: String = "", // concat("OVEN", lpad(b.ID, 10, "0"))
+    val detailNota: String = "", // detail_nota
+    val uItem: Double = 0.0, // a.T
+    val jml: Double = 0.0, // e.jml
+    val cbm: Double = 0.0, // e.cbm
+    val aKey: String = "", // AKey
+    val tbsh: Int = 4, // tbsh
+    val hargaTotal: Double = 0.0, // sum(ifnull(a.harga, 0))
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Tabel detail item Oven Kayu (`produksi.papan_graji` terhubung ke `OvenMasterEntity` via `ovenLocalId`).
+ */
+@Entity(
+    tableName = "oven_detail",
+    foreignKeys = [
+        ForeignKey(
+            entity = OvenMasterEntity::class,
+            parentColumns = ["localId"],
+            childColumns = ["ovenLocalId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["ovenLocalId", "idPalet"])]
+)
+data class OvenDetailEntity(
+    @PrimaryKey(autoGenerate = true) val localId: Long = 0L,
+    val ovenLocalId: Long,
+    val idOven: Long,
+    val idPalet: Long = 0L,
+    val kode: String = "", // a.kode
+    val kodePapan: String = "", // a.kode_papan
+    val detailNota: String = "", // detail_nota
+    val aKey: String = "", // AKey
+    val tValue: Double = 0.0, // a.T
+    val la: Double = 0.0, // a.LA
+    val lb: Double = 0.0, // a.LB
+    val ta: Double = 0.0, // a.TA
+    val tb: Double = 0.0, // a.TB
+    val volum: Double = 0.0, // a.volum
+    val sttp: String = "", // a.sttp
+    val kayu: String = "", // a.kayu
+    val harga: Double = 0.0, // a.harga
+    val ukuran: String = "" // p_jadi × l_jadi × t_jadi
+)
+
 
 
