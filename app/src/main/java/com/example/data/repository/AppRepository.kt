@@ -28,6 +28,7 @@ import com.example.data.local.TimberDao
 import com.example.data.local.TimberKayuFilter
 import com.example.helpers.AppHelpers
 import com.example.helpers.DatabaseHelpers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -1608,6 +1609,8 @@ class AppRepository(
                     syncedCount = entries.size
                 )
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1921,6 +1924,8 @@ class AppRepository(
                     syncedCount = batchEntries.size
                 )
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2049,6 +2054,8 @@ class AppRepository(
                     val dCols = readColumnsFromTable(c, "produksi", "mdf_plus")
                     Result.success(mCols to dCols)
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -2210,6 +2217,8 @@ class AppRepository(
                     val detail = master?.let { discoverRemotePenerimaanDetailTableOnConnection(c, item.jenisPenerimaan, it) }
                     Result.success(master to detail)
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -2565,6 +2574,8 @@ class AppRepository(
                     syncedCount = batchEntities.size
                 )
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2621,6 +2632,8 @@ class AppRepository(
                 )
             try {
                 conn.use { c -> Result.success(discoverRemotePenjualanTableOnConnection(c, item.jenisPenjualan)) }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 Result.failure(e)
             }

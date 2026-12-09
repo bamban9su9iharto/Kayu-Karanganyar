@@ -56,7 +56,10 @@ import com.example.ui.screens.PenjualanListScreen
 import com.example.ui.theme.KayuKaranganyarTheme
 import com.example.ui.viewmodel.ChangePasswordUiState
 import com.example.ui.viewmodel.TimberProofUiState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -1355,5 +1358,22 @@ class ExampleRobolectricTest {
 
         assertEquals("Desember 2026", selectedPeriod.wulan)
         assertTrue(refreshing)
+    }
+
+    @Test
+    fun databaseHelpers_cancelledJob_propagatesCancellationWithoutSwallowing() = runBlocking {
+        var caughtCancellation = false
+        val job = launch {
+            try {
+                delay(50)
+                DatabaseHelpers.selQry(context, db.sessionDao(), "produksi", "select 1")
+            } catch (_: CancellationException) {
+                caughtCancellation = true
+            }
+        }
+        delay(10)
+        job.cancel()
+        job.join()
+        assertTrue(caughtCancellation)
     }
 }

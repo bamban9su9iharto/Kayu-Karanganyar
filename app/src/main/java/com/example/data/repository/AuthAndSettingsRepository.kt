@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.data.local.SessionAndConfigEntity
 import com.example.data.local.SessionDao
 import com.example.helpers.DatabaseHelpers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -328,6 +329,8 @@ class AuthAndSettingsRepository(
                     rows = resultRows
                 )
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(
                 IllegalStateException("Gagal memuat ringkasan data kayu dari server.")

@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
 import com.example.data.local.SessionDao
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -335,6 +336,7 @@ object DatabaseHelpers {
             val conn = try {
                 DriverManager.getConnection(jdbcUrl, DB_USER, DB_PASS)
             } catch (firstEx: Exception) {
+                if (firstEx is CancellationException) throw firstEx
                 if (!useLan) {
                     Log.w(TAG, "Koneksi gagal (${firstEx.message}), memperbarui akses jaringan secara otomatis.")
                     ensureWanKnockTicket(sessionDao, forceKnock = true)
@@ -345,6 +347,8 @@ object DatabaseHelpers {
             }
 
             DbOpenResult(connection = conn, routeMode = routeMode)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.e(TAG, "openDB gagal untuk database=$databaseName: ${e.message} | Knock=$lastKnockDiagnosticLog", e)
             DbOpenResult(
@@ -377,6 +381,8 @@ object DatabaseHelpers {
                     }
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.e(TAG, "selQr error: ${e.message}", e)
             null
@@ -418,6 +424,8 @@ object DatabaseHelpers {
                 }
             }
             Result.success(rows)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.e(TAG, "selQry error: ${e.message}", e)
             Result.failure(e)
@@ -450,6 +458,8 @@ object DatabaseHelpers {
                     ExecResult(success = true, affectedRows = count, generatedId = genId)
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.e(TAG, "execSql error: ${e.message}", e)
             ExecResult(success = false, errorMessage = e.localizedMessage ?: "Eksekusi SQL gagal")
@@ -477,12 +487,15 @@ object DatabaseHelpers {
                     c.commit()
                     Result.success(result)
                 } catch (inner: Exception) {
+                    if (inner is CancellationException) throw inner
                     runCatching { c.rollback() }
                     throw inner
                 } finally {
                     runCatching { c.autoCommit = true }
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.e(TAG, "execTransaction error: ${e.message}", e)
             Result.failure(e)
