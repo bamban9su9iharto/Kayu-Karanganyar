@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.io.File
+import java.util.Base64
 
 plugins {
   alias(libs.plugins.android.application)
@@ -98,6 +100,51 @@ secrets {
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
+// Pastikan debug.keystore tersedia saat project disinkronkan dari GitHub ke Android Studio
+// tanpa mengubah konfigurasi signingConfigs atau buildTypes bawaan AI Studio.
+val ensureDebugKeystore by tasks.registering {
+  val ksFile = rootDir.resolve("debug.keystore")
+  val ksBase64File = rootDir.resolve("debug.keystore.base64")
+  val javaHome = System.getProperty("java.home")
+  onlyIf { !ksFile.exists() }
+  doLast {
+    if (!ksFile.exists()) {
+      ksFile.parentFile?.mkdirs()
+      if (ksBase64File.exists()) {
+        val cleanBase64 = ksBase64File.readText(Charsets.UTF_8).replace("\\s+".toRegex(), "")
+        ksFile.writeBytes(Base64.getDecoder().decode(cleanBase64))
+      } else {
+        val isWin = System.getProperty("os.name")?.lowercase()?.contains("win") == true
+        val keytoolName = if (isWin) "keytool.exe" else "keytool"
+        val keytoolFile = File(javaHome, "bin/$keytoolName")
+        val keytoolExec = if (keytoolFile.exists()) keytoolFile.absolutePath else keytoolName
+        val process = ProcessBuilder(
+          keytoolExec,
+          "-genkeypair",
+          "-v",
+          "-keystore", ksFile.absolutePath,
+          "-storepass", "android",
+          "-alias", "androiddebugkey",
+          "-keypass", "android",
+          "-keyalg", "RSA",
+          "-keysize", "2048",
+          "-validity", "10000",
+          "-dname", "CN=Android Debug,O=Android,C=US"
+        ).redirectErrorStream(true).start()
+        val exitCode = process.waitFor()
+        if (exitCode != 0) {
+          val output = process.inputStream.bufferedReader().readText()
+          error("Gagal membuat debug.keystore ($exitCode): $output")
+        }
+      }
+    }
+  }
+}
+
+tasks.matching { it.name.startsWith("validateSigningDebug") || it.name == "packageDebug" }.configureEach {
+  dependsOn(ensureDebugKeystore)
+}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
