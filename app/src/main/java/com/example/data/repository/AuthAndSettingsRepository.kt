@@ -110,31 +110,15 @@ class AuthAndSettingsRepository(
         val cfg = DatabaseHelpers.getActiveServerConfig()
 
         onStepProgress("Memeriksa akun pengguna...")
-        val mlebuSql = "select user_id, user_name from login_app.mlebu where (user_name=? or user_id=?) and passwd=password(?) limit 1"
-        val initialLoginResult = DatabaseHelpers.selQry(
+        val isLocalServer = cfg.useCustomServer
+        val mlebuSql = buildMlebuLoginSql(isLocalServer)
+        val loginResult = DatabaseHelpers.selQry(
             context = context,
             sessionDao = sessionDao,
             databaseName = "login_app",
             sql = mlebuSql,
             params = listOf(cleanInput, cleanInput, passwordInput)
         )
-
-        val loginResult = if (
-            initialLoginResult.isFailure &&
-            DatabaseHelpers.isMysqlPasswordFunctionMissingError(initialLoginResult.exceptionOrNull())
-        ) {
-            val hashedPwd = DatabaseHelpers.mysql5PasswordHash(passwordInput)
-            val fallbackSql = "select user_id, user_name from login_app.mlebu where (user_name=? or user_id=?) and passwd=? limit 1"
-            DatabaseHelpers.selQry(
-                context = context,
-                sessionDao = sessionDao,
-                databaseName = "login_app",
-                sql = fallbackSql,
-                params = listOf(cleanInput, cleanInput, hashedPwd)
-            )
-        } else {
-            initialLoginResult
-        }
 
         if (loginResult.isFailure) {
             val targetLabel = if (cfg.useCustomServer) {
@@ -190,6 +174,8 @@ class AuthAndSettingsRepository(
 
     /**
      * Ganti Password WAJIB langsung ke MySQL `login_app.mlebu` (dilarang keras menggunakan SQLite).
+     * - Jika Server Online (MySQL 5): menggunakan fungsi `password(?)`.
+     * - Jika Server Lokal PC (MySQL 8): menggunakan `concat('*', upper(sha1(unhex(sha1(?)))))`.
      */
     suspend fun changePasswordDirectMySql(
         oldPassword: String,
@@ -212,29 +198,19 @@ class AuthAndSettingsRepository(
             )
         }
 
+        val isLocalServer = sessionDao.getConfig()?.useCustomServer
+            ?: DatabaseHelpers.getActiveServerConfig().useCustomServer
+
         // 1. Verifikasi password lama langsung pada login_app.mlebu
-        val verifySql = "select user_id from login_app.mlebu where user_id=? and user_name=? and passwd=password(?) limit 1"
+        val verifySql = buildMlebuVerifyPasswordSql(isLocalServer)
         val targetUserName = currentUser.userName.ifBlank { currentUser.userId }
-        val initialVerifyRes = DatabaseHelpers.selQry(
+        val verifyRes = DatabaseHelpers.selQry(
             context = context,
             sessionDao = sessionDao,
             databaseName = "login_app",
             sql = verifySql,
             params = listOf(currentUser.userId, targetUserName, oldPassword)
         )
-        val useHashFallback = initialVerifyRes.isFailure &&
-            DatabaseHelpers.isMysqlPasswordFunctionMissingError(initialVerifyRes.exceptionOrNull())
-        val verifyRes = if (useHashFallback) {
-            DatabaseHelpers.selQry(
-                context = context,
-                sessionDao = sessionDao,
-                databaseName = "login_app",
-                sql = "select user_id from login_app.mlebu where user_id=? and user_name=? and passwd=? limit 1",
-                params = listOf(currentUser.userId, targetUserName, DatabaseHelpers.mysql5PasswordHash(oldPassword))
-            )
-        } else {
-            initialVerifyRes
-        }
         if (verifyRes.isFailure) {
             return Result.failure(
                 IllegalStateException(
@@ -248,29 +224,14 @@ class AuthAndSettingsRepository(
         }
 
         // 2. Perbarui password langsung pada login_app.mlebu
-        val execRes = if (useHashFallback) {
-            DatabaseHelpers.execSql(
-                context = context,
-                sessionDao = sessionDao,
-                databaseName = "login_app",
-                sql = "update login_app.mlebu set passwd=? where user_id=? and user_name=? and passwd=?",
-                params = listOf(
-                    DatabaseHelpers.mysql5PasswordHash(newPassword),
-                    currentUser.userId,
-                    targetUserName,
-                    DatabaseHelpers.mysql5PasswordHash(oldPassword)
-                )
-            )
-        } else {
-            val updateSql = "update login_app.mlebu set passwd=password(?) where user_id=? and user_name=? and passwd=password(?)"
-            DatabaseHelpers.execSql(
-                context = context,
-                sessionDao = sessionDao,
-                databaseName = "login_app",
-                sql = updateSql,
-                params = listOf(newPassword, currentUser.userId, targetUserName, oldPassword)
-            )
-        }
+        val updateSql = buildMlebuUpdatePasswordSql(isLocalServer)
+        val execRes = DatabaseHelpers.execSql(
+            context = context,
+            sessionDao = sessionDao,
+            databaseName = "login_app",
+            sql = updateSql,
+            params = listOf(newPassword, currentUser.userId, targetUserName, oldPassword)
+        )
 
         return if (execRes.success && execRes.affectedRows > 0) {
             Result.success("Kata sandi berhasil diperbarui.")
@@ -281,6 +242,30 @@ class AuthAndSettingsRepository(
                         ?: "Gagal memperbarui kata sandi. Silakan coba lagi."
                 )
             )
+        }
+    }
+
+    internal fun buildMlebuLoginSql(isLocalServer: Boolean): String {
+        return if (isLocalServer) {
+            "select user_id, user_name from login_app.mlebu where (user_name=? or user_id=?) and passwd=concat('*', upper(sha1(unhex(sha1(?))))) limit 1"
+        } else {
+            "select user_id, user_name from login_app.mlebu where (user_name=? or user_id=?) and passwd=password(?) limit 1"
+        }
+    }
+
+    internal fun buildMlebuVerifyPasswordSql(isLocalServer: Boolean): String {
+        return if (isLocalServer) {
+            "select user_id from login_app.mlebu where user_id=? and user_name=? and passwd=concat('*', upper(sha1(unhex(sha1(?))))) limit 1"
+        } else {
+            "select user_id from login_app.mlebu where user_id=? and user_name=? and passwd=password(?) limit 1"
+        }
+    }
+
+    internal fun buildMlebuUpdatePasswordSql(isLocalServer: Boolean): String {
+        return if (isLocalServer) {
+            "update login_app.mlebu set passwd=concat('*', upper(sha1(unhex(sha1(?))))) where user_id=? and user_name=? and passwd=concat('*', upper(sha1(unhex(sha1(?)))))"
+        } else {
+            "update login_app.mlebu set passwd=password(?) where user_id=? and user_name=? and passwd=password(?)"
         }
     }
 

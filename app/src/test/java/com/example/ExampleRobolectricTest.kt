@@ -1796,25 +1796,35 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun databaseHelpers_mysql5PasswordHash_matchesStandardVectorAndDetectsError() {
-        assertEquals("", DatabaseHelpers.mysql5PasswordHash(""))
-        assertEquals(
-            "*6C8989366EAF75BB670AD8EA7A7FC1176A95CEF4",
-            DatabaseHelpers.mysql5PasswordHash("mypass")
-        )
-        val hash = DatabaseHelpers.mysql5PasswordHash("lorelab")
-        assertTrue(hash.startsWith("*"))
-        assertEquals(41, hash.length)
+    fun authRepository_mlebuPasswordQueries_switchBetweenOnlineAndLocalMysql8() {
+        val repo = AuthAndSettingsRepository(context, db.sessionDao())
 
-        assertTrue(
-            DatabaseHelpers.isMysqlPasswordFunctionMissingError(
-                IllegalStateException("FUNCTION login_app.password does not exist")
-            )
+        // Server Online (MySQL 5): tetap memakai password(?)
+        assertEquals(
+            "select user_id, user_name from login_app.mlebu where (user_name=? or user_id=?) and passwd=password(?) limit 1",
+            repo.buildMlebuLoginSql(isLocalServer = false)
         )
-        assertFalse(
-            DatabaseHelpers.isMysqlPasswordFunctionMissingError(
-                IllegalStateException("Communications link failure")
-            )
+        assertEquals(
+            "select user_id from login_app.mlebu where user_id=? and user_name=? and passwd=password(?) limit 1",
+            repo.buildMlebuVerifyPasswordSql(isLocalServer = false)
+        )
+        assertEquals(
+            "update login_app.mlebu set passwd=password(?) where user_id=? and user_name=? and passwd=password(?)",
+            repo.buildMlebuUpdatePasswordSql(isLocalServer = false)
+        )
+
+        // Lokal PC (MySQL 8): memakai concat('*', upper(sha1(unhex(sha1(?)))))
+        assertEquals(
+            "select user_id, user_name from login_app.mlebu where (user_name=? or user_id=?) and passwd=concat('*', upper(sha1(unhex(sha1(?))))) limit 1",
+            repo.buildMlebuLoginSql(isLocalServer = true)
+        )
+        assertEquals(
+            "select user_id from login_app.mlebu where user_id=? and user_name=? and passwd=concat('*', upper(sha1(unhex(sha1(?))))) limit 1",
+            repo.buildMlebuVerifyPasswordSql(isLocalServer = true)
+        )
+        assertEquals(
+            "update login_app.mlebu set passwd=concat('*', upper(sha1(unhex(sha1(?))))) where user_id=? and user_name=? and passwd=concat('*', upper(sha1(unhex(sha1(?)))))",
+            repo.buildMlebuUpdatePasswordSql(isLocalServer = true)
         )
     }
 

@@ -24,7 +24,6 @@ import java.net.NetworkInterface
 import java.net.Proxy
 import java.net.Socket
 import java.net.SocketTimeoutException
-import java.security.MessageDigest
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.PreparedStatement
@@ -153,41 +152,6 @@ object DatabaseHelpers {
         )
         activeServerConfig = synced
         return synced
-    }
-
-    /**
-     * Menghitung hash `PASSWORD(?)` kompatibel MySQL 4.1+/5.x (`*` + SHA1(SHA1(utf8)) uppercase)
-     * sebagai fallback otomatis apabila server lokal menggunakan MySQL 8.0 / MariaDB baru tanpa fungsi SQL `PASSWORD()`.
-     */
-    fun mysql5PasswordHash(plainPassword: String): String {
-        if (plainPassword.isEmpty()) return ""
-        val sha1 = MessageDigest.getInstance("SHA-1")
-        val stage1 = sha1.digest(plainPassword.toByteArray(Charsets.UTF_8))
-        sha1.reset()
-        val stage2 = sha1.digest(stage1)
-        val hex = StringBuilder(stage2.size * 2 + 1)
-        hex.append('*')
-        for (b in stage2) {
-            hex.append(String.format("%02X", b))
-        }
-        return hex.toString()
-    }
-
-    fun isMysqlPasswordFunctionMissingError(error: Throwable?): Boolean {
-        var cur: Throwable? = error
-        while (cur != null) {
-            val msg = cur.message.orEmpty().lowercase()
-            if (msg.contains("password") &&
-                (msg.contains("does not exist") ||
-                    msg.contains("not exist") ||
-                    msg.contains("unknown function") ||
-                    msg.contains("syntax"))
-            ) {
-                return true
-            }
-            cur = cur.cause
-        }
-        return false
     }
 
     private fun isPrivateLanIp(host: String): Boolean {
