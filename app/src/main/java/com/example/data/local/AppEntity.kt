@@ -30,7 +30,10 @@ data class SessionAndConfigEntity(
     val alamatPerusahaan: String = "PT Pijar Sukma — Karanganyar",
     val adminPenjualan: String = "",
     val adminTeliKayu: String = "",
-    val adminTeliPapan: String = ""
+    val adminTeliPapan: String = "",
+    val useCustomServer: Boolean = false,
+    val customServerHost: String = "192.168.0.52",
+    val customServerPort: Int = 3307
 )
 
 /**

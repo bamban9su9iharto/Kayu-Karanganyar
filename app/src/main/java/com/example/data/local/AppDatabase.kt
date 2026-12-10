@@ -516,7 +516,7 @@ interface OvenDao {
         OvenMasterEntity::class,
         OvenDetailEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 @TypeConverters(KayuTypeConverters::class)

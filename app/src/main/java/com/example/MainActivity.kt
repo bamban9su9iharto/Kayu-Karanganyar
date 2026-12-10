@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
                 val loginState by mainVm.loginState.collectAsStateWithLifecycle()
                 val changePasswordState by mainVm.changePasswordState.collectAsStateWithLifecycle()
                 val timberProofState by mainVm.timberProofState.collectAsStateWithLifecycle()
+                val connectionTestState by mainVm.connectionTestState.collectAsStateWithLifecycle()
                 val showProofDialog by mainVm.showProofDialog.collectAsStateWithLifecycle()
                 val statusBanner by mainVm.statusBanner.collectAsStateWithLifecycle()
                 val periods by mainVm.periodsState.collectAsStateWithLifecycle()
@@ -196,7 +197,13 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onOpenAiImageStudio = {
                                         navController.navigate(AppRoutes.ROUTE_AI_IMAGE)
-                                    }
+                                    },
+                                    config = config,
+                                    connectionTestState = connectionTestState,
+                                    onTestServerConnection = mainVm::testServerConnection,
+                                    onDiscoverLocalServer = mainVm::discoverLocalServer,
+                                    onConnectServer = mainVm::connectServer,
+                                    onResetConnectionTest = mainVm::resetConnectionTestState
                                 )
                             }
 

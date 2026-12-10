@@ -1,6 +1,7 @@
 
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,21 +29,28 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Forest
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Park
 import androidx.compose.material.icons.rounded.PointOfSale
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sell
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storage
@@ -54,6 +62,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,6 +73,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,12 +88,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.SessionAndConfigEntity
 import com.example.data.repository.ActiveUserSession
 import com.example.helpers.AppHelpers
 import com.example.helpers.DatabaseHelpers
@@ -91,6 +104,7 @@ import com.example.ui.components.KayuTopBar
 import com.example.ui.theme.LocalKayuColors
 import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.viewmodel.ChangePasswordUiState
+import com.example.ui.viewmodel.ConnectionTestUiState
 import com.example.ui.viewmodel.LoginUiState
 import com.example.ui.viewmodel.TimberProofUiState
 
@@ -134,7 +148,13 @@ fun DashboardScreen(
     onOpenPenjualan: (String, String) -> Unit = { _, _ -> },
     onOpenSettings: () -> Unit,
     onOpenAiChat: () -> Unit,
-    onOpenAiImageStudio: () -> Unit
+    onOpenAiImageStudio: () -> Unit,
+    config: SessionAndConfigEntity = SessionAndConfigEntity(),
+    connectionTestState: ConnectionTestUiState = ConnectionTestUiState.Idle,
+    onTestServerConnection: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onDiscoverLocalServer: (String, String) -> Unit = { _, _ -> },
+    onConnectServer: (String, String, Boolean, () -> Unit) -> Unit = { _, _, _, _ -> },
+    onResetConnectionTest: () -> Unit = {}
 ) {
     val ext = LocalKayuColors.current
     val isLoggedIn = session.isLoggedIn
@@ -145,6 +165,7 @@ fun DashboardScreen(
 
     var showUserRefDialog by remember { mutableStateOf(false) }
     var showChangePasswordDialog by remember { mutableStateOf(false) }
+    var showConnectionDialog by remember { mutableStateOf(false) }
 
     val menus = listOf(
         DashboardMenuItem(
@@ -322,6 +343,10 @@ fun DashboardScreen(
                             session = session,
                             connectionState = connectionState,
                             onOpenLogin = onOpenLogin,
+                            onOpenConnectionDialog = {
+                                onResetConnectionTest()
+                                showConnectionDialog = true
+                            },
                             onOpenUserReference = { showUserRefDialog = true },
                             onRunProofCheck = onRunProofCheck
                         )
@@ -371,6 +396,27 @@ fun DashboardScreen(
             onDismiss = onDismissProofDialog
         )
     }
+
+    // Dialog Popup Pengaturan Koneksi Server (Lokal PC / Server Online)
+    if (showConnectionDialog) {
+        ConnectionConfigDialog(
+            config = config,
+            testState = connectionTestState,
+            onResetTest = onResetConnectionTest,
+            onTest = onTestServerConnection,
+            onDiscoverLocal = onDiscoverLocalServer,
+            onConnect = { host, portText, useCustom ->
+                onConnectServer(host, portText, useCustom) {
+                    onResetConnectionTest()
+                    showConnectionDialog = false
+                }
+            },
+            onDismiss = {
+                onResetConnectionTest()
+                showConnectionDialog = false
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -379,6 +425,7 @@ private fun DashboardHeroCard(
     session: ActiveUserSession,
     connectionState: DatabaseHelpers.ConnectionProbeResult,
     onOpenLogin: () -> Unit,
+    onOpenConnectionDialog: () -> Unit,
     onOpenUserReference: () -> Unit,
     onRunProofCheck: () -> Unit
 ) {
@@ -459,6 +506,25 @@ private fun DashboardHeroCard(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Masuk")
                         }
+                        OutlinedButton(
+                            onClick = onOpenConnectionDialog,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.75f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = Color.Black.copy(alpha = 0.35f),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("connection_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lan,
+                                contentDescription = "Pengaturan Koneksi",
+                                tint = Color.White
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Koneksi", color = Color.White)
+                        }
                     } else {
                         Button(
                             onClick = onRunProofCheck,
@@ -479,6 +545,11 @@ private fun DashboardHeroCard(
                         }
                         OutlinedButton(
                             onClick = onOpenUserReference,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.72f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = Color.Black.copy(alpha = 0.35f),
+                                contentColor = Color.White
+                            ),
                             modifier = Modifier
                                 .height(48.dp)
                                 .testTag("user_reference_button")
@@ -490,6 +561,25 @@ private fun DashboardHeroCard(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Profil & Sandi", color = Color.White)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenConnectionDialog,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.72f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = Color.Black.copy(alpha = 0.35f),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("connection_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lan,
+                                contentDescription = "Pengaturan Koneksi",
+                                tint = Color.White
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Koneksi", color = Color.White)
                         }
                     }
                 }
@@ -684,6 +774,337 @@ private fun ChangePasswordDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Tutup") }
+        }
+    )
+}
+
+/**
+ * Dialog popup pengaturan koneksi database (Lokal PC atau Server Online)
+ * dengan input No IP Server, Port Server, tombol Test (menjalankan uji SELECT 1),
+ * dan tombol Connect (aktif hanya setelah uji koneksi berhasil).
+ */
+@Composable
+private fun ConnectionConfigDialog(
+    config: SessionAndConfigEntity,
+    testState: ConnectionTestUiState,
+    onResetTest: () -> Unit,
+    onTest: (String, String, Boolean) -> Unit,
+    onDiscoverLocal: (String, String) -> Unit,
+    onConnect: (String, String, Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val ext = LocalKayuColors.current
+    var useCustomServer by remember { mutableStateOf(config.useCustomServer) }
+    var hostText by remember {
+        mutableStateOf(
+            if (config.useCustomServer) {
+                config.customServerHost.ifBlank { DatabaseHelpers.DEFAULT_LOCAL_PC_HOST }
+            } else {
+                DatabaseHelpers.ONLINE_WAN_HOST
+            }
+        )
+    }
+    var portText by remember {
+        mutableStateOf(
+            if (config.useCustomServer) {
+                config.customServerPort.takeIf { it in 1..65535 }?.toString()
+                    ?: DatabaseHelpers.DEFAULT_LOCAL_PC_PORT.toString()
+            } else {
+                DatabaseHelpers.ONLINE_WAN_PORT.toString()
+            }
+        )
+    }
+
+    LaunchedEffect(testState) {
+        if (testState is ConnectionTestUiState.Success) {
+            hostText = testState.host
+            portText = testState.port.toString()
+            useCustomServer = testState.useCustomServer
+        }
+    }
+
+    val cleanHost = hostText.trim()
+    val parsedPort = portText.trim().toIntOrNull()
+    val isBusy = testState is ConnectionTestUiState.Testing || testState is ConnectionTestUiState.Discovering
+    val isTestPassed = testState is ConnectionTestUiState.Success &&
+        testState.host == cleanHost &&
+        testState.port == parsedPort &&
+        testState.useCustomServer == useCustomServer
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lan,
+                        contentDescription = "Pengaturan Koneksi",
+                        tint = ext.systemGreen
+                    )
+                    Text("Koneksi Server")
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("connection_close_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Tutup"
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Pilih tujuan server database (Server Online atau Lokal PC):",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ext.textSecondary
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = !useCustomServer,
+                        onClick = {
+                            useCustomServer = false
+                            hostText = DatabaseHelpers.ONLINE_WAN_HOST
+                            portText = DatabaseHelpers.ONLINE_WAN_PORT.toString()
+                            onResetTest()
+                        },
+                        label = { Text("Server Online") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Public,
+                                contentDescription = "Server Online",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("connection_mode_online")
+                    )
+                    FilterChip(
+                        selected = useCustomServer,
+                        onClick = {
+                            useCustomServer = true
+                            hostText = config.customServerHost.ifBlank { DatabaseHelpers.DEFAULT_LOCAL_PC_HOST }
+                            portText = config.customServerPort.takeIf { it in 1..65535 }?.toString()
+                                ?: DatabaseHelpers.DEFAULT_LOCAL_PC_PORT.toString()
+                            onResetTest()
+                        },
+                        label = { Text("Lokal PC") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Lan,
+                                contentDescription = "Server Lokal PC",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("connection_mode_local")
+                    )
+                }
+
+                OutlinedTextField(
+                    value = hostText,
+                    onValueChange = { input ->
+                        hostText = input
+                        useCustomServer = input.trim() != DatabaseHelpers.ONLINE_WAN_HOST ||
+                            portText.trim() != DatabaseHelpers.ONLINE_WAN_PORT.toString()
+                        onResetTest()
+                    },
+                    label = { Text("No IP Server") },
+                    placeholder = { Text(DatabaseHelpers.DEFAULT_LOCAL_PC_HOST) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("connection_ip_input")
+                )
+
+                OutlinedTextField(
+                    value = portText,
+                    onValueChange = { input ->
+                        val digits = input.filter { it.isDigit() }
+                        portText = digits
+                        useCustomServer = hostText.trim() != DatabaseHelpers.ONLINE_WAN_HOST ||
+                            digits != DatabaseHelpers.ONLINE_WAN_PORT.toString()
+                        onResetTest()
+                    },
+                    label = { Text("Port Server") },
+                    placeholder = { Text(DatabaseHelpers.DEFAULT_LOCAL_PC_PORT.toString()) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("connection_port_input")
+                )
+
+                when (testState) {
+                    ConnectionTestUiState.Idle -> {
+                        Text(
+                            text = "Klik Test terlebih dahulu. Jika berhasil, tombol Connect akan aktif.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.textSecondary
+                        )
+                    }
+                    ConnectionTestUiState.Testing -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = "Menguji koneksi ke $cleanHost:$portText...",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    ConnectionTestUiState.Discovering -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = "Melacak server MySQL lokal pada LAN & emulator (10.0.2.2)...",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    is ConnectionTestUiState.Success -> {
+                        Surface(
+                            color = ext.systemGreen.copy(alpha = 0.14f),
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics(mergeDescendants = true) {}
+                                .testTag("connection_test_status")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Koneksi Berhasil",
+                                    tint = ext.systemGreen
+                                )
+                                Column {
+                                    Text(
+                                        text = testState.message,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ext.systemGreen
+                                    )
+                                    if (testState.detail.isNotBlank()) {
+                                        Text(
+                                            text = testState.detail,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is ConnectionTestUiState.Error -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics(mergeDescendants = true) {}
+                                .testTag("connection_test_status")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = "Koneksi Gagal",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Column {
+                                    Text(
+                                        text = testState.message,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    if (testState.detail.isNotBlank()) {
+                                        Text(
+                                            text = testState.detail,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (useCustomServer) {
+                    OutlinedButton(
+                        onClick = { onDiscoverLocal(cleanHost, portText.trim()) },
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("connection_discover_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Lacak Server Lokal",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Lacak Server Lokal / Emulator")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConnect(cleanHost, portText.trim(), useCustomServer) },
+                enabled = isTestPassed && !isBusy,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("connection_connect_button")
+            ) {
+                Text("Connect")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = { onTest(cleanHost, portText.trim(), useCustomServer) },
+                enabled = !isBusy && cleanHost.isNotBlank() && portText.isNotBlank(),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("connection_test_button")
+            ) {
+                Text("Test")
+            }
         }
     )
 }

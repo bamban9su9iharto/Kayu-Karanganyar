@@ -132,6 +132,7 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             SettingsNetworkAndSecurityCard(
+                                config = config,
                                 connectionState = connectionState,
                                 onRefreshConnection = onRefreshConnection
                             )
@@ -161,6 +162,7 @@ fun SettingsScreen(
                             onAdminTeliPapanChange = { adminTeliPapan = it }
                         )
                         SettingsNetworkAndSecurityCard(
+                            config = config,
                             connectionState = connectionState,
                             onRefreshConnection = onRefreshConnection
                         )
@@ -233,6 +235,7 @@ private fun SettingsGeneralCard(
 
 @Composable
 private fun SettingsNetworkAndSecurityCard(
+    config: SessionAndConfigEntity,
     connectionState: DatabaseHelpers.ConnectionProbeResult,
     onRefreshConnection: () -> Unit
 ) {
@@ -256,6 +259,16 @@ private fun SettingsNetworkAndSecurityCard(
 
         Spacer(modifier = Modifier.height(14.dp))
 
+        Text(
+            text = if (config.useCustomServer) {
+                "Server Terpilih: Lokal PC (${config.customServerHost}:${config.customServerPort})"
+            } else {
+                "Server Terpilih: Server Online (${DatabaseHelpers.ONLINE_WAN_HOST}:${DatabaseHelpers.ONLINE_WAN_PORT})"
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = ext.textSecondary
+        )
+        Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = "Status Jaringan: ${connectionState.detailMessage}",
             style = MaterialTheme.typography.bodyMedium,

@@ -64,6 +64,23 @@ sealed interface TimberProofUiState {
     data class Error(val routeDetail: String, val message: String) : TimberProofUiState
 }
 
+sealed interface ConnectionTestUiState {
+    data object Idle : ConnectionTestUiState
+    data object Testing : ConnectionTestUiState
+    data object Discovering : ConnectionTestUiState
+    data class Success(
+        val message: String,
+        val detail: String,
+        val host: String,
+        val port: Int,
+        val useCustomServer: Boolean
+    ) : ConnectionTestUiState
+    data class Error(
+        val message: String,
+        val detail: String = ""
+    ) : ConnectionTestUiState
+}
+
 /**
  * ViewModel utama untuk Dashboard, Sesi Login/Ganti Password murni MySQL, Pengaturan,
  * Status Jaringan (LAN/WAN + Knocking), Daftar Kayu Log (HAS-Grid),
@@ -109,6 +126,9 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
 
     private val _timberProofState = MutableStateFlow<TimberProofUiState>(TimberProofUiState.Idle)
     val timberProofState: StateFlow<TimberProofUiState> = _timberProofState.asStateFlow()
+
+    private val _connectionTestState = MutableStateFlow<ConnectionTestUiState>(ConnectionTestUiState.Idle)
+    val connectionTestState: StateFlow<ConnectionTestUiState> = _connectionTestState.asStateFlow()
 
     private val _showProofDialog = MutableStateFlow(false)
     val showProofDialog: StateFlow<Boolean> = _showProofDialog.asStateFlow()
@@ -299,6 +319,96 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
             _isProbingNetwork.value = true
             _connectionState.value = authRepository.probeConnection()
             _isProbingNetwork.value = false
+        }
+    }
+
+    fun resetConnectionTestState() {
+        _connectionTestState.value = ConnectionTestUiState.Idle
+    }
+
+    fun testServerConnection(host: String, portText: String, useCustomServer: Boolean) {
+        val cleanHost = host.trim()
+        val parsedPort = portText.trim().toIntOrNull()
+        if (cleanHost.isEmpty() || cleanHost.any { it.isWhitespace() } || parsedPort == null || parsedPort !in 1..65535) {
+            _connectionTestState.value = ConnectionTestUiState.Error(
+                message = "Koneksi Gagal",
+                detail = "No IP server atau Port server tidak valid."
+            )
+            return
+        }
+        viewModelScope.launch {
+            _connectionTestState.value = ConnectionTestUiState.Testing
+            val outcome = authRepository.testServerConnection(
+                host = cleanHost,
+                port = parsedPort,
+                useCustomServer = useCustomServer
+            )
+            _connectionTestState.value = if (outcome.success) {
+                ConnectionTestUiState.Success(
+                    message = outcome.message,
+                    detail = outcome.detail,
+                    host = cleanHost,
+                    port = parsedPort,
+                    useCustomServer = useCustomServer
+                )
+            } else {
+                ConnectionTestUiState.Error(
+                    message = outcome.message,
+                    detail = outcome.detail
+                )
+            }
+        }
+    }
+
+    fun discoverLocalServer(preferredHost: String, preferredPortText: String) {
+        val preferredPort = preferredPortText.trim().toIntOrNull() ?: DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
+        viewModelScope.launch {
+            _connectionTestState.value = ConnectionTestUiState.Discovering
+            val outcome = authRepository.discoverLocalServer(
+                preferredHost = preferredHost,
+                preferredPort = preferredPort
+            )
+            _connectionTestState.value = if (outcome.found) {
+                ConnectionTestUiState.Success(
+                    message = outcome.message,
+                    detail = outcome.detail,
+                    host = outcome.host,
+                    port = outcome.port,
+                    useCustomServer = true
+                )
+            } else {
+                ConnectionTestUiState.Error(
+                    message = outcome.message,
+                    detail = outcome.detail
+                )
+            }
+        }
+    }
+
+    fun connectServer(
+        host: String,
+        portText: String,
+        useCustomServer: Boolean,
+        onConnected: () -> Unit = {}
+    ) {
+        val cleanHost = host.trim()
+        val parsedPort = portText.trim().toIntOrNull()
+            ?: if (useCustomServer) DatabaseHelpers.DEFAULT_LOCAL_PC_PORT else DatabaseHelpers.ONLINE_WAN_PORT
+        viewModelScope.launch {
+            _isProbingNetwork.value = true
+            val probe = authRepository.saveAndApplyServerConfig(
+                host = cleanHost,
+                port = parsedPort,
+                useCustomServer = useCustomServer
+            )
+            _connectionState.value = probe
+            _isProbingNetwork.value = false
+            _statusBanner.value = if (useCustomServer) {
+                "Pengaturan koneksi disimpan: Server Lokal ($cleanHost:$parsedPort)"
+            } else {
+                "Pengaturan koneksi disimpan: Server Online"
+            }
+            onConnected()
         }
     }
 

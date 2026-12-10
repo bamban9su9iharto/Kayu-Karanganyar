@@ -7,9 +7,14 @@ import android.util.Log
 import com.example.data.local.SessionDao
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.ConnectException
@@ -44,8 +49,13 @@ object DatabaseHelpers {
     private const val LAN_PORT = 3306
     private const val LAN_SUBNET_PREFIX = "192.168.0."
 
-    private const val WAN_HOST = "210.87.88.182"
-    private const val WAN_PORT = 12321
+    const val DEFAULT_LOCAL_PC_HOST = "192.168.0.52"
+    const val DEFAULT_LOCAL_PC_PORT = 3307
+    const val ONLINE_WAN_HOST = "210.87.88.182"
+    const val ONLINE_WAN_PORT = 12321
+
+    private const val WAN_HOST = ONLINE_WAN_HOST
+    private const val WAN_PORT = ONLINE_WAN_PORT
     private val KNOCK_PORTS = listOf(7000, 8000, 9000)
 
     // Masa berlaku tiket akses jaringan Mikrotik = 8 jam; diperbarui otomatis pada 7 jam 30 menit (30 menit sebelum habis)
@@ -57,6 +67,26 @@ object DatabaseHelpers {
         WAN_KNOCKED,
         OFFLINE
     }
+
+    data class ServerTargetConfig(
+        val useCustomServer: Boolean = false,
+        val customHost: String = DEFAULT_LOCAL_PC_HOST,
+        val customPort: Int = DEFAULT_LOCAL_PC_PORT
+    )
+
+    data class ConnectionTestOutcome(
+        val success: Boolean,
+        val message: String,
+        val detail: String = ""
+    )
+
+    data class ServerDiscoveryOutcome(
+        val found: Boolean,
+        val host: String = "",
+        val port: Int = DEFAULT_LOCAL_PC_PORT,
+        val message: String,
+        val detail: String = ""
+    )
 
     data class ConnectionProbeResult(
         val routeMode: NetworkRouteMode = NetworkRouteMode.OFFLINE,
@@ -84,6 +114,37 @@ object DatabaseHelpers {
 
     @Volatile
     private var lastKnockDiagnosticLog: String = "Belum ada aktivitas Port Knocking."
+
+    @Volatile
+    private var activeServerConfig: ServerTargetConfig = ServerTargetConfig()
+
+    fun getActiveServerConfig(): ServerTargetConfig = activeServerConfig
+
+    fun updateActiveServerConfig(
+        useCustomServer: Boolean,
+        customHost: String,
+        customPort: Int
+    ) {
+        val cleanHost = customHost.trim().ifBlank { DEFAULT_LOCAL_PC_HOST }
+        val validPort = if (customPort in 1..65535) customPort else DEFAULT_LOCAL_PC_PORT
+        activeServerConfig = ServerTargetConfig(
+            useCustomServer = useCustomServer,
+            customHost = cleanHost,
+            customPort = validPort
+        )
+        if (useCustomServer) {
+            lastKnockDiagnosticLog = "Mode Lokal ($cleanHost:$validPort)"
+        }
+    }
+
+    private fun isPrivateLanIp(host: String): Boolean {
+        val h = host.trim()
+        return h.startsWith("192.168.") ||
+            h.startsWith("10.") ||
+            h.startsWith("172.") ||
+            h.equals("localhost", ignoreCase = true) ||
+            h == "127.0.0.1"
+    }
 
     /**
      * Memeriksa apakah perangkat memiliki akses internet / jaringan aktif.
@@ -136,12 +197,12 @@ object DatabaseHelpers {
     }
 
     /**
-     * Tahap 1 Pengujian LAN: memeriksa keterjangkauan socket 192.168.0.1:3306.
-     * Diuji apabila perangkat berada di subnet 192.168.0.x ATAU menggunakan IP emulator NAT (10.0.2.x)
-     * yang mungkin berada di PC jaringan pabrik. Tidak membuang waktu jika hanya data seluler.
+     * Tahap 1 Pengujian LAN:
+     * - Dalam Mode Lokal PC/Custom: uji langsung socket host:port yang dikonfigurasi (selama tidak hanya data seluler untuk IP privat).
+     * - Dalam Mode Server Online: periksa socket 192.168.0.1:3306 apabila di subnet 192.168.0.x atau emulator 10.0.2.x.
      */
     suspend fun isLanDatabaseReachable(context: Context? = null): Boolean = withContext(Dispatchers.IO) {
-        val localIp = getDeviceIpv4Address()
+        val cfg = activeServerConfig
         val isCellularOnly = context?.let { ctx ->
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
@@ -151,6 +212,23 @@ object DatabaseHelpers {
                 !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
         } ?: false
 
+        if (cfg.useCustomServer) {
+            val shouldProbeCustomSocket = !isCellularOnly || !isPrivateLanIp(cfg.customHost)
+            if (!shouldProbeCustomSocket) {
+                return@withContext false
+            }
+            return@withContext try {
+                Socket(Proxy.NO_PROXY).use { socket ->
+                    socket.connect(InetSocketAddress(cfg.customHost, cfg.customPort), 700)
+                    true
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "LAN ${cfg.customHost}:${cfg.customPort} tidak terjangkau (${e.message}).")
+                false
+            }
+        }
+
+        val localIp = getDeviceIpv4Address()
         val shouldProbeLanSocket = localIp?.startsWith(LAN_SUBNET_PREFIX) == true ||
             (!isCellularOnly && localIp?.startsWith("10.0.2.") == true)
 
@@ -172,9 +250,15 @@ object DatabaseHelpers {
      * Mengeksekusi Mikrotik Port Knocking secara berurutan ke port 7000 -> 8000 -> 9000
      * menggunakan socket TCP langsung (Proxy.NO_PROXY) dengan timeout 1 detik per port
      * (setara `curl -m 1 http://210.87.88.182:7000` dst), plus jeda antar port agar rule Mikrotik
-     * menerima urutan paket secara akurat.
+     * menerima urutan paket secara akurat. Tidak dijalankan pada Mode Lokal PC.
      */
-    suspend fun performWanPortKnocking(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun performWanPortKnocking(forceExecuteForOnlineTest: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        val cfg = activeServerConfig
+        if (cfg.useCustomServer && !forceExecuteForOnlineTest) {
+            lastKnockDiagnosticLog = "Mode Lokal (${cfg.customHost}:${cfg.customPort})"
+            return@withContext false
+        }
+
         val logBuilder = StringBuilder()
         var reachedNetwork = false
 
@@ -228,6 +312,12 @@ object DatabaseHelpers {
         forceKnock: Boolean = false
     ): Long = knockMutex.withLock {
         withContext(Dispatchers.IO) {
+            val cfg = activeServerConfig
+            if (cfg.useCustomServer) {
+                lastKnockDiagnosticLog = "Mode Lokal (${cfg.customHost}:${cfg.customPort})"
+                return@withContext KNOCK_TICKET_VALIDITY_MS
+            }
+
             val config = sessionDao.getConfig()
             val lastKnock = config?.lastWanKnockEpochMs ?: 0L
             val now = System.currentTimeMillis()
@@ -254,6 +344,9 @@ object DatabaseHelpers {
      * Jika <= 0, sistem wajib langsung menjalankan perpanjangan secara transparan di latar belakang.
      */
     suspend fun millisUntilNextWanRenewal(sessionDao: SessionDao): Long = withContext(Dispatchers.IO) {
+        if (activeServerConfig.useCustomServer) {
+            return@withContext KNOCK_RENEWAL_THRESHOLD_MS
+        }
         val lastKnock = sessionDao.getConfig()?.lastWanKnockEpochMs ?: 0L
         if (lastKnock <= 0L) return@withContext 0L
         val elapsed = System.currentTimeMillis() - lastKnock
@@ -268,6 +361,7 @@ object DatabaseHelpers {
         sessionDao: SessionDao
     ): ConnectionProbeResult = withContext(Dispatchers.IO) {
         val ip = getDeviceIpv4Address()
+        val cfg = activeServerConfig
         if (!hasActiveNetwork(context)) {
             return@withContext ConnectionProbeResult(
                 routeMode = NetworkRouteMode.OFFLINE,
@@ -276,6 +370,27 @@ object DatabaseHelpers {
                 detailMessage = "Offline",
                 knockDiagnosticLog = lastKnockDiagnosticLog
             )
+        }
+
+        if (cfg.useCustomServer) {
+            val reachable = isLanDatabaseReachable(context)
+            return@withContext if (reachable) {
+                ConnectionProbeResult(
+                    routeMode = NetworkRouteMode.LAN_DIRECT,
+                    activeIpAddress = ip,
+                    knockTicketRemainingMs = KNOCK_TICKET_VALIDITY_MS,
+                    detailMessage = "Server Lokal (${cfg.customHost}:${cfg.customPort})",
+                    knockDiagnosticLog = "Mode Lokal (${cfg.customHost}:${cfg.customPort})"
+                )
+            } else {
+                ConnectionProbeResult(
+                    routeMode = NetworkRouteMode.OFFLINE,
+                    activeIpAddress = ip,
+                    knockTicketRemainingMs = 0L,
+                    detailMessage = "Server Lokal Tidak Terjangkau (${cfg.customHost}:${cfg.customPort})",
+                    knockDiagnosticLog = "Mode Lokal (${cfg.customHost}:${cfg.customPort}) gagal terhubung"
+                )
+            }
         }
 
         if (isLanDatabaseReachable(context)) {
@@ -299,9 +414,211 @@ object DatabaseHelpers {
     }
 
     /**
-     * Helper `openDB`: Membuka koneksi database server secara pintar.
-     * Prioritas 1 -> Jaringan lokal kantor.
-     * Prioritas 2 -> Jaringan luar setelah memastikan akses 8 jam aktif dan diperpanjang otomatis sebelum habis.
+     * Menguji koneksi database secara langsung ke IP & Port yang diinput user pada dialog Koneksi.
+     * Mengembalikan pesan `"Koneksi Berhasil"` atau `"Koneksi Gagal"`.
+     */
+    suspend fun testDatabaseConnection(
+        context: Context,
+        hostInput: String,
+        portInput: Int,
+        useCustomServer: Boolean
+    ): ConnectionTestOutcome = withContext(Dispatchers.IO) {
+        val cleanHost = hostInput.trim()
+        if (cleanHost.isEmpty() || cleanHost.any { it.isWhitespace() } || portInput !in 1..65535) {
+            return@withContext ConnectionTestOutcome(
+                success = false,
+                message = "Koneksi Gagal",
+                detail = "No IP server atau Port server tidak valid."
+            )
+        }
+        if (!hasActiveNetwork(context)) {
+            return@withContext ConnectionTestOutcome(
+                success = false,
+                message = "Koneksi Gagal",
+                detail = "Perangkat sedang offline."
+            )
+        }
+
+        return@withContext try {
+            if (!useCustomServer && cleanHost == WAN_HOST && portInput == WAN_PORT) {
+                performWanPortKnocking(forceExecuteForOnlineTest = true)
+            } else {
+                Socket(Proxy.NO_PROXY).use { socket ->
+                    socket.connect(InetSocketAddress(cleanHost, portInput), 3500)
+                }
+            }
+
+            verifyMysqlJdbcSelectOne(cleanHost, portInput)
+            ConnectionTestOutcome(
+                success = true,
+                message = "Koneksi Berhasil",
+                detail = "Terhubung ke $cleanHost:$portInput"
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, "testDatabaseConnection gagal ke $cleanHost:$portInput -> ${e.message}")
+            val deviceIp = getDeviceIpv4Address().orEmpty()
+            val detailHint = if (useCustomServer && deviceIp.startsWith("10.0.2.") && isPrivateLanIp(cleanHost) && cleanHost != "10.0.2.2") {
+                val hostBridgeReachable = runCatching {
+                    Socket(Proxy.NO_PROXY).use { socket ->
+                        socket.connect(InetSocketAddress("10.0.2.2", portInput), 600)
+                        true
+                    }
+                }.getOrDefault(false)
+                if (hostBridgeReachable) {
+                    "Server lokal PC terdeteksi di IP emulator 10.0.2.2:$portInput. Tekan Lacak atau ubah IP ke 10.0.2.2."
+                } else {
+                    "Perangkat virtual ($deviceIp) terisolasi dari jaringan LAN $cleanHost:$portInput. Gunakan HP di Wi-Fi kantor, emulator Android Studio lokal (10.0.2.2), atau Port Forwarding/Tunnel."
+                }
+            } else {
+                e.localizedMessage ?: "Tidak dapat terhubung ke $cleanHost:$portInput"
+            }
+            ConnectionTestOutcome(
+                success = false,
+                message = "Koneksi Gagal",
+                detail = detailHint
+            )
+        }
+    }
+
+    /**
+     * Melacak MySQL server lokal pada jaringan aktif maupun jembatan emulator (`10.0.2.2`).
+     * Hanya mengembalikan server yang benar-benar merespons query MySQL `SELECT 1`.
+     */
+    suspend fun discoverLocalMysqlServer(
+        context: Context,
+        preferredHost: String,
+        preferredPort: Int
+    ): ServerDiscoveryOutcome = withContext(Dispatchers.IO) {
+        if (!hasActiveNetwork(context)) {
+            return@withContext ServerDiscoveryOutcome(
+                found = false,
+                message = "Koneksi Gagal",
+                detail = "Perangkat sedang offline."
+            )
+        }
+
+        val deviceIp = getDeviceIpv4Address().orEmpty()
+        val targetPort = if (preferredPort in 1..65535) preferredPort else DEFAULT_LOCAL_PC_PORT
+        val portsToCheck = linkedSetOf(targetPort, DEFAULT_LOCAL_PC_PORT, LAN_PORT).toList()
+
+        val priorityTargets = linkedSetOf<Pair<String, Int>>()
+        val cleanPreferred = preferredHost.trim()
+        if (cleanPreferred.isNotEmpty() && !cleanPreferred.any { it.isWhitespace() }) {
+            portsToCheck.forEach { p -> priorityTargets.add(cleanPreferred to p) }
+        }
+        if (deviceIp.startsWith("10.0.2.")) {
+            portsToCheck.forEach { p -> priorityTargets.add("10.0.2.2" to p) }
+        }
+        portsToCheck.forEach { p ->
+            priorityTargets.add(DEFAULT_LOCAL_PC_HOST to p)
+            priorityTargets.add(LAN_HOST to p)
+        }
+
+        val priorityHit = probeMysqlCandidates(priorityTargets.toList(), timeoutMs = 800)
+        if (priorityHit != null) {
+            return@withContext ServerDiscoveryOutcome(
+                found = true,
+                host = priorityHit.first,
+                port = priorityHit.second,
+                message = "Koneksi Berhasil",
+                detail = "Server MySQL lokal ditemukan di ${priorityHit.first}:${priorityHit.second}"
+            )
+        }
+
+        // Jika perangkat berada di subnet LAN nyata (bukan NAT 10.0.2.x), scan /24
+        if (deviceIp.count { it == '.' } == 3 && !deviceIp.startsWith("10.0.2.") && isPrivateLanIp(deviceIp)) {
+            val subnetPrefix = deviceIp.substringBeforeLast('.') + "."
+            val subnetTargets = ArrayList<Pair<String, Int>>(254 * 2)
+            for (lastOctet in 1..254) {
+                val ip = "$subnetPrefix$lastOctet"
+                if (ip != deviceIp) {
+                    subnetTargets.add(ip to targetPort)
+                    if (targetPort != LAN_PORT) subnetTargets.add(ip to LAN_PORT)
+                }
+            }
+            val subnetHit = probeMysqlCandidates(subnetTargets, timeoutMs = 450)
+            if (subnetHit != null) {
+                return@withContext ServerDiscoveryOutcome(
+                    found = true,
+                    host = subnetHit.first,
+                    port = subnetHit.second,
+                    message = "Koneksi Berhasil",
+                    detail = "Server MySQL lokal ditemukan di ${subnetHit.first}:${subnetHit.second}"
+                )
+            }
+        }
+
+        val noServerHint = if (deviceIp.startsWith("10.0.2.")) {
+            "Virtual emulator ($deviceIp) tidak terhubung ke LAN kantor. Gunakan HP di Wi-Fi kantor, Android Studio lokal, atau Port Forwarding/TCP Tunnel."
+        } else {
+            "Tidak ditemukan server MySQL aktif pada jaringan lokal ($deviceIp)."
+        }
+        ServerDiscoveryOutcome(
+            found = false,
+            message = "Koneksi Gagal",
+            detail = noServerHint
+        )
+    }
+
+    private suspend fun probeMysqlCandidates(
+        candidates: List<Pair<String, Int>>,
+        timeoutMs: Int
+    ): Pair<String, Int>? = coroutineScope {
+        val semaphore = Semaphore(40)
+        val openSockets = candidates.map { (host, port) ->
+            async(Dispatchers.IO) {
+                semaphore.withPermit {
+                    val isOpen = try {
+                        Socket(Proxy.NO_PROXY).use { socket ->
+                            socket.connect(InetSocketAddress(host, port), timeoutMs)
+                            true
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (isOpen) host to port else null
+                }
+            }
+        }.awaitAll().filterNotNull()
+
+        for ((host, port) in openSockets) {
+            try {
+                verifyMysqlJdbcSelectOne(host, port)
+                return@coroutineScope host to port
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Port terbuka tetapi bukan server MySQL atau kredensial tidak cocok
+            }
+        }
+        null
+    }
+
+    private fun verifyMysqlJdbcSelectOne(host: String, port: Int) {
+        Class.forName("com.mysql.jdbc.Driver")
+        DriverManager.setLoginTimeout(4)
+        val jdbcUrl =
+            "jdbc:mysql://$host:$port/produksi" +
+                "?useSSL=false&verifyServerCertificate=false&zeroDateTimeBehavior=convertToNull&connectTimeout=4000&socketTimeout=5000&useUnicode=true&characterEncoding=UTF-8&autoReconnect=false"
+        DriverManager.getConnection(jdbcUrl, DB_USER, DB_PASS).use { conn ->
+            conn.prepareStatement("SELECT 1").use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    if (!rs.next()) {
+                        throw IllegalStateException("Server $host:$port tidak merespons.")
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Helper `openDB`: Membuka koneksi database server sesuai mode aktif.
+     * - Mode Lokal PC / Custom -> langsung ke host:port pilihan pengguna.
+     * - Mode Online -> Prioritas 1 LAN kantor (`192.168.0.1:3306`), Prioritas 2 WAN + Port Knocking (`210.87.88.182:12321`).
      */
     suspend fun openDB(
         context: Context,
@@ -316,9 +633,20 @@ object DatabaseHelpers {
             )
         }
 
+        val cfg = activeServerConfig
         return@withContext try {
             Class.forName("com.mysql.jdbc.Driver")
             DriverManager.setLoginTimeout(8)
+
+            if (cfg.useCustomServer) {
+                val host = cfg.customHost
+                val port = cfg.customPort
+                val jdbcUrl =
+                    "jdbc:mysql://$host:$port/$databaseName" +
+                        "?useSSL=false&verifyServerCertificate=false&zeroDateTimeBehavior=convertToNull&connectTimeout=5000&socketTimeout=10000&useUnicode=true&characterEncoding=UTF-8&autoReconnect=false"
+                val conn = DriverManager.getConnection(jdbcUrl, DB_USER, DB_PASS)
+                return@withContext DbOpenResult(connection = conn, routeMode = NetworkRouteMode.LAN_DIRECT)
+            }
 
             val useLan = isLanDatabaseReachable(context)
             val routeMode = if (useLan) NetworkRouteMode.LAN_DIRECT else NetworkRouteMode.WAN_KNOCKED
@@ -354,7 +682,11 @@ object DatabaseHelpers {
             DbOpenResult(
                 connection = null,
                 routeMode = NetworkRouteMode.OFFLINE,
-                errorMessage = "Tidak dapat terhubung ke server perusahaan. Periksa koneksi internet Anda."
+                errorMessage = if (cfg.useCustomServer) {
+                    "Tidak dapat terhubung ke server lokal ${cfg.customHost}:${cfg.customPort}."
+                } else {
+                    "Tidak dapat terhubung ke server perusahaan. Periksa koneksi internet Anda."
+                }
             )
         }
     }

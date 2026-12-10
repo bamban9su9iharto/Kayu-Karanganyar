@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -38,6 +39,7 @@ import com.example.data.local.PenerimaanJenis
 import com.example.data.local.PenjualanEntity
 import com.example.data.local.PenjualanJenis
 import com.example.data.local.SepekanPeriodEntity
+import com.example.data.local.SessionAndConfigEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SyncStatus
 import com.example.data.local.TimberKayuFilter
@@ -59,6 +61,7 @@ import com.example.ui.screens.PenerimaanListScreen
 import com.example.ui.screens.PenjualanListScreen
 import com.example.ui.theme.KayuKaranganyarTheme
 import com.example.ui.viewmodel.ChangePasswordUiState
+import com.example.ui.viewmodel.ConnectionTestUiState
 import com.example.ui.viewmodel.TimberProofUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -67,6 +70,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -1555,5 +1559,204 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("oven_detail_close_button").assertIsDisplayed().performClick()
+    }
+
+    @Test
+    fun dashboardScreen_connectionButtonBesideMasuk_requiresTestSuccessBeforeConnect() {
+        var testState by mutableStateOf<ConnectionTestUiState>(ConnectionTestUiState.Idle)
+        var savedHost = ""
+        var savedPort = ""
+        var savedUseCustom = false
+        var shouldSimulateSuccess = false
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                DashboardScreen(
+                    session = ActiveUserSession(isLoggedIn = false),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.WAN_KNOCKED,
+                        detailMessage = "Terhubung Online"
+                    ),
+                    changePasswordState = ChangePasswordUiState.Idle,
+                    timberProofState = TimberProofUiState.Idle,
+                    showProofDialog = false,
+                    onOpenLogin = {},
+                    onLogout = {},
+                    onRefreshConnection = {},
+                    onRunProofCheck = {},
+                    onDismissProofDialog = {},
+                    onChangePassword = { _, _, _ -> },
+                    onResetChangePassword = {},
+                    onOpenTeli = {},
+                    onOpenSettings = {},
+                    onOpenAiChat = {},
+                    onOpenAiImageStudio = {},
+                    config = SessionAndConfigEntity(
+                        useCustomServer = false,
+                        customServerHost = "192.168.0.52",
+                        customServerPort = 3307
+                    ),
+                    connectionTestState = testState,
+                    onTestServerConnection = { host, portText, useCustom ->
+                        testState = if (shouldSimulateSuccess) {
+                            ConnectionTestUiState.Success(
+                                message = "Koneksi Berhasil",
+                                detail = "Terhubung ke $host:$portText",
+                                host = host,
+                                port = portText.toInt(),
+                                useCustomServer = useCustom
+                            )
+                        } else {
+                            ConnectionTestUiState.Error(
+                                message = "Koneksi Gagal",
+                                detail = "Timeout"
+                            )
+                        }
+                    },
+                    onConnectServer = { host, portText, useCustom, onSuccess ->
+                        savedHost = host
+                        savedPort = portText
+                        savedUseCustom = useCustom
+                        onSuccess()
+                    },
+                    onResetConnectionTest = {
+                        testState = ConnectionTestUiState.Idle
+                    }
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // Button Masuk dan button Koneksi keduanya tampil berdampingan saat belum login
+        composeTestRule.onNodeWithTag("login_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("connection_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        // Awalnya Connect harus nonaktif sampai Test berhasil
+        composeTestRule.onNodeWithTag("connection_connect_button").assertIsNotEnabled()
+
+        // Pilih mode Lokal PC -> otomatis mengisi 192.168.0.52 dan 3307
+        composeTestRule.onNodeWithTag("connection_mode_local").performClick()
+        composeTestRule.onNodeWithTag("connection_ip_input").assertTextContains("192.168.0.52")
+        composeTestRule.onNodeWithTag("connection_port_input").assertTextContains("3307")
+
+        // Tes gagal -> tampil "Koneksi Gagal" dan Connect tetap nonaktif
+        shouldSimulateSuccess = false
+        composeTestRule.onNodeWithTag("connection_test_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("connection_test_status").performScrollTo().assertIsDisplayed().assertTextContains("Koneksi Gagal", substring = true)
+        composeTestRule.onNodeWithTag("connection_connect_button").assertIsNotEnabled()
+
+        // Ubah IP dan tes berhasil -> tampil "Koneksi Berhasil" dan Connect aktif
+        composeTestRule.onNodeWithTag("connection_ip_input").performScrollTo().performTextReplacement("192.168.0.99")
+        composeTestRule.onNodeWithTag("connection_port_input").performScrollTo().performTextReplacement("3307")
+        shouldSimulateSuccess = true
+        composeTestRule.onNodeWithTag("connection_test_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("connection_test_status").performScrollTo().assertIsDisplayed().assertTextContains("Koneksi Berhasil", substring = true)
+        composeTestRule.onNodeWithTag("connection_connect_button").assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("192.168.0.99", savedHost)
+        assertEquals("3307", savedPort)
+        assertTrue(savedUseCustom)
+    }
+
+    @Test
+    fun sessionDaoAndDatabaseHelpers_persistCustomLocalServerAndSkipWanKnock() = runBlocking {
+        val dao = db.sessionDao()
+        dao.upsertConfig(
+            SessionAndConfigEntity(
+                useCustomServer = true,
+                customServerHost = "192.168.0.52",
+                customServerPort = 3307
+            )
+        )
+        val loaded = dao.getConfig()!!
+        assertTrue(loaded.useCustomServer)
+        assertEquals("192.168.0.52", loaded.customServerHost)
+        assertEquals(3307, loaded.customServerPort)
+
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = loaded.useCustomServer,
+            customHost = loaded.customServerHost,
+            customPort = loaded.customServerPort
+        )
+        assertFalse(DatabaseHelpers.performWanPortKnocking())
+
+        // Pulihkan mode default online agar tidak memengaruhi test lain
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = false,
+            customHost = DatabaseHelpers.DEFAULT_LOCAL_PC_HOST,
+            customPort = DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
+        )
+    }
+
+    @Test
+    fun dashboardScreen_discoverLocalServer_autoFillsIpAndEnablesConnect() {
+        var testState by mutableStateOf<ConnectionTestUiState>(ConnectionTestUiState.Idle)
+        var connectedHost = ""
+        var connectedPort = ""
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                DashboardScreen(
+                    session = ActiveUserSession(isLoggedIn = false),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(),
+                    changePasswordState = ChangePasswordUiState.Idle,
+                    timberProofState = TimberProofUiState.Idle,
+                    showProofDialog = false,
+                    onOpenLogin = {},
+                    onLogout = {},
+                    onRefreshConnection = {},
+                    onRunProofCheck = {},
+                    onDismissProofDialog = {},
+                    onChangePassword = { _, _, _ -> },
+                    onResetChangePassword = {},
+                    onOpenTeli = {},
+                    onOpenSettings = {},
+                    onOpenAiChat = {},
+                    onOpenAiImageStudio = {},
+                    config = SessionAndConfigEntity(
+                        useCustomServer = true,
+                        customServerHost = "192.168.0.52",
+                        customServerPort = 3307
+                    ),
+                    connectionTestState = testState,
+                    onDiscoverLocalServer = { _, _ ->
+                        testState = ConnectionTestUiState.Success(
+                            message = "Koneksi Berhasil",
+                            detail = "Server MySQL lokal ditemukan di 10.0.2.2:3307",
+                            host = "10.0.2.2",
+                            port = 3307,
+                            useCustomServer = true
+                        )
+                    },
+                    onConnectServer = { host, portText, _, onSuccess ->
+                        connectedHost = host
+                        connectedPort = portText
+                        onSuccess()
+                    },
+                    onResetConnectionTest = {
+                        testState = ConnectionTestUiState.Idle
+                    }
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("connection_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("connection_discover_button").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("connection_ip_input").performScrollTo().assertTextContains("10.0.2.2")
+        composeTestRule.onNodeWithTag("connection_port_input").performScrollTo().assertTextContains("3307")
+        composeTestRule.onNodeWithTag("connection_connect_button").assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("10.0.2.2", connectedHost)
+        assertEquals("3307", connectedPort)
     }
 }

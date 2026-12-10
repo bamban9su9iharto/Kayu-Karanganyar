@@ -69,9 +69,17 @@ class AuthAndSettingsRepository(
      * Tidak ada proses auto-login berbasis SQLite untuk menjaga keamanan kredensial.
      */
     suspend fun ensureInitialConfigReady() {
-        if (sessionDao.getConfig() == null) {
-            sessionDao.upsertConfig(SessionAndConfigEntity())
+        val existing = sessionDao.getConfig()
+        val activeConfig = if (existing == null) {
+            SessionAndConfigEntity().also { sessionDao.upsertConfig(it) }
+        } else {
+            existing
         }
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = activeConfig.useCustomServer,
+            customHost = activeConfig.customServerHost,
+            customPort = activeConfig.customServerPort
+        )
         _activeSession.value = ActiveUserSession(isLoggedIn = false)
     }
 
@@ -422,6 +430,41 @@ class AuthAndSettingsRepository(
 
     suspend fun probeConnection(): DatabaseHelpers.ConnectionProbeResult =
         DatabaseHelpers.probeNetworkRoute(context, sessionDao)
+
+    suspend fun testServerConnection(
+        host: String,
+        port: Int,
+        useCustomServer: Boolean
+    ): DatabaseHelpers.ConnectionTestOutcome =
+        DatabaseHelpers.testDatabaseConnection(context, host, port, useCustomServer)
+
+    suspend fun discoverLocalServer(
+        preferredHost: String,
+        preferredPort: Int
+    ): DatabaseHelpers.ServerDiscoveryOutcome =
+        DatabaseHelpers.discoverLocalMysqlServer(context, preferredHost, preferredPort)
+
+    suspend fun saveAndApplyServerConfig(
+        host: String,
+        port: Int,
+        useCustomServer: Boolean
+    ): DatabaseHelpers.ConnectionProbeResult {
+        val cleanHost = host.trim().ifBlank { DatabaseHelpers.DEFAULT_LOCAL_PC_HOST }
+        val validPort = if (port in 1..65535) port else DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
+        val current = sessionDao.getConfig() ?: SessionAndConfigEntity()
+        val updated = current.copy(
+            useCustomServer = useCustomServer,
+            customServerHost = if (useCustomServer) cleanHost else current.customServerHost,
+            customServerPort = if (useCustomServer) validPort else current.customServerPort
+        )
+        sessionDao.upsertConfig(updated)
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = useCustomServer,
+            customHost = updated.customServerHost,
+            customPort = updated.customServerPort
+        )
+        return DatabaseHelpers.probeNetworkRoute(context, sessionDao)
+    }
 
     suspend fun millisUntilNextWanRenewal(): Long =
         DatabaseHelpers.millisUntilNextWanRenewal(sessionDao)
