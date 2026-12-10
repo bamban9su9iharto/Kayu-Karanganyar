@@ -45,6 +45,7 @@ import com.example.data.local.SyncStatus
 import com.example.data.local.TimberKayuFilter
 import com.example.data.repository.ActiveUserSession
 import com.example.data.repository.AppRepository
+import com.example.data.repository.AuthAndSettingsRepository
 import com.example.data.repository.GalaranPaletWithItems
 import com.example.data.repository.NotaWithLogs
 import com.example.data.repository.OvenWithDetails
@@ -1758,5 +1759,95 @@ class ExampleRobolectricTest {
 
         assertEquals("10.0.2.2", connectedHost)
         assertEquals("3307", connectedPort)
+    }
+
+    @Test
+    fun databaseHelpers_resolveServerConfig_syncsFromSessionDaoWhenInMemoryStale() = runBlocking {
+        val dao = db.sessionDao()
+        dao.upsertConfig(
+            SessionAndConfigEntity(
+                useCustomServer = true,
+                customServerHost = "192.168.0.52",
+                customServerPort = 3307
+            )
+        )
+
+        // Simulasikan state in-memory masih default Online (belum tersinkron)
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = false,
+            customHost = DatabaseHelpers.DEFAULT_LOCAL_PC_HOST,
+            customPort = DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
+        )
+
+        // Pemanggilan berbasis sessionDao harus otomatis menyinkronkan ke Mode Lokal PC dari Room
+        val renewalMs = DatabaseHelpers.millisUntilNextWanRenewal(dao)
+        assertEquals(DatabaseHelpers.KNOCK_RENEWAL_THRESHOLD_MS, renewalMs)
+        val synced = DatabaseHelpers.getActiveServerConfig()
+        assertTrue(synced.useCustomServer)
+        assertEquals("192.168.0.52", synced.customHost)
+        assertEquals(3307, synced.customPort)
+
+        // Pulihkan mode default online agar tidak memengaruhi test lain
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = false,
+            customHost = DatabaseHelpers.DEFAULT_LOCAL_PC_HOST,
+            customPort = DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
+        )
+    }
+
+    @Test
+    fun databaseHelpers_mysql5PasswordHash_matchesStandardVectorAndDetectsError() {
+        assertEquals("", DatabaseHelpers.mysql5PasswordHash(""))
+        assertEquals(
+            "*6C8989366EAF75BB670AD8EA7A7FC1176A95CEF4",
+            DatabaseHelpers.mysql5PasswordHash("mypass")
+        )
+        val hash = DatabaseHelpers.mysql5PasswordHash("lorelab")
+        assertTrue(hash.startsWith("*"))
+        assertEquals(41, hash.length)
+
+        assertTrue(
+            DatabaseHelpers.isMysqlPasswordFunctionMissingError(
+                IllegalStateException("FUNCTION login_app.password does not exist")
+            )
+        )
+        assertFalse(
+            DatabaseHelpers.isMysqlPasswordFunctionMissingError(
+                IllegalStateException("Communications link failure")
+            )
+        )
+    }
+
+    @Test
+    fun authRepository_loginDirectMySql_surfacesLocalServerErrorInsteadOfOnlineMessage() = runBlocking {
+        val dao = db.sessionDao()
+        dao.upsertConfig(
+            SessionAndConfigEntity(
+                useCustomServer = true,
+                customServerHost = "127.0.0.1",
+                customServerPort = 33999
+            )
+        )
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = false,
+            customHost = DatabaseHelpers.DEFAULT_LOCAL_PC_HOST,
+            customPort = DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
+        )
+
+        val repo = AuthAndSettingsRepository(context, dao)
+        val result = repo.loginDirectMySql("afid", "12345")
+        assertTrue(result.isFailure)
+        val errMsg = result.exceptionOrNull()?.message.orEmpty()
+        assertFalse(errMsg.contains("server perusahaan", ignoreCase = true))
+        assertTrue(
+            "Error harus menyebut server lokal atau status jaringan, dapat: $errMsg",
+            errMsg.contains("127.0.0.1:33999") || errMsg.contains("offline", ignoreCase = true) || errMsg.contains("tidak terhubung", ignoreCase = true)
+        )
+
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = false,
+            customHost = DatabaseHelpers.DEFAULT_LOCAL_PC_HOST,
+            customPort = DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
+        )
     }
 }

@@ -24,6 +24,7 @@ import java.net.NetworkInterface
 import java.net.Proxy
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.security.MessageDigest
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.PreparedStatement
@@ -137,6 +138,58 @@ object DatabaseHelpers {
         }
     }
 
+    /**
+     * Memastikan `activeServerConfig` selalu sinkron dengan konfigurasi tersimpan di Room (`SessionDao`)
+     * agar pemanggilan login maupun query tidak pernah memakai nilai default lama jika proses baru pulih.
+     */
+    private suspend fun resolveServerConfig(sessionDao: SessionDao?): ServerTargetConfig {
+        val persisted = runCatching { sessionDao?.getConfig() }.getOrNull() ?: return activeServerConfig
+        val cleanHost = persisted.customServerHost.trim().ifBlank { DEFAULT_LOCAL_PC_HOST }
+        val validPort = if (persisted.customServerPort in 1..65535) persisted.customServerPort else DEFAULT_LOCAL_PC_PORT
+        val synced = ServerTargetConfig(
+            useCustomServer = persisted.useCustomServer,
+            customHost = cleanHost,
+            customPort = validPort
+        )
+        activeServerConfig = synced
+        return synced
+    }
+
+    /**
+     * Menghitung hash `PASSWORD(?)` kompatibel MySQL 4.1+/5.x (`*` + SHA1(SHA1(utf8)) uppercase)
+     * sebagai fallback otomatis apabila server lokal menggunakan MySQL 8.0 / MariaDB baru tanpa fungsi SQL `PASSWORD()`.
+     */
+    fun mysql5PasswordHash(plainPassword: String): String {
+        if (plainPassword.isEmpty()) return ""
+        val sha1 = MessageDigest.getInstance("SHA-1")
+        val stage1 = sha1.digest(plainPassword.toByteArray(Charsets.UTF_8))
+        sha1.reset()
+        val stage2 = sha1.digest(stage1)
+        val hex = StringBuilder(stage2.size * 2 + 1)
+        hex.append('*')
+        for (b in stage2) {
+            hex.append(String.format("%02X", b))
+        }
+        return hex.toString()
+    }
+
+    fun isMysqlPasswordFunctionMissingError(error: Throwable?): Boolean {
+        var cur: Throwable? = error
+        while (cur != null) {
+            val msg = cur.message.orEmpty().lowercase()
+            if (msg.contains("password") &&
+                (msg.contains("does not exist") ||
+                    msg.contains("not exist") ||
+                    msg.contains("unknown function") ||
+                    msg.contains("syntax"))
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
     private fun isPrivateLanIp(host: String): Boolean {
         val h = host.trim()
         return h.startsWith("192.168.") ||
@@ -201,8 +254,11 @@ object DatabaseHelpers {
      * - Dalam Mode Lokal PC/Custom: uji langsung socket host:port yang dikonfigurasi (selama tidak hanya data seluler untuk IP privat).
      * - Dalam Mode Server Online: periksa socket 192.168.0.1:3306 apabila di subnet 192.168.0.x atau emulator 10.0.2.x.
      */
-    suspend fun isLanDatabaseReachable(context: Context? = null): Boolean = withContext(Dispatchers.IO) {
-        val cfg = activeServerConfig
+    suspend fun isLanDatabaseReachable(
+        context: Context? = null,
+        configOverride: ServerTargetConfig? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cfg = configOverride ?: activeServerConfig
         val isCellularOnly = context?.let { ctx ->
             val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
@@ -312,7 +368,7 @@ object DatabaseHelpers {
         forceKnock: Boolean = false
     ): Long = knockMutex.withLock {
         withContext(Dispatchers.IO) {
-            val cfg = activeServerConfig
+            val cfg = resolveServerConfig(sessionDao)
             if (cfg.useCustomServer) {
                 lastKnockDiagnosticLog = "Mode Lokal (${cfg.customHost}:${cfg.customPort})"
                 return@withContext KNOCK_TICKET_VALIDITY_MS
@@ -344,7 +400,8 @@ object DatabaseHelpers {
      * Jika <= 0, sistem wajib langsung menjalankan perpanjangan secara transparan di latar belakang.
      */
     suspend fun millisUntilNextWanRenewal(sessionDao: SessionDao): Long = withContext(Dispatchers.IO) {
-        if (activeServerConfig.useCustomServer) {
+        val cfg = resolveServerConfig(sessionDao)
+        if (cfg.useCustomServer) {
             return@withContext KNOCK_RENEWAL_THRESHOLD_MS
         }
         val lastKnock = sessionDao.getConfig()?.lastWanKnockEpochMs ?: 0L
@@ -361,7 +418,7 @@ object DatabaseHelpers {
         sessionDao: SessionDao
     ): ConnectionProbeResult = withContext(Dispatchers.IO) {
         val ip = getDeviceIpv4Address()
-        val cfg = activeServerConfig
+        val cfg = resolveServerConfig(sessionDao)
         if (!hasActiveNetwork(context)) {
             return@withContext ConnectionProbeResult(
                 routeMode = NetworkRouteMode.OFFLINE,
@@ -373,7 +430,7 @@ object DatabaseHelpers {
         }
 
         if (cfg.useCustomServer) {
-            val reachable = isLanDatabaseReachable(context)
+            val reachable = isLanDatabaseReachable(context, cfg)
             return@withContext if (reachable) {
                 ConnectionProbeResult(
                     routeMode = NetworkRouteMode.LAN_DIRECT,
@@ -448,11 +505,16 @@ object DatabaseHelpers {
                 }
             }
 
-            verifyMysqlJdbcSelectOne(cleanHost, portInput)
+            val schemaWarning = verifyMysqlJdbcSelectOne(cleanHost, portInput)
+            val detailMsg = if (schemaWarning.isNullOrBlank()) {
+                "Terhubung ke $cleanHost:$portInput (database produksi & login_app siap)"
+            } else {
+                "Terhubung ke $cleanHost:$portInput ($schemaWarning)"
+            }
             ConnectionTestOutcome(
                 success = true,
                 message = "Koneksi Berhasil",
-                detail = "Terhubung ke $cleanHost:$portInput"
+                detail = detailMsg
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -598,7 +660,7 @@ object DatabaseHelpers {
         null
     }
 
-    private fun verifyMysqlJdbcSelectOne(host: String, port: Int) {
+    private fun verifyMysqlJdbcSelectOne(host: String, port: Int): String? {
         Class.forName("com.mysql.jdbc.Driver")
         DriverManager.setLoginTimeout(4)
         val jdbcUrl =
@@ -611,6 +673,14 @@ object DatabaseHelpers {
                         throw IllegalStateException("Server $host:$port tidak merespons.")
                     }
                 }
+            }
+            val loginCheck = runCatching {
+                conn.prepareStatement("SELECT 1 FROM login_app.mlebu LIMIT 0").use { stmt ->
+                    stmt.executeQuery().use { }
+                }
+            }
+            return loginCheck.exceptionOrNull()?.localizedMessage?.let { err ->
+                "Catatan: tabel login_app.mlebu belum siap ($err)"
             }
         }
     }
@@ -633,7 +703,7 @@ object DatabaseHelpers {
             )
         }
 
-        val cfg = activeServerConfig
+        val cfg = resolveServerConfig(sessionDao)
         return@withContext try {
             Class.forName("com.mysql.jdbc.Driver")
             DriverManager.setLoginTimeout(8)
@@ -648,7 +718,7 @@ object DatabaseHelpers {
                 return@withContext DbOpenResult(connection = conn, routeMode = NetworkRouteMode.LAN_DIRECT)
             }
 
-            val useLan = isLanDatabaseReachable(context)
+            val useLan = isLanDatabaseReachable(context, cfg)
             val routeMode = if (useLan) NetworkRouteMode.LAN_DIRECT else NetworkRouteMode.WAN_KNOCKED
             val host = if (useLan) LAN_HOST else WAN_HOST
             val port = if (useLan) LAN_PORT else WAN_PORT
@@ -679,14 +749,30 @@ object DatabaseHelpers {
             throw ce
         } catch (e: Exception) {
             Log.e(TAG, "openDB gagal untuk database=$databaseName: ${e.message} | Knock=$lastKnockDiagnosticLog", e)
+            val rawReason = e.localizedMessage?.trim().orEmpty()
+            val targetDesc = if (cfg.useCustomServer) {
+                "server lokal ${cfg.customHost}:${cfg.customPort}"
+            } else {
+                "server perusahaan"
+            }
+            val friendlyMessage = when {
+                rawReason.contains("Unknown database", ignoreCase = true) ->
+                    "Database '$databaseName' tidak ditemukan di $targetDesc."
+                rawReason.contains("Access denied", ignoreCase = true) ->
+                    "Akses ke database '$databaseName' ditolak di $targetDesc."
+                cfg.useCustomServer && rawReason.isNotEmpty() ->
+                    "Tidak dapat terhubung ke $targetDesc ($rawReason)."
+                cfg.useCustomServer ->
+                    "Tidak dapat terhubung ke $targetDesc."
+                rawReason.isNotEmpty() ->
+                    "Tidak dapat terhubung ke server perusahaan ($rawReason)."
+                else ->
+                    "Tidak dapat terhubung ke server perusahaan. Periksa koneksi internet Anda."
+            }
             DbOpenResult(
                 connection = null,
                 routeMode = NetworkRouteMode.OFFLINE,
-                errorMessage = if (cfg.useCustomServer) {
-                    "Tidak dapat terhubung ke server lokal ${cfg.customHost}:${cfg.customPort}."
-                } else {
-                    "Tidak dapat terhubung ke server perusahaan. Periksa koneksi internet Anda."
-                }
+                errorMessage = friendlyMessage
             )
         }
     }

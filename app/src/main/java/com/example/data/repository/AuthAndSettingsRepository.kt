@@ -105,12 +105,13 @@ class AuthAndSettingsRepository(
             )
         }
 
-        onStepProgress("Menghubungkan ke server perusahaan...")
+        onStepProgress("Menghubungkan ke server...")
         DatabaseHelpers.probeNetworkRoute(context, sessionDao)
+        val cfg = DatabaseHelpers.getActiveServerConfig()
 
         onStepProgress("Memeriksa akun pengguna...")
         val mlebuSql = "select user_id, user_name from login_app.mlebu where (user_name=? or user_id=?) and passwd=password(?) limit 1"
-        val loginResult = DatabaseHelpers.selQry(
+        val initialLoginResult = DatabaseHelpers.selQry(
             context = context,
             sessionDao = sessionDao,
             databaseName = "login_app",
@@ -118,10 +119,36 @@ class AuthAndSettingsRepository(
             params = listOf(cleanInput, cleanInput, passwordInput)
         )
 
-        if (loginResult.isFailure) {
-            return Result.failure(
-                IllegalStateException("Tidak dapat terhubung ke server perusahaan. Silakan coba lagi.")
+        val loginResult = if (
+            initialLoginResult.isFailure &&
+            DatabaseHelpers.isMysqlPasswordFunctionMissingError(initialLoginResult.exceptionOrNull())
+        ) {
+            val hashedPwd = DatabaseHelpers.mysql5PasswordHash(passwordInput)
+            val fallbackSql = "select user_id, user_name from login_app.mlebu where (user_name=? or user_id=?) and passwd=? limit 1"
+            DatabaseHelpers.selQry(
+                context = context,
+                sessionDao = sessionDao,
+                databaseName = "login_app",
+                sql = fallbackSql,
+                params = listOf(cleanInput, cleanInput, hashedPwd)
             )
+        } else {
+            initialLoginResult
+        }
+
+        if (loginResult.isFailure) {
+            val targetLabel = if (cfg.useCustomServer) {
+                "server lokal (${cfg.customHost}:${cfg.customPort})"
+            } else {
+                "server perusahaan"
+            }
+            val rawReason = loginResult.exceptionOrNull()?.message?.trim().orEmpty()
+            val errorMsg = if (rawReason.isNotEmpty()) {
+                rawReason
+            } else {
+                "Tidak dapat terhubung ke $targetLabel. Silakan coba lagi."
+            }
+            return Result.failure(IllegalStateException(errorMsg))
         }
 
         val mlebuRow = loginResult.getOrDefault(emptyList()).firstOrNull()
@@ -188,37 +215,71 @@ class AuthAndSettingsRepository(
         // 1. Verifikasi password lama langsung pada login_app.mlebu
         val verifySql = "select user_id from login_app.mlebu where user_id=? and user_name=? and passwd=password(?) limit 1"
         val targetUserName = currentUser.userName.ifBlank { currentUser.userId }
-        val verifyRes = DatabaseHelpers.selQry(
+        val initialVerifyRes = DatabaseHelpers.selQry(
             context = context,
             sessionDao = sessionDao,
             databaseName = "login_app",
             sql = verifySql,
             params = listOf(currentUser.userId, targetUserName, oldPassword)
         )
+        val useHashFallback = initialVerifyRes.isFailure &&
+            DatabaseHelpers.isMysqlPasswordFunctionMissingError(initialVerifyRes.exceptionOrNull())
+        val verifyRes = if (useHashFallback) {
+            DatabaseHelpers.selQry(
+                context = context,
+                sessionDao = sessionDao,
+                databaseName = "login_app",
+                sql = "select user_id from login_app.mlebu where user_id=? and user_name=? and passwd=? limit 1",
+                params = listOf(currentUser.userId, targetUserName, DatabaseHelpers.mysql5PasswordHash(oldPassword))
+            )
+        } else {
+            initialVerifyRes
+        }
         if (verifyRes.isFailure) {
             return Result.failure(
-                IllegalStateException("Tidak dapat terhubung ke server perusahaan.")
+                IllegalStateException(
+                    verifyRes.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                        ?: "Tidak dapat terhubung ke server."
+                )
             )
         }
         if (verifyRes.getOrDefault(emptyList()).isEmpty()) {
             return Result.failure(IllegalArgumentException("Kata sandi lama tidak sesuai."))
         }
 
-        // 2. Perbarui password langsung pada MySQL versi 5 menggunakan fungsi password(?)
-        val updateSql = "update login_app.mlebu set passwd=password(?) where user_id=? and user_name=? and passwd=password(?)"
-        val execRes = DatabaseHelpers.execSql(
-            context = context,
-            sessionDao = sessionDao,
-            databaseName = "login_app",
-            sql = updateSql,
-            params = listOf(newPassword, currentUser.userId, targetUserName, oldPassword)
-        )
+        // 2. Perbarui password langsung pada login_app.mlebu
+        val execRes = if (useHashFallback) {
+            DatabaseHelpers.execSql(
+                context = context,
+                sessionDao = sessionDao,
+                databaseName = "login_app",
+                sql = "update login_app.mlebu set passwd=? where user_id=? and user_name=? and passwd=?",
+                params = listOf(
+                    DatabaseHelpers.mysql5PasswordHash(newPassword),
+                    currentUser.userId,
+                    targetUserName,
+                    DatabaseHelpers.mysql5PasswordHash(oldPassword)
+                )
+            )
+        } else {
+            val updateSql = "update login_app.mlebu set passwd=password(?) where user_id=? and user_name=? and passwd=password(?)"
+            DatabaseHelpers.execSql(
+                context = context,
+                sessionDao = sessionDao,
+                databaseName = "login_app",
+                sql = updateSql,
+                params = listOf(newPassword, currentUser.userId, targetUserName, oldPassword)
+            )
+        }
 
         return if (execRes.success && execRes.affectedRows > 0) {
             Result.success("Kata sandi berhasil diperbarui.")
         } else {
             Result.failure(
-                IllegalStateException("Gagal memperbarui kata sandi. Silakan coba lagi.")
+                IllegalStateException(
+                    execRes.errorMessage?.takeIf { it.isNotBlank() }
+                        ?: "Gagal memperbarui kata sandi. Silakan coba lagi."
+                )
             )
         }
     }
@@ -340,8 +401,9 @@ class AuthAndSettingsRepository(
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
+            val detail = e.localizedMessage?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
             Result.failure(
-                IllegalStateException("Gagal memuat ringkasan data kayu dari server.")
+                IllegalStateException("Gagal memuat ringkasan data kayu dari server$detail.")
             )
         }
     }

@@ -229,9 +229,10 @@ fun LoginScreen(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Terhubung langsung ke pusat data PT Pijar Sukma.",
+                        text = "Terhubung ke ${connectionState.detailMessage} • PT Pijar Sukma.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = ext.textSecondary
+                        color = ext.textSecondary,
+                        modifier = Modifier.testTag("login_target_label")
                     )
                 }
 
