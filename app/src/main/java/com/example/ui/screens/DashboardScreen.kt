@@ -971,7 +971,11 @@ private fun ConnectionConfigDialog(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             Text(
-                                text = "Menguji koneksi ke $cleanHost:$portText...",
+                                text = if (!useCustomServer) {
+                                    "Menjalankan knocking 7000→8000→9000 & menguji $cleanHost:$portText..."
+                                } else {
+                                    "Menguji koneksi ke $cleanHost:$portText..."
+                                },
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }

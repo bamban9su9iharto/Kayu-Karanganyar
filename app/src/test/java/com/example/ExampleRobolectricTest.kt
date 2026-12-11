@@ -1860,4 +1860,39 @@ class ExampleRobolectricTest {
             customPort = DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
         )
     }
+
+    @Test
+    fun databaseHelpers_shouldUseWanKnockingForTest_triggersOnOnlineEvenWhenCurrentlyLocal() {
+        // Simulasikan saat ini aplikasi masih berada di Mode Lokal PC, lalu user pilih tab Server Online & klik Test
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = true,
+            customHost = "192.168.0.52",
+            customPort = 3307
+        )
+
+        assertTrue(
+            DatabaseHelpers.shouldUseWanKnockingForTest(
+                host = DatabaseHelpers.ONLINE_WAN_HOST,
+                useCustomServer = false
+            )
+        )
+        assertFalse(
+            DatabaseHelpers.shouldUseWanKnockingForTest(
+                host = "192.168.0.52",
+                useCustomServer = true
+            )
+        )
+        assertFalse(
+            DatabaseHelpers.shouldUseWanKnockingForTest(
+                host = "192.168.0.1",
+                useCustomServer = false
+            )
+        )
+
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = false,
+            customHost = DatabaseHelpers.DEFAULT_LOCAL_PC_HOST,
+            customPort = DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
+        )
+    }
 }

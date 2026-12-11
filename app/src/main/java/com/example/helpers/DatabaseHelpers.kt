@@ -270,15 +270,31 @@ object DatabaseHelpers {
      * Mengeksekusi Mikrotik Port Knocking secara berurutan ke port 7000 -> 8000 -> 9000
      * menggunakan socket TCP langsung (Proxy.NO_PROXY) dengan timeout 1 detik per port
      * (setara `curl -m 1 http://210.87.88.182:7000` dst), plus jeda antar port agar rule Mikrotik
-     * menerima urutan paket secara akurat. Tidak dijalankan pada Mode Lokal PC.
+     * menerima urutan paket secara akurat. Tidak dijalankan pada Mode Lokal PC kecuali diuji online.
      */
-    suspend fun performWanPortKnocking(forceExecuteForOnlineTest: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+    suspend fun performWanPortKnocking(
+        forceExecuteForOnlineTest: Boolean = false,
+        targetHost: String = WAN_HOST
+    ): Boolean = knockMutex.withLock {
+        withContext(Dispatchers.IO) {
+            executeWanPortKnockingInternal(
+                forceExecuteForOnlineTest = forceExecuteForOnlineTest,
+                targetHost = targetHost
+            )
+        }
+    }
+
+    private suspend fun executeWanPortKnockingInternal(
+        forceExecuteForOnlineTest: Boolean,
+        targetHost: String = WAN_HOST
+    ): Boolean {
         val cfg = activeServerConfig
         if (cfg.useCustomServer && !forceExecuteForOnlineTest) {
             lastKnockDiagnosticLog = "Mode Lokal (${cfg.customHost}:${cfg.customPort})"
-            return@withContext false
+            return false
         }
 
+        val cleanTarget = targetHost.trim().ifBlank { WAN_HOST }
         val logBuilder = StringBuilder()
         var reachedNetwork = false
 
@@ -286,11 +302,11 @@ object DatabaseHelpers {
             val startMs = System.currentTimeMillis()
             try {
                 Socket(Proxy.NO_PROXY).use { socket ->
-                    socket.connect(InetSocketAddress(WAN_HOST, port), 1000)
+                    socket.connect(InetSocketAddress(cleanTarget, port), 1000)
                     // Jika firewall/server merespons ACK, kirim HTTP GET ringan seperti curl
                     runCatching {
                         socket.soTimeout = 400
-                        val req = "GET / HTTP/1.0\r\nHost: $WAN_HOST:$port\r\nConnection: close\r\n\r\n"
+                        val req = "GET / HTTP/1.0\r\nHost: $cleanTarget:$port\r\nConnection: close\r\n\r\n"
                         socket.getOutputStream().write(req.toByteArray(Charsets.US_ASCII))
                         socket.getOutputStream().flush()
                     }
@@ -316,11 +332,11 @@ object DatabaseHelpers {
 
         if (reachedNetwork) {
             // Beri waktu Mikrotik menuliskan IP sumber ke address-list sebelum membuka port 12321
-            delay(350L)
+            delay(500L)
         }
         lastKnockDiagnosticLog = logBuilder.toString()
-        Log.i(TAG, "Hasil Port Knocking: $lastKnockDiagnosticLog")
-        reachedNetwork
+        Log.i(TAG, "Hasil Port Knocking ($cleanTarget): $lastKnockDiagnosticLog")
+        return reachedNetwork
     }
 
     /**
@@ -345,7 +361,7 @@ object DatabaseHelpers {
 
             if (forceKnock || lastKnock == 0L || elapsed >= KNOCK_RENEWAL_THRESHOLD_MS) {
                 Log.i(TAG, "Mengeksekusi Port Knocking 7000 -> 8000 -> 9000 (force=$forceKnock)...")
-                val ok = performWanPortKnocking()
+                val ok = executeWanPortKnockingInternal(forceExecuteForOnlineTest = false)
                 if (ok) {
                     val finishedAt = System.currentTimeMillis()
                     sessionDao.updateWanKnockTimestamp(finishedAt)
@@ -434,15 +450,23 @@ object DatabaseHelpers {
         )
     }
 
+    internal fun shouldUseWanKnockingForTest(host: String, useCustomServer: Boolean): Boolean {
+        val cleanHost = host.trim()
+        return !useCustomServer && cleanHost.isNotEmpty() && !isPrivateLanIp(cleanHost)
+    }
+
     /**
      * Menguji koneksi database secara langsung ke IP & Port yang diinput user pada dialog Koneksi.
+     * Jika menguji mode Server Online (non-LAN), menjalankan Port Knocking 7000 -> 8000 -> 9000 terlebih dahulu
+     * seperti saat awal koneksi online, menyimpan tiket knocking bila berhasil, dan melakukan 1x retry jika perlu.
      * Mengembalikan pesan `"Koneksi Berhasil"` atau `"Koneksi Gagal"`.
      */
     suspend fun testDatabaseConnection(
         context: Context,
         hostInput: String,
         portInput: Int,
-        useCustomServer: Boolean
+        useCustomServer: Boolean,
+        sessionDao: SessionDao? = null
     ): ConnectionTestOutcome = withContext(Dispatchers.IO) {
         val cleanHost = hostInput.trim()
         if (cleanHost.isEmpty() || cleanHost.any { it.isWhitespace() } || portInput !in 1..65535) {
@@ -460,20 +484,49 @@ object DatabaseHelpers {
             )
         }
 
+        val useWanKnock = shouldUseWanKnockingForTest(cleanHost, useCustomServer)
         return@withContext try {
-            if (!useCustomServer && cleanHost == WAN_HOST && portInput == WAN_PORT) {
-                performWanPortKnocking(forceExecuteForOnlineTest = true)
+            val schemaWarning = if (useWanKnock) {
+                val knocked = performWanPortKnocking(
+                    forceExecuteForOnlineTest = true,
+                    targetHost = cleanHost
+                )
+                if (knocked) {
+                    sessionDao?.updateWanKnockTimestamp(System.currentTimeMillis())
+                }
+                try {
+                    Socket(Proxy.NO_PROXY).use { socket ->
+                        socket.connect(InetSocketAddress(cleanHost, portInput), 4000)
+                    }
+                    verifyMysqlJdbcSelectOne(cleanHost, portInput)
+                } catch (firstEx: Exception) {
+                    if (firstEx is CancellationException) throw firstEx
+                    Log.w(TAG, "Percobaan awal uji online $cleanHost:$portInput gagal (${firstEx.message}), ulangi knocking 7000->8000->9000...")
+                    delay(250L)
+                    val retryKnocked = performWanPortKnocking(
+                        forceExecuteForOnlineTest = true,
+                        targetHost = cleanHost
+                    )
+                    if (retryKnocked) {
+                        sessionDao?.updateWanKnockTimestamp(System.currentTimeMillis())
+                    }
+                    Socket(Proxy.NO_PROXY).use { socket ->
+                        socket.connect(InetSocketAddress(cleanHost, portInput), 4000)
+                    }
+                    verifyMysqlJdbcSelectOne(cleanHost, portInput)
+                }
             } else {
                 Socket(Proxy.NO_PROXY).use { socket ->
                     socket.connect(InetSocketAddress(cleanHost, portInput), 3500)
                 }
+                verifyMysqlJdbcSelectOne(cleanHost, portInput)
             }
 
-            val schemaWarning = verifyMysqlJdbcSelectOne(cleanHost, portInput)
+            val knockNote = if (useWanKnock) " • Knocking 7000-8000-9000 aktif" else ""
             val detailMsg = if (schemaWarning.isNullOrBlank()) {
-                "Terhubung ke $cleanHost:$portInput (database produksi & login_app siap)"
+                "Terhubung ke $cleanHost:$portInput$knockNote (database produksi & login_app siap)"
             } else {
-                "Terhubung ke $cleanHost:$portInput ($schemaWarning)"
+                "Terhubung ke $cleanHost:$portInput$knockNote ($schemaWarning)"
             }
             ConnectionTestOutcome(
                 success = true,

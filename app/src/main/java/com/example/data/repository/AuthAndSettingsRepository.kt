@@ -483,7 +483,7 @@ class AuthAndSettingsRepository(
         port: Int,
         useCustomServer: Boolean
     ): DatabaseHelpers.ConnectionTestOutcome =
-        DatabaseHelpers.testDatabaseConnection(context, host, port, useCustomServer)
+        DatabaseHelpers.testDatabaseConnection(context, host, port, useCustomServer, sessionDao)
 
     suspend fun discoverLocalServer(
         preferredHost: String,
