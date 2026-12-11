@@ -825,14 +825,16 @@ private fun ConnectionConfigDialog(
 
     val cleanHost = hostText.trim()
     val parsedPort = portText.trim().toIntOrNull()
-    val isBusy = testState is ConnectionTestUiState.Testing || testState is ConnectionTestUiState.Discovering
+    val isBusy = testState is ConnectionTestUiState.Testing ||
+        testState is ConnectionTestUiState.Discovering ||
+        testState is ConnectionTestUiState.Connecting
     val isTestPassed = testState is ConnectionTestUiState.Success &&
         testState.host == cleanHost &&
         testState.port == parsedPort &&
         testState.useCustomServer == useCustomServer
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isBusy) onDismiss() },
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -852,6 +854,7 @@ private fun ConnectionConfigDialog(
                 }
                 IconButton(
                     onClick = onDismiss,
+                    enabled = !isBusy,
                     modifier = Modifier.testTag("connection_close_button")
                 ) {
                     Icon(
@@ -988,6 +991,19 @@ private fun ConnectionConfigDialog(
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             Text(
                                 text = "Melacak server MySQL lokal pada LAN & emulator (10.0.2.2)...",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                    ConnectionTestUiState.Connecting -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.testTag("connection_syncing_status")
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = "Menghubungkan ke server & memperbarui database lokal...",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }

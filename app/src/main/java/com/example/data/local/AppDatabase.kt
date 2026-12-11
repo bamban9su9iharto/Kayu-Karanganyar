@@ -11,6 +11,7 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.Update
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -71,6 +72,15 @@ interface SupplierDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPeriods(periods: List<SepekanPeriodEntity>)
+
+    @Query("DELETE FROM sepekan_periods")
+    suspend fun clearPeriods()
+
+    @androidx.room.Transaction
+    suspend fun replaceAllPeriods(periods: List<SepekanPeriodEntity>) {
+        clearPeriods()
+        if (periods.isNotEmpty()) upsertPeriods(periods)
+    }
 }
 
 @Dao
@@ -128,6 +138,18 @@ interface TimberDao {
 
     @Query("DELETE FROM kayu_log WHERE notaLocalId = :notaLocalId")
     suspend fun deleteAllLogsForNota(notaLocalId: Long): Int
+
+    @Query("SELECT * FROM kayu_masuk WHERE (:tglAwal = '' OR tgl >= :tglAwal) AND (:tglAkhir = '' OR tgl <= :tglAkhir)")
+    suspend fun getNotasInRange(tglAwal: String, tglAkhir: String): List<KayuMasukEntity>
+
+    @Query("DELETE FROM kayu_masuk WHERE localId = :localId AND syncStatus = 'SYNCED_LOCKED'")
+    suspend fun deleteSyncedNotaById(localId: Long): Int
+
+    @Query("DELETE FROM kayu_log WHERE syncStatus = 'SYNCED_LOCKED'")
+    suspend fun deleteAllSyncedLogs(): Int
+
+    @Query("DELETE FROM kayu_masuk WHERE syncStatus = 'SYNCED_LOCKED'")
+    suspend fun deleteAllSyncedNotas(): Int
 
     @Query("SELECT MAX(CAST(SUBSTR(kodeLog, 2) AS INTEGER)) FROM kayu_log WHERE SUBSTR(kodeLog, 1, 1) = :initial AND LENGTH(kodeLog) = 5")
     suspend fun getMaxKodeLogSeq(initial: String): Int?
@@ -226,6 +248,12 @@ interface PenerimaanDao {
         }
     }
 
+    @Query("DELETE FROM penerimaan_detail WHERE syncStatus = 'SYNCED_LOCKED'")
+    suspend fun deleteAllSyncedDetails(): Int
+
+    @Query("DELETE FROM penerimaan WHERE syncStatus = 'SYNCED_LOCKED'")
+    suspend fun deleteAllSyncedPenerimaan(): Int
+
     @androidx.room.Transaction
     suspend fun replaceSyncedPenerimaanInRange(
         jenisPenerimaan: String,
@@ -283,6 +311,37 @@ interface PenjualanDao {
 
     @Query("DELETE FROM penjualan WHERE localId = :localId AND syncStatus != 'SYNCED_LOCKED'")
     suspend fun deleteUnlocked(localId: Long): Int
+
+    @Query("DELETE FROM penjualan WHERE syncStatus = 'SYNCED_LOCKED'")
+    suspend fun deleteAllSyncedPenjualan(): Int
+
+    @Query(
+        """
+        DELETE FROM penjualan
+        WHERE jenisPenjualan = :jenisPenjualan
+          AND syncStatus = 'SYNCED_LOCKED'
+          AND (:tglAwal = '' OR tanggal >= :tglAwal)
+          AND (:tglAkhir = '' OR tanggal <= :tglAkhir)
+        """
+    )
+    suspend fun deleteSyncedInRange(
+        jenisPenjualan: String,
+        tglAwal: String,
+        tglAkhir: String
+    ): Int
+
+    @androidx.room.Transaction
+    suspend fun replaceSyncedInRange(
+        jenisPenjualan: String,
+        tglAwal: String,
+        tglAkhir: String,
+        items: List<PenjualanEntity>
+    ) {
+        deleteSyncedInRange(jenisPenjualan, tglAwal, tglAkhir)
+        if (items.isNotEmpty()) {
+            upsertAll(items.map { it.copy(localId = 0L, jenisPenjualan = jenisPenjualan) })
+        }
+    }
 }
 
 @Dao
@@ -335,6 +394,25 @@ interface GalaranDao {
     @Query("DELETE FROM galaran_palet WHERE localId = :localId AND syncStatus != 'SYNCED_LOCKED'")
     suspend fun deleteUnlockedPalet(localId: Long): Int
 
+    @Query("DELETE FROM galaran_graji WHERE syncStatus = 'SYNCED_LOCKED'")
+    suspend fun deleteAllSyncedItems(): Int
+
+    @Query("DELETE FROM galaran_palet WHERE syncStatus = 'SYNCED_LOCKED'")
+    suspend fun deleteAllSyncedPalets(): Int
+
+    @Query(
+        """
+        DELETE FROM galaran_palet
+        WHERE syncStatus = 'SYNCED_LOCKED'
+          AND (:tglAwal = '' OR tglPalet >= :tglAwal)
+          AND (:tglAkhir = '' OR tglPalet <= :tglAkhir)
+        """
+    )
+    suspend fun deleteSyncedPaletsInRange(
+        tglAwal: String,
+        tglAkhir: String
+    ): Int
+
     @androidx.room.Transaction
     suspend fun replaceSyncedPaletsBatch(entries: List<Pair<GalaranPaletEntity, List<GalaranItemEntity>>>) {
         for ((palet, items) in entries) {
@@ -345,6 +423,21 @@ interface GalaranDao {
             } else {
                 insertPalet(palet)
             }
+            if (items.isNotEmpty()) {
+                insertItems(items.map { it.copy(localId = 0L, paletLocalId = savedId) })
+            }
+        }
+    }
+
+    @androidx.room.Transaction
+    suspend fun replaceSyncedPaletsInRange(
+        tglAwal: String,
+        tglAkhir: String,
+        entries: List<Pair<GalaranPaletEntity, List<GalaranItemEntity>>>
+    ) {
+        deleteSyncedPaletsInRange(tglAwal, tglAkhir)
+        for ((palet, items) in entries) {
+            val savedId = insertPalet(palet.copy(localId = 0L))
             if (items.isNotEmpty()) {
                 insertItems(items.map { it.copy(localId = 0L, paletLocalId = savedId) })
             }
@@ -410,6 +503,12 @@ interface PapanDao {
         tglAwal: String,
         tglAkhir: String
     )
+
+    @Query("DELETE FROM papan_graji WHERE syncStatus = 'SYNCED_LOCKED'")
+    suspend fun deleteAllSyncedItems(): Int
+
+    @Query("DELETE FROM papan_palet WHERE syncStatus = 'SYNCED_LOCKED'")
+    suspend fun deleteAllSyncedPalets(): Int
 
     @androidx.room.Transaction
     suspend fun replaceSyncedPaletsInRange(
@@ -482,6 +581,12 @@ interface OvenDao {
     )
     suspend fun deleteInRange(tglAwal: String, tglAkhir: String)
 
+    @Query("DELETE FROM oven_detail")
+    suspend fun deleteAllDetails(): Int
+
+    @Query("DELETE FROM oven_master")
+    suspend fun deleteAllMasters(): Int
+
     @androidx.room.Transaction
     suspend fun replaceInRange(
         tglAwal: String,
@@ -530,6 +635,31 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun galaranDao(): GalaranDao
     abstract fun papanDao(): PapanDao
     abstract fun ovenDao(): OvenDao
+
+    /**
+     * Menghapus seluruh cache data hasil unduhan server (baris `SYNCED_LOCKED`, master supplier,
+     * periode sepekan, katalog ketebalan MDF, dan cache oven) dalam satu transaksi atomik saat
+     * terjadi pergantian server (`Server Online` <-> `Lokal PC`), sambil menjaga `session_and_config`
+     * dan draf lokal yang belum terkirim (`LOCAL_DRAFT` / `READY_TO_SYNC`).
+     */
+    suspend fun clearServerCachedData() {
+        withTransaction {
+            timberDao().deleteAllSyncedLogs()
+            timberDao().deleteAllSyncedNotas()
+            penerimaanDao().deleteAllSyncedDetails()
+            penerimaanDao().deleteAllSyncedPenerimaan()
+            penjualanDao().deleteAllSyncedPenjualan()
+            galaranDao().deleteAllSyncedItems()
+            galaranDao().deleteAllSyncedPalets()
+            papanDao().deleteAllSyncedItems()
+            papanDao().deleteAllSyncedPalets()
+            ovenDao().deleteAllDetails()
+            ovenDao().deleteAllMasters()
+            mdfTebalDao().deleteAll()
+            supplierDao().clearSuppliers()
+            supplierDao().clearPeriods()
+        }
+    }
 
     companion object {
         @Volatile

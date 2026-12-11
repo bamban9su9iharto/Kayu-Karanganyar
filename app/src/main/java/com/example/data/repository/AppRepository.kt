@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import com.example.data.local.AppDatabase
 import com.example.data.local.GalaranDao
 import com.example.data.local.GalaranItemEntity
 import com.example.data.local.GalaranPaletEntity
@@ -178,7 +179,7 @@ class AppRepository(
                 )
             }.filter { it.wulan.isNotBlank() }
             if (mapped.isNotEmpty()) {
-                supplierDao.upsertPeriods(mapped)
+                supplierDao.replaceAllPeriods(mapped)
                 return Result.success(mapped)
             }
         }
@@ -390,6 +391,32 @@ class AppRepository(
         val rows = res.getOrDefault(emptyList())
         val byServerNota = rows.groupBy { it["id_masuk"]?.toLongOrNull() ?: 0L }.filterKeys { it > 0L }
 
+        // Rekonsiliasi nota SYNCED_LOCKED pada rentang periode yang sudah tidak ada di server baru/terkini
+        val existingSyncedNotas = timberDao.getNotasInRange(tglAwal, tglAkhir)
+            .filter { it.syncStatus == SyncStatus.SYNCED_LOCKED }
+        for (existingNota in existingSyncedNotas) {
+            val sid = existingNota.serverId
+            if (sid != null && byServerNota.containsKey(sid)) continue
+            if (kayuFilter == null) {
+                timberDao.deleteSyncedNotaById(existingNota.localId)
+            } else {
+                val existingLogs = timberDao.getLogsForNota(existingNota.localId)
+                val remainingLogs = existingLogs.filter {
+                    !kayuFilter.matches(it.kayu) || it.syncStatus != SyncStatus.SYNCED_LOCKED
+                }
+                if (remainingLogs.size != existingLogs.size) {
+                    if (remainingLogs.isEmpty()) {
+                        timberDao.deleteSyncedNotaById(existingNota.localId)
+                    } else {
+                        timberDao.deleteAllLogsForNota(existingNota.localId)
+                        timberDao.insertLogs(remainingLogs.map { it.copy(localId = 0L, notaLocalId = existingNota.localId) })
+                    }
+                } else if (existingLogs.isEmpty()) {
+                    timberDao.deleteSyncedNotaById(existingNota.localId)
+                }
+            }
+        }
+
         byServerNota.forEach { (serverId, detailRows) ->
             val first = detailRows.first()
             val tgl = first["tgl"].orEmpty()
@@ -444,19 +471,21 @@ class AppRepository(
                 )
             }
             if (kayuFilter == null) {
-                if (existingLogs.isEmpty() || existingLogs.size != detailRows.size) {
+                val normalizedExisting = existingLogs.map { it.copy(localId = 0L, notaLocalId = notaLocalId) }
+                if (normalizedExisting != mappedLogs) {
+                    if (existingLogs.isNotEmpty()) {
+                        timberDao.deleteAllLogsForNota(notaLocalId)
+                    }
                     if (mappedLogs.isNotEmpty()) {
-                        if (existingLogs.isNotEmpty()) {
-                            timberDao.deleteAllLogsForNota(notaLocalId)
-                        }
                         timberDao.insertLogs(mappedLogs)
                     }
                 }
             } else {
                 val preservedOtherLogs = existingLogs.filter { !kayuFilter.matches(it.kayu) }
-                val currentScopedLogs = existingLogs.filter { kayuFilter.matches(it.kayu) }
-                val serverIdsChanged = currentScopedLogs.map { it.serverId } != mappedLogs.map { it.serverId }
-                if (mappedLogs.isNotEmpty() && (currentScopedLogs.size != mappedLogs.size || serverIdsChanged)) {
+                val currentScopedLogs = existingLogs
+                    .filter { kayuFilter.matches(it.kayu) }
+                    .map { it.copy(localId = 0L, notaLocalId = notaLocalId) }
+                if (mappedLogs.isNotEmpty() && currentScopedLogs != mappedLogs) {
                     val merged = preservedOtherLogs.map { it.copy(localId = 0L, notaLocalId = notaLocalId) } + mappedLogs
                     if (existingLogs.isNotEmpty()) {
                         timberDao.deleteAllLogsForNota(notaLocalId)
@@ -2107,9 +2136,12 @@ class AppRepository(
                 masterEntity to mappedDetails
             }
 
-            if (batchEntries.isNotEmpty()) {
-                penerimaanDao.replaceSyncedPenerimaanBatch(batchEntries)
-            }
+            penerimaanDao.replaceSyncedPenerimaanInRange(
+                jenisPenerimaan = jenisPenerimaan,
+                tglAwal = tglAwal,
+                tglAkhir = tglAkhir,
+                entries = batchEntries
+            )
 
             Result.success(
                 RemoteTableSyncResult(
@@ -2757,9 +2789,12 @@ class AppRepository(
                 )
             }
 
-            if (batchEntities.isNotEmpty()) {
-                penjualanDao.upsertAll(batchEntities)
-            }
+            penjualanDao.replaceSyncedInRange(
+                jenisPenjualan = jenisPenjualan,
+                tglAwal = tglAwal,
+                tglAkhir = tglAkhir,
+                items = batchEntities
+            )
 
             Result.success(
                 RemoteTableSyncResult(
@@ -3083,9 +3118,11 @@ class AppRepository(
             paletEntity to itemEntities
         }
 
-        if (entries.isNotEmpty()) {
-            galaranDao.replaceSyncedPaletsBatch(entries)
-        }
+        galaranDao.replaceSyncedPaletsInRange(
+            tglAwal = tglAwal,
+            tglAkhir = tglAkhir,
+            entries = entries
+        )
         return@withContext Result.success(entries.size)
     }
 
@@ -4000,5 +4037,108 @@ class AppRepository(
 
         dao.replaceInRange(tglAwal, tglAkhir, entries)
         return@withContext Result.success(entries.size)
+    }
+
+    // --- Pembersihan Cache & Sinkronisasi Ulang Saat Pergantian Koneksi Server ---
+
+    data class ServerSwitchResyncSummary(
+        val activePeriod: SepekanPeriodEntity?,
+        val periodsCount: Int,
+        val suppliersCount: Int,
+        val timberNotaCount: Int,
+        val errors: List<String> = emptyList()
+    )
+
+    /**
+     * Menghapus seluruh cache tabel server (`SYNCED_LOCKED`, `sepekan_periods`, `suppliers`,
+     * `mdf_tebal`, `oven_master`, `oven_detail`) dan cache penemuan skema tabel dinamis
+     * di memori agar data server sebelumnya tidak tercampur atau menumpuk dengan server baru.
+     * Draf lokal (`LOCAL_DRAFT` / `READY_TO_SYNC`) dan pengaturan koneksi tetap dipertahankan.
+     */
+    suspend fun clearCachedServerData(database: AppDatabase? = null) = withContext(Dispatchers.IO) {
+        discoveredPenerimaanTableCache.clear()
+        discoveredPenerimaanDetailTableCache.clear()
+        discoveredPenjualanTableCache.clear()
+
+        if (database != null) {
+            database.clearServerCachedData()
+        } else {
+            timberDao.deleteAllSyncedLogs()
+            timberDao.deleteAllSyncedNotas()
+            penerimaanDao.deleteAllSyncedDetails()
+            penerimaanDao.deleteAllSyncedPenerimaan()
+            penjualanDao.deleteAllSyncedPenjualan()
+            galaranDao.deleteAllSyncedItems()
+            galaranDao.deleteAllSyncedPalets()
+            papanDao.deleteAllSyncedItems()
+            papanDao.deleteAllSyncedPalets()
+            ovenDao?.deleteAllDetails()
+            ovenDao?.deleteAllMasters()
+            mdfTebalDao?.deleteAll()
+            supplierDao.clearSuppliers()
+            supplierDao.clearPeriods()
+        }
+    }
+
+    /**
+     * Membersihkan seluruh cache database lokal dari server sebelumnya lalu mengunduh ulang
+     * seluruh data referensi & periode aktif dari server yang baru terhubung.
+     */
+    suspend fun resyncAllForActiveServer(
+        database: AppDatabase? = null,
+        preferredWulan: String? = null
+    ): ServerSwitchResyncSummary = withContext(Dispatchers.IO) {
+        clearCachedServerData(database)
+
+        val errors = mutableListOf<String>()
+        val periodsRes = refreshSepekanPeriods()
+        val periods = periodsRes.getOrDefault(emptyList())
+        if (periodsRes.isFailure) {
+            periodsRes.exceptionOrNull()?.message?.let(errors::add)
+        }
+
+        val activePeriod = periods.firstOrNull {
+            !preferredWulan.isNullOrBlank() && it.wulan.equals(preferredWulan, ignoreCase = true)
+        } ?: periods.firstOrNull()
+
+        val suppliersRes = refreshSuppliers()
+        if (suppliersRes.isFailure) {
+            suppliersRes.exceptionOrNull()?.message?.let(errors::add)
+        }
+        val mdfRes = refreshMdfTebalCatalog()
+        if (mdfRes.isFailure) {
+            mdfRes.exceptionOrNull()?.message?.let(errors::add)
+        }
+
+        var timberCount = 0
+        if (activePeriod != null) {
+            val tglAwal = activePeriod.tglAwal
+            val tglAkhir = activePeriod.tglAkhir
+
+            val timberRes = refreshTimberListFromServer(tglAwal, tglAkhir, null)
+            timberCount = timberRes.getOrDefault(0)
+            if (timberRes.isFailure) {
+                timberRes.exceptionOrNull()?.message?.let(errors::add)
+            }
+
+            runCatching { refreshGalaranFromServer(tglAwal, tglAkhir) }
+            runCatching { refreshPapanFromServer(PapanSubType.BASAH, tglAwal, tglAkhir) }
+            runCatching { refreshPapanFromServer(PapanSubType.KERING, tglAwal, tglAkhir) }
+            runCatching { refreshPapanFromServer(PapanSubType.SIAP_PAKAI, tglAwal, tglAkhir) }
+            runCatching { refreshOvenFromServer(tglAwal, tglAkhir) }
+            runCatching { refreshPenerimaanFromServer(PenerimaanJenis.MDF_MASUK.key, tglAwal, tglAkhir) }
+            runCatching { refreshPenerimaanFromServer(PenerimaanJenis.REBUSAN.key, tglAwal, tglAkhir) }
+            runCatching { refreshPenjualanFromServer(PenjualanJenis.KAYU.key, tglAwal, tglAkhir) }
+            runCatching { refreshPenjualanFromServer(PenjualanJenis.PAPAN.key, tglAwal, tglAkhir) }
+            runCatching { refreshPenjualanFromServer(PenjualanJenis.MDF.key, tglAwal, tglAkhir) }
+        }
+
+        ServerSwitchResyncSummary(
+            activePeriod = activePeriod,
+            periodsCount = periods.size,
+            suppliersCount = suppliersRes.getOrDefault(emptyList()).size,
+            timberNotaCount = timberCount,
+            errors = errors
+        )
     }
 }

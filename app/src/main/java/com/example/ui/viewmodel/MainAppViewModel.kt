@@ -68,6 +68,7 @@ sealed interface ConnectionTestUiState {
     data object Idle : ConnectionTestUiState
     data object Testing : ConnectionTestUiState
     data object Discovering : ConnectionTestUiState
+    data object Connecting : ConnectionTestUiState
     data class Success(
         val message: String,
         val detail: String,
@@ -396,19 +397,54 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
             ?: if (useCustomServer) DatabaseHelpers.DEFAULT_LOCAL_PC_PORT else DatabaseHelpers.ONLINE_WAN_PORT
         viewModelScope.launch {
             _isProbingNetwork.value = true
-            val probe = authRepository.saveAndApplyServerConfig(
-                host = cleanHost,
-                port = parsedPort,
-                useCustomServer = useCustomServer
-            )
-            _connectionState.value = probe
-            _isProbingNetwork.value = false
-            _statusBanner.value = if (useCustomServer) {
-                "Pengaturan koneksi disimpan: Server Lokal ($cleanHost:$parsedPort)"
-            } else {
-                "Pengaturan koneksi disimpan: Server Online"
+            _connectionTestState.value = ConnectionTestUiState.Connecting
+            try {
+                // Hentikan sinkronisasi latar belakang yang mungkin masih memakai koneksi server lama
+                timberRefreshJob?.cancel()
+                penerimaanRefreshJob?.cancel()
+                penjualanRefreshJob?.cancel()
+                galaranRefreshJob?.cancel()
+                papanRefreshJob?.cancel()
+                ovenRefreshJob?.cancel()
+
+                val previousWulan = _selectedPeriod.value?.wulan
+                val probe = authRepository.saveAndApplyServerConfig(
+                    host = cleanHost,
+                    port = parsedPort,
+                    useCustomServer = useCustomServer
+                )
+                _connectionState.value = probe
+
+                // Sinkron ulang pengaturan perusahaan & seluruh cache database lokal dari server baru
+                authRepository.loadSettingsFromServer()
+                val summary = appRepository.resyncAllForActiveServer(
+                    database = db,
+                    preferredWulan = previousWulan
+                )
+                _selectedPeriod.value = summary.activePeriod
+                _nextMdfSequence.value = appRepository.getNextMdfSequenceNumber()
+                _nextGalaranNumber.value = appRepository.getNextGalaranPaletNumber()
+                _galaranAdminOptions.value = appRepository.fetchGalaranAdminSuggestions()
+
+                if (sessionState.value.isLoggedIn) {
+                    runTimberProofCheck(openDialog = false)
+                }
+
+                val targetLabel = if (useCustomServer) {
+                    "Server Lokal ($cleanHost:$parsedPort)"
+                } else {
+                    "Server Online"
+                }
+                _statusBanner.value = if (probe.routeMode == DatabaseHelpers.NetworkRouteMode.OFFLINE) {
+                    "Koneksi disimpan ($targetLabel), tetapi server belum terjangkau untuk sinkronisasi."
+                } else {
+                    "Terhubung ke $targetLabel & database lokal diperbarui."
+                }
+                _connectionTestState.value = ConnectionTestUiState.Idle
+                onConnected()
+            } finally {
+                _isProbingNetwork.value = false
             }
-            onConnected()
         }
     }
 
@@ -514,8 +550,10 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun loadInitialPeriodsAndSuppliers() {
         val periodRes = appRepository.refreshSepekanPeriods()
         val list = periodRes.getOrDefault(emptyList())
-        if (_selectedPeriod.value == null && list.isNotEmpty()) {
-            _selectedPeriod.value = list.first()
+        val currentWulan = _selectedPeriod.value?.wulan
+        val resolvedPeriod = list.firstOrNull { it.wulan == currentWulan } ?: list.firstOrNull()
+        if (resolvedPeriod != null) {
+            _selectedPeriod.value = resolvedPeriod
         }
         appRepository.refreshSuppliers()
         _selectedPeriod.value?.let { p ->

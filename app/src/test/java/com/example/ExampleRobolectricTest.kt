@@ -2020,4 +2020,285 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("Tipe Log (A2 – A10)").assertIsDisplayed()
         composeTestRule.onNodeWithText("Tambah Log").assertIsDisplayed()
     }
+
+    @Test
+    fun serverSwitch_clearCachedServerData_removesAllSyncedCachesAndPreservesLocalDrafts() = runBlocking {
+        val repo = AppRepository(
+            context = context,
+            sessionDao = db.sessionDao(),
+            supplierDao = db.supplierDao(),
+            timberDao = db.timberDao(),
+            penerimaanDao = db.penerimaanDao(),
+            penjualanDao = db.penjualanDao(),
+            galaranDao = db.galaranDao(),
+            papanDao = db.papanDao(),
+            mdfTebalDao = db.mdfTebalDao(),
+            ovenDao = db.ovenDao()
+        )
+
+        db.sessionDao().upsertConfig(
+            SessionAndConfigEntity(
+                useCustomServer = true,
+                customServerHost = "192.168.0.52",
+                customServerPort = 3307
+            )
+        )
+        db.supplierDao().replaceAllPeriods(
+            listOf(SepekanPeriodEntity("Desember 2026", "2026-12-01", "2026-12-31", 0))
+        )
+        db.supplierDao().replaceAllSuppliers(
+            listOf(SupplierEntity(495L, "Rizka", "495", "KECAPI", "Jepara", 0))
+        )
+        db.mdfTebalDao().replaceAll(listOf(MdfTebalEntity(1L, "MDF 9mm", 9.0, 75000.0)))
+
+        val syncedNotaId = db.timberDao().insertNota(
+            KayuMasukEntity(
+                serverId = 100L, kodeNota = "TB26495-0001", tgl = "2026-12-10",
+                weekNumber = 50, hariLabel = "10/12 Kamis", wulanLabel = "Desember 2026",
+                idSup = 495L, namaSup = "Rizka", kodeSup3Digit = "495",
+                lokasi = "KECAPI", gudang = "KARANG ANYAR", asal = "Jepara",
+                adminTeli = "Fico", jmlPcs = 1, totalCbm = 0.25, totalRp = 250000.0,
+                syncStatus = SyncStatus.SYNCED_LOCKED
+            )
+        )
+        db.timberDao().insertLogs(
+            listOf(
+                KayuLogEntity(
+                    serverId = 200L, notaLocalId = syncedNotaId, idMasukServer = 100L,
+                    kodeLog = "Y0001", nomerBarcode = "Y0001", kayu = "Bayur", tipeLog = "A2",
+                    panjang = 200.0, diameter = 28.0, cbmLog = 0.25, rpBeli = 250000.0,
+                    syncStatus = SyncStatus.SYNCED_LOCKED
+                )
+            )
+        )
+        val draftNotaId = db.timberDao().insertNota(
+            KayuMasukEntity(
+                kodeNota = "TB26495-0002", tgl = "2026-12-10",
+                weekNumber = 50, hariLabel = "10/12 Kamis", wulanLabel = "Desember 2026",
+                idSup = 495L, namaSup = "Rizka", kodeSup3Digit = "495",
+                lokasi = "KECAPI", gudang = "KARANG ANYAR", asal = "Jepara",
+                adminTeli = "Fico", syncStatus = SyncStatus.LOCAL_DRAFT
+            )
+        )
+        db.timberDao().insertLogs(
+            listOf(
+                KayuLogEntity(
+                    notaLocalId = draftNotaId, kodeLog = "Y0002", nomerBarcode = "Y0002",
+                    kayu = "Bayur", tipeLog = "A2", panjang = 200.0, diameter = 26.0,
+                    cbmLog = 0.12, rpBeli = 120000.0, syncStatus = SyncStatus.LOCAL_DRAFT
+                )
+            )
+        )
+
+        val syncedMdfId = db.penerimaanDao().upsert(
+            PenerimaanEntity(
+                serverId = 10L, jenisPenerimaan = PenerimaanJenis.MDF_MASUK.key,
+                kodeDokumen = "MDF26495-001", tanggal = "2026-12-10",
+                supplierAtauBagian = "Rizka", spesifikasi = "10 MDF-9", jumlah = 10.0,
+                satuan = "Lembar", nilaiRp = 750000.0, syncStatus = SyncStatus.SYNCED_LOCKED
+            )
+        )
+        db.penerimaanDao().insertDetails(
+            listOf(
+                PenerimaanDetailEntity(
+                    penerimaanLocalId = syncedMdfId, namaBarang = "MDF 9mm", qty = 10.0,
+                    satuan = "Lembar", harga = 75000.0, subtotal = 750000.0,
+                    syncStatus = SyncStatus.SYNCED_LOCKED
+                )
+            )
+        )
+        db.penerimaanDao().upsert(
+            PenerimaanEntity(
+                jenisPenerimaan = PenerimaanJenis.MDF_MASUK.key,
+                kodeDokumen = "MDF26495-002", tanggal = "2026-12-10",
+                supplierAtauBagian = "Rizka", spesifikasi = "5 MDF-9", jumlah = 5.0,
+                satuan = "Lembar", nilaiRp = 375000.0, syncStatus = SyncStatus.READY_TO_SYNC
+            )
+        )
+
+        db.penjualanDao().upsertAll(
+            listOf(
+                PenjualanEntity(
+                    serverId = 55L, jenisPenjualan = PenjualanJenis.KAYU.key,
+                    kodeDokumen = "JLK-1", tanggal = "2026-12-10", pembeli = "Buyer Lama",
+                    spesifikasi = "Bayur", jumlah = 1.0, satuan = "m³", nilaiRp = 1000000.0,
+                    syncStatus = SyncStatus.SYNCED_LOCKED
+                ),
+                PenjualanEntity(
+                    jenisPenjualan = PenjualanJenis.KAYU.key,
+                    kodeDokumen = "JLK-DRAFT", tanggal = "2026-12-10", pembeli = "Buyer Draft",
+                    spesifikasi = "Jati", jumlah = 2.0, satuan = "m³", nilaiRp = 2000000.0,
+                    syncStatus = SyncStatus.LOCAL_DRAFT
+                )
+            )
+        )
+
+        val syncedGalId = db.galaranDao().insertPalet(
+            GalaranPaletEntity(
+                serverId = 71L, kodePalet = "G001", tglPalet = "2026-12-10",
+                admin = "Fico", jmlPcs = 1, totalCbm = 0.05, syncStatus = SyncStatus.SYNCED_LOCKED
+            )
+        )
+        db.galaranDao().insertItems(
+            listOf(
+                GalaranItemEntity(
+                    serverId = 701L, paletLocalId = syncedGalId, idPaletServer = 71L,
+                    kodePapan = "G0011", cbm = 0.05, syncStatus = SyncStatus.SYNCED_LOCKED
+                )
+            )
+        )
+        db.galaranDao().insertPalet(
+            GalaranPaletEntity(
+                kodePalet = "G002", tglPalet = "2026-12-10", admin = "Fico",
+                syncStatus = SyncStatus.LOCAL_DRAFT
+            )
+        )
+
+        val syncedPapId = db.papanDao().insertPalet(
+            PapanPaletEntity(
+                serverId = 81L, papanType = PapanSubType.BASAH.key, kode = "P001",
+                tglFilter = "2026-12-10", tglDisplay = "2026-12-10",
+                syncStatus = SyncStatus.SYNCED_LOCKED
+            )
+        )
+        db.papanDao().insertItems(
+            listOf(
+                PapanItemEntity(
+                    serverId = 801L, paletLocalId = syncedPapId, idDetailServer = 81L,
+                    kodePapan = "P0011", cbm = 0.08, syncStatus = SyncStatus.SYNCED_LOCKED
+                )
+            )
+        )
+        db.papanDao().insertPalet(
+            PapanPaletEntity(
+                papanType = PapanSubType.BASAH.key, kode = "P002",
+                tglFilter = "2026-12-10", tglDisplay = "2026-12-10",
+                syncStatus = SyncStatus.LOCAL_DRAFT
+            )
+        )
+
+        val ovenId = db.ovenDao().insertMaster(
+            OvenMasterEntity(idOven = 91L, tgl = "2026-12-10", nota = "OVEN-91")
+        )
+        db.ovenDao().insertDetails(
+            listOf(OvenDetailEntity(ovenLocalId = ovenId, idOven = 91L, kodePapan = "OV1"))
+        )
+
+        // Eksekusi pembersihan cache server sebelum mengunduh ulang dari server tujuan baru
+        repo.clearCachedServerData(db)
+
+        // Semua data referensi & hasil unduhan server lama harus terhapus bersih
+        assertTrue(db.supplierDao().getPeriods().isEmpty())
+        assertTrue(db.supplierDao().getSuppliersPaged(50, 0).isEmpty())
+        assertTrue(db.mdfTebalDao().getAll().isEmpty())
+        assertTrue(db.ovenDao().observeMastersInRange("2026-12-01", "2026-12-31").first().isEmpty())
+        assertTrue(db.ovenDao().observeAllDetails().first().isEmpty())
+
+        val remainingNotas = db.timberDao().getNotasInRange("", "")
+        assertEquals(1, remainingNotas.size)
+        assertEquals("TB26495-0002", remainingNotas.first().kodeNota)
+        assertEquals(1, db.timberDao().observeAllLogs().first().size)
+
+        val remainingMdf = db.penerimaanDao().observeByJenis(PenerimaanJenis.MDF_MASUK.key).first()
+        assertEquals(1, remainingMdf.size)
+        assertEquals("MDF26495-002", remainingMdf.first().kodeDokumen)
+        assertTrue(db.penerimaanDao().observeAllDetails().first().isEmpty())
+
+        val remainingJual = db.penjualanDao().observeByJenis(PenjualanJenis.KAYU.key).first()
+        assertEquals(1, remainingJual.size)
+        assertEquals("JLK-DRAFT", remainingJual.first().kodeDokumen)
+
+        val remainingGal = db.galaranDao().observePaletsInRange("", "").first()
+        assertEquals(1, remainingGal.size)
+        assertEquals("G002", remainingGal.first().kodePalet)
+        assertTrue(db.galaranDao().observeAllItems().first().isEmpty())
+
+        val remainingPap = db.papanDao().observePaletsInRange(PapanSubType.BASAH.key, "", "").first()
+        assertEquals(1, remainingPap.size)
+        assertEquals("P002", remainingPap.first().kode)
+        assertTrue(db.papanDao().observeAllItems().first().isEmpty())
+
+        // Pengaturan server koneksi tetap tersimpan
+        val cfg = db.sessionDao().getConfig()!!
+        assertTrue(cfg.useCustomServer)
+        assertEquals("192.168.0.52", cfg.customServerHost)
+    }
+
+    @Test
+    fun daoRangeReplacement_replacesOldServerPeriodsAndModuleRowsInsteadOfAccumulating() = runBlocking {
+        // 1. Periode dari Server A diganti penuh oleh periode dari Server B
+        db.supplierDao().replaceAllPeriods(
+            listOf(
+                SepekanPeriodEntity("November 2026", "2026-11-01", "2026-11-30", 0),
+                SepekanPeriodEntity("Oktober 2026", "2026-10-01", "2026-10-31", 1)
+            )
+        )
+        db.supplierDao().replaceAllPeriods(
+            listOf(SepekanPeriodEntity("Desember 2026", "2026-12-01", "2026-12-31", 0))
+        )
+        val periods = db.supplierDao().getPeriods()
+        assertEquals(1, periods.size)
+        assertEquals("Desember 2026", periods.first().wulan)
+
+        // 2. Penjualan & Galaran SYNCED_LOCKED pada rentang periode terganti (tidak menumpuk)
+        db.penjualanDao().replaceSyncedInRange(
+            jenisPenjualan = PenjualanJenis.KAYU.key,
+            tglAwal = "2026-12-01",
+            tglAkhir = "2026-12-31",
+            items = listOf(
+                PenjualanEntity(
+                    serverId = 1L, jenisPenjualan = PenjualanJenis.KAYU.key,
+                    kodeDokumen = "JL-OLD-1", tanggal = "2026-12-05", pembeli = "A",
+                    spesifikasi = "Bayur", jumlah = 1.0, satuan = "m³", nilaiRp = 100.0,
+                    syncStatus = SyncStatus.SYNCED_LOCKED
+                ),
+                PenjualanEntity(
+                    serverId = 2L, jenisPenjualan = PenjualanJenis.KAYU.key,
+                    kodeDokumen = "JL-OLD-2", tanggal = "2026-12-06", pembeli = "B",
+                    spesifikasi = "Jati", jumlah = 2.0, satuan = "m³", nilaiRp = 200.0,
+                    syncStatus = SyncStatus.SYNCED_LOCKED
+                )
+            )
+        )
+        db.penjualanDao().replaceSyncedInRange(
+            jenisPenjualan = PenjualanJenis.KAYU.key,
+            tglAwal = "2026-12-01",
+            tglAkhir = "2026-12-31",
+            items = listOf(
+                PenjualanEntity(
+                    serverId = 9L, jenisPenjualan = PenjualanJenis.KAYU.key,
+                    kodeDokumen = "JL-NEW-1", tanggal = "2026-12-08", pembeli = "C",
+                    spesifikasi = "Mahoni", jumlah = 3.0, satuan = "m³", nilaiRp = 300.0,
+                    syncStatus = SyncStatus.SYNCED_LOCKED
+                )
+            )
+        )
+        val penjualanRows = db.penjualanDao().observeByJenisInRange(
+            PenjualanJenis.KAYU.key, "2026-12-01", "2026-12-31"
+        ).first()
+        assertEquals(1, penjualanRows.size)
+        assertEquals("JL-NEW-1", penjualanRows.first().kodeDokumen)
+
+        db.galaranDao().replaceSyncedPaletsInRange(
+            tglAwal = "2026-12-01",
+            tglAkhir = "2026-12-31",
+            entries = listOf(
+                GalaranPaletEntity(
+                    serverId = 10L, kodePalet = "G-OLD", tglPalet = "2026-12-05",
+                    syncStatus = SyncStatus.SYNCED_LOCKED
+                ) to listOf(
+                    GalaranItemEntity(
+                        serverId = 101L, paletLocalId = 0L, kodePapan = "G-OLD1",
+                        syncStatus = SyncStatus.SYNCED_LOCKED
+                    )
+                )
+            )
+        )
+        db.galaranDao().replaceSyncedPaletsInRange(
+            tglAwal = "2026-12-01",
+            tglAkhir = "2026-12-31",
+            entries = emptyList()
+        )
+        assertTrue(db.galaranDao().observePaletsInRange("2026-12-01", "2026-12-31").first().isEmpty())
+    }
 }
