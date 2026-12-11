@@ -118,4 +118,79 @@ class ExampleUnitTest {
         assertEquals("PENJUALAN_KAYU", penjualan.jenisPenjualan)
         assertTrue(penjualan.tanggal in "2026-12-01".."2026-12-31")
     }
+
+    @Test
+    fun notaPrefixAndYearExtraction_matchTimberTypes() {
+        assertEquals("TB", AppHelpers.notaPrefixForKayu("Bayur"))
+        assertEquals("TJ", AppHelpers.notaPrefixForKayu("Jati"))
+        assertEquals("TM", AppHelpers.notaPrefixForKayu("Mahoni"))
+        assertEquals("TG", AppHelpers.notaPrefixForKayu("Galaran"))
+        assertEquals("TS", AppHelpers.notaPrefixForKayu("Standart"))
+
+        assertEquals(2026 to "26", AppHelpers.extractYearFromIsoDate("2026-12-10"))
+        assertEquals(238, AppHelpers.extractNotaSequence("TB26495-0238"))
+        assertEquals("TB26495-0239", AppHelpers.buildNotaCode("26", "495", 239, "TB"))
+        assertEquals("TJ26495-0239", AppHelpers.buildNotaCode("26", "495", 239, "TJ"))
+        assertEquals("TM26495-0239", AppHelpers.buildNotaCode("26", "495", 239, "TM"))
+        assertEquals("TG26495-0239", AppHelpers.buildNotaCode("26", "495", 239, "TG"))
+        assertEquals("TS26495-0239", AppHelpers.buildNotaCode("26", "495", 239, "TS"))
+        assertEquals("G0005", AppHelpers.buildKodeLog("Galaran", 5))
+        assertEquals("S0012", AppHelpers.buildKodeLog("Standart", 12))
+    }
+
+    @Test
+    fun timberKayuFilter_resolveInitialKayu_locksBayurAndJatiAndOffersThreeForLain() {
+        val bayur = com.example.data.local.TimberKayuFilter.resolveInitialKayu("BAYUR")
+        assertEquals(com.example.data.local.TimberKayuFilter.BAYUR, bayur.first)
+        assertEquals("Bayur", bayur.second)
+        assertTrue(bayur.first.isMasterKayuLocked)
+        assertEquals(listOf("Bayur"), bayur.first.selectableKayuOptions)
+
+        val jati = com.example.data.local.TimberKayuFilter.resolveInitialKayu("JATI")
+        assertEquals(com.example.data.local.TimberKayuFilter.JATI, jati.first)
+        assertEquals("Jati", jati.second)
+        assertTrue(jati.first.isMasterKayuLocked)
+        assertEquals(listOf("Jati"), jati.first.selectableKayuOptions)
+
+        val lain = com.example.data.local.TimberKayuFilter.resolveInitialKayu("LAIN")
+        assertEquals(com.example.data.local.TimberKayuFilter.LAIN, lain.first)
+        assertEquals("Galaran", lain.second)
+        assertFalse(lain.first.isMasterKayuLocked)
+        assertEquals(listOf("Galaran", "Mahoni", "Standart"), lain.first.selectableKayuOptions)
+
+        val mahoni = com.example.data.local.TimberKayuFilter.resolveInitialKayu("Mahoni")
+        assertEquals(com.example.data.local.TimberKayuFilter.LAIN, mahoni.first)
+        assertEquals("Mahoni", mahoni.second)
+    }
+
+    @Test
+    fun mandatoryValidation_rejectsIncompleteLogDetail() {
+        val nota = KayuMasukEntity(
+            kodeNota = "TB26495-0239",
+            tgl = "2026-12-10",
+            weekNumber = 50,
+            hariLabel = "10/12 Kamis",
+            wulanLabel = "Desember 2026",
+            idSup = 2012000000091L,
+            namaSup = "Rizka 495",
+            kodeSup3Digit = "495",
+            lokasi = "KECAPI",
+            gudang = "KARANG ANYAR",
+            asal = "Jepara",
+            adminTeli = "Fico"
+        )
+        val brokenLog = KayuLogEntity(
+            notaLocalId = 1L,
+            kodeLog = "Y0001",
+            nomerBarcode = "2600000000018",
+            kayu = "Bayur",
+            tipeLog = "A5",
+            panjang = 260.0,
+            diameter = 24.0,
+            cbmLog = 0.0,
+            rpBeli = 150000.0
+        )
+        val res = AppHelpers.validateNotaMandatoryFields(nota, listOf(brokenLog))
+        assertFalse(res.isCompleteForServer)
+    }
 }

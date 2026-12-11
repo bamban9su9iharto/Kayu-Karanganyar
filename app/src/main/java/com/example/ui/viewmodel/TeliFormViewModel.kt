@@ -8,6 +8,7 @@ import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SyncStatus
+import com.example.data.local.TimberKayuFilter
 import com.example.data.repository.AppRepository
 import com.example.helpers.AppHelpers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +34,8 @@ data class TeliFormUiState(
         adminTeli = ""
     ),
     val logs: List<KayuLogEntity> = emptyList(),
+    val kayuFilter: TimberKayuFilter = TimberKayuFilter.BAYUR,
+    val selectedMasterKayu: String = "Bayur",
     val defaultKayu: String = "Bayur",
     val suppliersPage: List<SupplierEntity> = emptyList(),
     val supplierQuery: String = "",
@@ -45,13 +48,15 @@ data class TeliFormUiState(
     val deletedSuccessfully: Boolean = false
 ) {
     val isLocked: Boolean get() = nota.syncStatus == SyncStatus.SYNCED_LOCKED
+    val availableKayuOptions: List<String> get() = kayuFilter.selectableKayuOptions
+    val isMasterKayuLocked: Boolean get() = isLocked || kayuFilter.isMasterKayuLocked
     val validation: AppHelpers.NotaValidationResult
         get() = AppHelpers.validateNotaMandatoryFields(nota, logs)
     val formCaption: String
         get() = when {
             isLocked -> "PENERIMAAN KAYU : ${nota.kodeNota} (TERKUNCI)"
             isEditMode -> "PENERIMAAN KAYU : ${nota.kodeNota}"
-            else -> "Nota Baru : Penerimaan $defaultKayu"
+            else -> "Nota Baru : Penerimaan $selectedMasterKayu"
         }
 }
 
@@ -84,16 +89,28 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { it.copy(isLoading = true, deletedSuccessfully = false, message = null) }
             val cfg = db.sessionDao().getConfig()
             val adminTeliDefault = cfg?.adminTeliKayu.orEmpty().ifBlank { fallbackAdminName }
+            val (filter, resolvedWood) = TimberKayuFilter.resolveInitialKayu(initialKayu)
 
             if (notaLocalId > 0L) {
                 val existing = repository.getNotaWithLogs(notaLocalId)
                 if (existing != null) {
+                    val existingWood = existing.logs.firstOrNull()?.kayu?.takeIf { it.isNotBlank() } ?: resolvedWood
+                    val existingFilter = if (existing.logs.isNotEmpty()) {
+                        TimberKayuFilter.fromNavArg(existingWood)
+                    } else {
+                        filter
+                    }
+                    val normalizedWood = existingFilter.selectableKayuOptions.firstOrNull {
+                        it.equals(existingWood, ignoreCase = true)
+                    } ?: existingWood
                     _uiState.update {
                         it.copy(
                             isEditMode = true,
                             nota = existing.nota,
                             logs = existing.logs,
-                            defaultKayu = existing.logs.firstOrNull()?.kayu ?: initialKayu,
+                            kayuFilter = existingFilter,
+                            selectedMasterKayu = normalizedWood,
+                            defaultKayu = normalizedWood,
                             isLoading = false
                         )
                     }
@@ -105,11 +122,17 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
 
             val today = AppHelpers.todayIsoDate()
             val grp = AppHelpers.deriveDateGrouping(today)
-            val generatedNota = repository.generateNextNotaCode("000")
+            val generatedNota = repository.generateNextNotaCode(
+                supplierThreeDigits = "000",
+                kayu = resolvedWood,
+                tglIso = today
+            )
             _uiState.update {
                 it.copy(
                     isEditMode = false,
-                    defaultKayu = initialKayu,
+                    kayuFilter = filter,
+                    selectedMasterKayu = resolvedWood,
+                    defaultKayu = resolvedWood,
                     nota = KayuMasukEntity(
                         kodeNota = generatedNota,
                         tgl = today,
@@ -219,13 +242,42 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun selectMasterKayu(kayu: String) {
+        val state = _uiState.value
+        if (state.isMasterKayuLocked) return
+        val chosen = state.availableKayuOptions.firstOrNull { it.equals(kayu, ignoreCase = true) } ?: return
+        _uiState.update { it.copy(selectedMasterKayu = chosen, defaultKayu = chosen) }
+        if (!state.isEditMode) {
+            viewModelScope.launch {
+                val current = _uiState.value
+                val updatedKode = repository.generateNextNotaCode(
+                    supplierThreeDigits = current.nota.kodeSup3Digit,
+                    kayu = chosen,
+                    tglIso = current.nota.tgl
+                )
+                _uiState.update { latest ->
+                    if (!latest.isEditMode && latest.selectedMasterKayu == chosen) {
+                        latest.copy(nota = latest.nota.copy(kodeNota = updatedKode))
+                    } else {
+                        latest
+                    }
+                }
+            }
+        }
+    }
+
     fun selectSupplier(supplier: SupplierEntity) {
         if (_uiState.value.isLocked) return
         viewModelScope.launch {
-            val instantNotaCode = if (!_uiState.value.isEditMode) {
-                repository.generateNextNotaCode(supplier.kodeSup3Digit)
+            val stateBefore = _uiState.value
+            val instantNotaCode = if (!stateBefore.isEditMode) {
+                repository.generateNextNotaCode(
+                    supplierThreeDigits = supplier.kodeSup3Digit,
+                    kayu = stateBefore.selectedMasterKayu,
+                    tglIso = stateBefore.nota.tgl
+                )
             } else {
-                _uiState.value.nota.kodeNota
+                stateBefore.nota.kodeNota
             }
 
             // Isi data supplier terlebih dahulu agar langsung tampil responsif
@@ -263,6 +315,7 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
         asal: String? = null
     ) {
         if (_uiState.value.isLocked) return
+        val prevTgl = _uiState.value.nota.tgl
         _uiState.update { state ->
             val nextTgl = tgl ?: state.nota.tgl
             val grp = AppHelpers.deriveDateGrouping(nextTgl)
@@ -277,6 +330,26 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     asal = asal ?: state.nota.asal
                 )
             )
+        }
+        val stateAfter = _uiState.value
+        val validNewYear = tgl != null && tgl.trim().take(4).let { it.length == 4 && it.all(Char::isDigit) }
+        if (validNewYear && !stateAfter.isEditMode &&
+            AppHelpers.extractYearFromIsoDate(prevTgl).first != AppHelpers.extractYearFromIsoDate(tgl!!).first
+        ) {
+            viewModelScope.launch {
+                val updatedKode = repository.generateNextNotaCode(
+                    supplierThreeDigits = stateAfter.nota.kodeSup3Digit,
+                    kayu = stateAfter.selectedMasterKayu,
+                    tglIso = tgl
+                )
+                _uiState.update { latest ->
+                    if (!latest.isEditMode && latest.nota.tgl == tgl) {
+                        latest.copy(nota = latest.nota.copy(kodeNota = updatedKode))
+                    } else {
+                        latest
+                    }
+                }
+            }
         }
     }
 

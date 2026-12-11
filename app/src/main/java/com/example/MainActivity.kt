@@ -266,12 +266,12 @@ class MainActivity : ComponentActivity() {
                                         onSyncAllReady = mainVm::syncAllReadyNotas,
                                         onAddPenerimaan = {
                                             navController.navigate(
-                                                AppRoutes.teliFormRoute(0L, selectedTimberKayuType.defaultInputKayu)
+                                                AppRoutes.teliFormRoute(0L, selectedTimberKayuType.key)
                                             )
                                         },
                                         onOpenNota = { localId ->
                                             navController.navigate(
-                                                AppRoutes.teliFormRoute(localId, selectedTimberKayuType.defaultInputKayu)
+                                                AppRoutes.teliFormRoute(localId, selectedTimberKayuType.key)
                                             )
                                         },
                                         onHomeClick = navigateHome,

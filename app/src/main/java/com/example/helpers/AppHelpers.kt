@@ -45,7 +45,8 @@ object AppHelpers {
     }
 
     val TIPE_LOG_OPTIONS: List<String> = (2..10).map { "A$it" }
-    val JENIS_KAYU_OPTIONS: List<String> = listOf("Bayur", "Mahoni", "Jati")
+    val JENIS_KAYU_OPTIONS: List<String> = listOf("Bayur", "Jati", "Galaran", "Mahoni", "Standart")
+    val LAIN_KAYU_OPTIONS: List<String> = listOf("Galaran", "Mahoni", "Standart")
     val GUDANG_OPTIONS: List<String> = listOf("KARANG ANYAR", "KECAPI")
 
     /**
@@ -121,14 +122,43 @@ object AppHelpers {
 
     fun currentTwoDigitYear(): String = SimpleDateFormat("yy", Locale.US).format(Date())
 
+    fun extractYearFromIsoDate(isoDate: String): Pair<Int, String> {
+        val yearDigits = isoDate.trim().take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }
+        val yearInt = yearDigits?.toIntOrNull() ?: Calendar.getInstance(indonesianLocale).get(Calendar.YEAR)
+        val yy = (yearInt % 100).toString().padStart(2, '0')
+        return yearInt to yy
+    }
+
+    fun notaPrefixForKayu(kayu: String): String = when (kayu.trim().lowercase(Locale.ROOT)) {
+        "bayur" -> "TB"
+        "jati" -> "TJ"
+        "mahoni" -> "TM"
+        "galaran" -> "TG"
+        "standart" -> "TS"
+        else -> "TK"
+    }
+
+    fun extractNotaSequence(kodeNota: String): Int? {
+        val dashIdx = kodeNota.lastIndexOf('-')
+        if (dashIdx < 0 || dashIdx >= kodeNota.length - 1) return null
+        return kodeNota.substring(dashIdx + 1).trim().toIntOrNull()
+    }
+
     /**
      * Menghasilkan nomor nota format resmi:
-     * "TK" + 2 digit tahun + 3 digit nomor supplier + "-" + 4 digit nomor urut.
+     * Prefix (`TB`/`TJ`/`TM`/`TG`/`TS`/`TK`) + 2 digit tahun + 3 digit nomor supplier + "-" + 4 digit nomor urut.
      */
-    fun buildNotaCode(yearTwoDigits: String, supplierThreeDigits: String, nextSequence: Int): String {
+    fun buildNotaCode(
+        yearTwoDigits: String,
+        supplierThreeDigits: String,
+        nextSequence: Int,
+        prefix: String = "TK"
+    ): String {
+        val cleanPrefix = prefix.trim().uppercase(Locale.ROOT).ifBlank { "TK" }
+        val yy = yearTwoDigits.filter { it.isDigit() }.padStart(2, '0').takeLast(2)
         val supPadded = supplierThreeDigits.filter { it.isDigit() }.padStart(3, '0').takeLast(3)
         val seqPadded = nextSequence.coerceAtLeast(1).toString().padStart(4, '0')
-        return "TK${yearTwoDigits.takeLast(2)}$supPadded-$seqPadded"
+        return "$cleanPrefix$yy$supPadded-$seqPadded"
     }
 
     /**
@@ -187,6 +217,8 @@ object AppHelpers {
         "bayur" -> "Y"
         "mahoni" -> "Z"
         "jati" -> "J"
+        "galaran" -> "G"
+        "standart" -> "S"
         else -> "Y"
     }
 
@@ -233,8 +265,16 @@ object AppHelpers {
         if (nota.tgl.isBlank()) missing.add("Tanggal (*)")
         if (nota.asal.isBlank()) missing.add("Asal Kayu (*)")
         if (logs.isEmpty()) missing.add("Minimal 1 Detail Kayu Log (*)")
-        val invalidLog = logs.any { it.panjang <= 0.0 || it.diameter <= 0.0 || it.tipeLog.isBlank() }
-        if (invalidLog) missing.add("Ukuran P, D, & Tipe pada detail log (*)")
+        val invalidLog = logs.any {
+            it.kayu.isBlank() ||
+                it.kodeLog.isBlank() ||
+                it.nomerBarcode.isBlank() ||
+                it.tipeLog.isBlank() ||
+                it.panjang <= 0.0 ||
+                it.diameter <= 0.0 ||
+                it.cbmLog <= 0.0
+        }
+        if (invalidLog) missing.add("Kelengkapan detail log (kayu, kode, barcode, P, D, CBM, Tipe) (*)")
         return NotaValidationResult(
             isCompleteForServer = missing.isEmpty(),
             missingFields = missing

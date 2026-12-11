@@ -60,9 +60,11 @@ import com.example.ui.screens.PENERIMAAN_JENIS_KAYU_LOG
 import com.example.ui.screens.PapanListScreen
 import com.example.ui.screens.PenerimaanListScreen
 import com.example.ui.screens.PenjualanListScreen
+import com.example.ui.screens.TeliFormContent
 import com.example.ui.theme.KayuKaranganyarTheme
 import com.example.ui.viewmodel.ChangePasswordUiState
 import com.example.ui.viewmodel.ConnectionTestUiState
+import com.example.ui.viewmodel.TeliFormUiState
 import com.example.ui.viewmodel.TimberProofUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -1894,5 +1896,128 @@ class ExampleRobolectricTest {
             customHost = DatabaseHelpers.DEFAULT_LOCAL_PC_HOST,
             customPort = DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
         )
+    }
+
+    @Test
+    fun teliFormScreen_masterKayuComboBox_locksBayurJati_andSwitchesLainOptionsWithSingleButton() {
+        var activeFilter by mutableStateOf(TimberKayuFilter.BAYUR)
+        var selectedKayu by mutableStateOf("Bayur")
+
+        composeTestRule.setContent {
+            val prefix = com.example.helpers.AppHelpers.notaPrefixForKayu(selectedKayu)
+            val uiState = TeliFormUiState(
+                kayuFilter = activeFilter,
+                selectedMasterKayu = selectedKayu,
+                defaultKayu = selectedKayu,
+                nota = KayuMasukEntity(
+                    kodeNota = "${prefix}26495-0239",
+                    tgl = "2026-12-10",
+                    weekNumber = 50,
+                    hariLabel = "10/12 Kamis",
+                    wulanLabel = "Desember 2026",
+                    idSup = 1L,
+                    namaSup = "Rizka 495",
+                    kodeSup3Digit = "495",
+                    lokasi = "KECAPI",
+                    gudang = "KARANG ANYAR",
+                    asal = "Jepara",
+                    adminTeli = "Fico"
+                )
+            )
+            KayuKaranganyarTheme {
+                TeliFormContent(
+                    uiState = uiState,
+                    session = ActiveUserSession(isLoggedIn = true, nama = "Fico", nik = "001", permPenerimaan = true),
+                    config = SessionAndConfigEntity(),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Lokal PC"
+                    ),
+                    onHomeClick = {},
+                    onLogoutClick = {},
+                    onOpenSupplierPicker = {},
+                    onSelectMasterKayu = { selectedKayu = it },
+                    onUpdateHeaderFields = { _, _, _, _ -> },
+                    onSaveLocal = {},
+                    onSyncOnline = {},
+                    onDeleteNota = {},
+                    onAddLogItem = { _, _, _, _, _ -> },
+                    onRemoveLogItem = {},
+                    onLookupPrice = { _, _ -> 0.0 },
+                    onSearchSuppliers = {},
+                    onLoadMoreSuppliers = {},
+                    onRefreshSuppliers = {},
+                    onSelectSupplier = {},
+                    onClearMessage = {}
+                )
+            }
+        }
+
+        // 1. Tab Kayu Bayur -> default Bayur, locked (enabled = false), 1 tombol tambah Bayur
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("master_kode_nota_text").assertTextContains("TB26495-0239")
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("master_kayu_combobox"))
+        composeTestRule.onNodeWithTag("master_kayu_combobox")
+            .assertIsDisplayed()
+            .assertTextContains("Bayur")
+            .assertIsNotEnabled()
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("add_log_button"))
+        composeTestRule.onNodeWithTag("add_log_button")
+            .assertIsDisplayed()
+            .assertTextContains("Tambah Kayu Bayur")
+        composeTestRule.onNodeWithTag("add_bayur_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("add_mahoni_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("add_jati_button").assertDoesNotExist()
+
+        // 2. Tab Kayu Jati -> default Jati, locked (enabled = false), 1 tombol tambah Jati
+        activeFilter = TimberKayuFilter.JATI
+        selectedKayu = "Jati"
+        composeTestRule.waitForIdle()
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("master_kode_nota_text"))
+        composeTestRule.onNodeWithTag("master_kode_nota_text").assertTextContains("TJ26495-0239")
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("master_kayu_combobox"))
+        composeTestRule.onNodeWithTag("master_kayu_combobox")
+            .assertTextContains("Jati")
+            .assertIsNotEnabled()
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("add_log_button"))
+        composeTestRule.onNodeWithTag("add_log_button")
+            .assertTextContains("Tambah Kayu Jati")
+
+        // 3. Tab Kayu Lain - Lain -> default Galaran, enabled, dropdown berisi Galaran/Mahoni/Standart
+        activeFilter = TimberKayuFilter.LAIN
+        selectedKayu = "Galaran"
+        composeTestRule.waitForIdle()
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("master_kode_nota_text"))
+        composeTestRule.onNodeWithTag("master_kode_nota_text").assertTextContains("TG26495-0239")
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("master_kayu_combobox"))
+        composeTestRule.onNodeWithTag("master_kayu_combobox")
+            .assertTextContains("Galaran")
+            .assertIsEnabled()
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("master_kayu_option_galaran").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("master_kayu_option_mahoni").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("master_kayu_option_standart").assertIsDisplayed()
+
+        // Pilih Mahoni -> kode nota berganti TM26495-0239 dan tombol bawah mengikuti Mahoni
+        composeTestRule.onNodeWithTag("master_kayu_option_mahoni").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("master_kayu_combobox").assertTextContains("Mahoni")
+        composeTestRule.onNodeWithTag("master_kode_nota_text").assertTextContains("TM26495-0239")
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("add_log_button"))
+        composeTestRule.onNodeWithTag("add_log_button")
+            .assertTextContains("Tambah Kayu Mahoni")
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Tipe Log (A2 – A10)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Tambah Log").assertIsDisplayed()
     }
 }

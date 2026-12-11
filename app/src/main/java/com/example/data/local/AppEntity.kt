@@ -130,11 +130,14 @@ data class KayuLogEntity(
 enum class TimberKayuFilter(
     val key: String,
     val label: String,
-    val defaultInputKayu: String
+    val defaultInputKayu: String,
+    val selectableKayuOptions: List<String>
 ) {
-    BAYUR("BAYUR", "Kayu Bayur", "Bayur"),
-    JATI("JATI", "Kayu Jati", "Jati"),
-    LAIN("LAIN", "Kayu Lain - Lain", "Galaran");
+    BAYUR("BAYUR", "Kayu Bayur", "Bayur", listOf("Bayur")),
+    JATI("JATI", "Kayu Jati", "Jati", listOf("Jati")),
+    LAIN("LAIN", "Kayu Lain - Lain", "Galaran", listOf("Galaran", "Mahoni", "Standart"));
+
+    val isMasterKayuLocked: Boolean get() = this != LAIN
 
     fun matches(kayuValue: String): Boolean {
         val normalized = kayuValue.trim()
@@ -150,6 +153,36 @@ enum class TimberKayuFilter(
         BAYUR -> "$columnAlias = 'Bayur'"
         JATI -> "$columnAlias = 'Jati'"
         LAIN -> "$columnAlias not in ('Bayur', 'Jati')"
+    }
+
+    companion object {
+        fun fromNavArg(raw: String?): TimberKayuFilter {
+            val clean = raw?.trim().orEmpty()
+            return when {
+                clean.equals("BAYUR", ignoreCase = true) ||
+                    clean.equals("Bayur", ignoreCase = true) -> BAYUR
+                clean.equals("JATI", ignoreCase = true) ||
+                    clean.equals("Jati", ignoreCase = true) -> JATI
+                clean.equals("LAIN", ignoreCase = true) ||
+                    clean.equals("Galaran", ignoreCase = true) ||
+                    clean.equals("Mahoni", ignoreCase = true) ||
+                    clean.equals("Standart", ignoreCase = true) -> LAIN
+                else -> BAYUR
+            }
+        }
+
+        fun resolveInitialKayu(raw: String?): Pair<TimberKayuFilter, String> {
+            val filter = fromNavArg(raw)
+            val clean = raw?.trim().orEmpty()
+            val selected = when (filter) {
+                BAYUR -> "Bayur"
+                JATI -> "Jati"
+                LAIN -> LAIN.selectableKayuOptions.firstOrNull {
+                    it.equals(clean, ignoreCase = true)
+                } ?: LAIN.defaultInputKayu
+            }
+            return filter to selected
+        }
     }
 }
 

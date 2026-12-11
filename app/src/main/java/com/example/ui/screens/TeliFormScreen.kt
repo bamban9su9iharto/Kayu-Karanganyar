@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -47,6 +49,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -80,6 +84,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.KayuLogEntity
 import com.example.data.local.SessionAndConfigEntity
 import com.example.data.local.SupplierEntity
+import com.example.data.local.TimberKayuFilter
 import com.example.data.repository.ActiveUserSession
 import com.example.helpers.AppHelpers
 import com.example.helpers.DatabaseHelpers
@@ -116,11 +121,16 @@ fun TeliFormScreen(
     BackHandler { onBackToList() }
 
     if (teliViewModel == null) {
-        val previewState = remember(initialKayu, session.nama) {
+        val (previewFilter, previewWood) = remember(initialKayu) {
+            TimberKayuFilter.resolveInitialKayu(initialKayu)
+        }
+        val previewState = remember(previewFilter, previewWood, session.nama) {
             TeliFormUiState(
-                defaultKayu = initialKayu,
+                kayuFilter = previewFilter,
+                selectedMasterKayu = previewWood,
+                defaultKayu = previewWood,
                 nota = com.example.data.local.KayuMasukEntity(
-                    kodeNota = "TK26095-0001",
+                    kodeNota = "${AppHelpers.notaPrefixForKayu(previewWood)}26095-0001",
                     tgl = AppHelpers.todayIsoDate(),
                     weekNumber = 49,
                     hariLabel = "03/12 Kamis",
@@ -139,9 +149,9 @@ fun TeliFormScreen(
                 logs = listOf(
                     KayuLogEntity(
                         notaLocalId = 0L,
-                        kodeLog = "Y0001",
+                        kodeLog = AppHelpers.buildKodeLog(previewWood, 1),
                         nomerBarcode = "2600000000018",
-                        kayu = initialKayu.ifBlank { "Bayur" },
+                        kayu = previewWood,
                         tipeLog = "A5",
                         panjang = 260.0,
                         diameter = 24.0,
@@ -159,6 +169,7 @@ fun TeliFormScreen(
             onHomeClick = onHomeClick,
             onLogoutClick = onLogoutClick,
             onOpenSupplierPicker = {},
+            onSelectMasterKayu = {},
             onUpdateHeaderFields = { _, _, _, _ -> },
             onSaveLocal = {},
             onSyncOnline = {},
@@ -195,6 +206,7 @@ fun TeliFormScreen(
         onHomeClick = onHomeClick,
         onLogoutClick = onLogoutClick,
         onOpenSupplierPicker = teliViewModel::openSupplierPicker,
+        onSelectMasterKayu = teliViewModel::selectMasterKayu,
         onUpdateHeaderFields = teliViewModel::updateHeaderFields,
         onSaveLocal = teliViewModel::saveToLocalSqlite,
         onSyncOnline = teliViewModel::syncOnlineAndLock,
@@ -211,7 +223,7 @@ fun TeliFormScreen(
 }
 
 @Composable
-private fun TeliFormContent(
+internal fun TeliFormContent(
     uiState: TeliFormUiState,
     session: ActiveUserSession,
     config: SessionAndConfigEntity,
@@ -219,6 +231,7 @@ private fun TeliFormContent(
     onHomeClick: () -> Unit,
     onLogoutClick: () -> Unit,
     onOpenSupplierPicker: () -> Unit,
+    onSelectMasterKayu: (String) -> Unit,
     onUpdateHeaderFields: (tgl: String?, lokasi: String?, gudang: String?, asal: String?) -> Unit,
     onSaveLocal: () -> Unit,
     onSyncOnline: () -> Unit,
@@ -286,6 +299,7 @@ private fun TeliFormContent(
                                 onOpenSupplierPicker()
                                 showSupplierDialog = true
                             },
+                            onSelectMasterKayu = onSelectMasterKayu,
                             onUpdateHeader = onUpdateHeaderFields
                         )
                         TeliSummaryAndActions(
@@ -302,11 +316,13 @@ private fun TeliFormContent(
                             .fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        TeliAddKayuButtonsRow(
+                        TeliAddSingleKayuButton(
+                            selectedKayu = uiState.selectedMasterKayu,
                             isLocked = uiState.isLocked,
-                            onAddKayu = { addLogKayuTarget = it }
+                            onAddClick = { addLogKayuTarget = uiState.selectedMasterKayu }
                         )
                         TeliLogListPanel(
+                            selectedKayu = uiState.selectedMasterKayu,
                             logs = uiState.logs,
                             isLocked = uiState.isLocked,
                             onRemoveLog = onRemoveLogItem,
@@ -329,20 +345,22 @@ private fun TeliFormContent(
                                 onOpenSupplierPicker()
                                 showSupplierDialog = true
                             },
+                            onSelectMasterKayu = onSelectMasterKayu,
                             onUpdateHeader = onUpdateHeaderFields
                         )
                     }
                     item {
-                        TeliAddKayuButtonsRow(
+                        TeliAddSingleKayuButton(
+                            selectedKayu = uiState.selectedMasterKayu,
                             isLocked = uiState.isLocked,
-                            onAddKayu = { addLogKayuTarget = it }
+                            onAddClick = { addLogKayuTarget = uiState.selectedMasterKayu }
                         )
                     }
                     if (uiState.logs.isEmpty()) {
                         item {
                             AppleSectionCard {
                                 Text(
-                                    text = "Belum ada batang log. Pilih +Bayur, +Mahoni, atau +Jati di atas.",
+                                    text = "Belum ada batang log. Tekan + Tambah Kayu ${uiState.selectedMasterKayu} di atas.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = ext.textSecondary
                                 )
@@ -508,10 +526,22 @@ private fun TeliLockBannerIfAny(uiState: TeliFormUiState) {
 private fun TeliMasterCard(
     uiState: TeliFormUiState,
     onPickSupplier: () -> Unit,
+    onSelectMasterKayu: (String) -> Unit,
     onUpdateHeader: (tgl: String?, lokasi: String?, gudang: String?, asal: String?) -> Unit
 ) {
     val nota = uiState.nota
     val locked = uiState.isLocked
+    val canChangeKayu = !uiState.isMasterKayuLocked
+    var kayuDropdownExpanded by remember { mutableStateOf(false) }
+    val kayuInteractionSource = remember { MutableInteractionSource() }
+
+    LaunchedEffect(kayuInteractionSource, canChangeKayu) {
+        kayuInteractionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Release && canChangeKayu) {
+                kayuDropdownExpanded = true
+            }
+        }
+    }
 
     AppleSectionCard(title = "Data Master Penerimaan") {
         Row(
@@ -527,7 +557,8 @@ private fun TeliMasterCard(
                         fontWeight = FontWeight.Bold,
                         fontSize = MaterialTheme.typography.titleLarge.fontSize
                     ),
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("master_kode_nota_text")
                 )
             }
             NotaSyncBadge(status = nota.syncStatus)
@@ -554,15 +585,73 @@ private fun TeliMasterCard(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        RequiredFieldLabel("Penerima / Gudang")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AppHelpers.GUDANG_OPTIONS.forEach { g ->
-                FilterChip(
-                    selected = nota.gudang.equals(g, ignoreCase = true),
-                    onClick = { if (!locked) onUpdateHeader(null, null, g, null) },
-                    enabled = !locked,
-                    label = { Text(g) }
-                )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(modifier = Modifier.weight(1.1f)) {
+                RequiredFieldLabel("Penerima / Gudang")
+                Spacer(modifier = Modifier.height(4.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AppHelpers.GUDANG_OPTIONS.forEach { g ->
+                        FilterChip(
+                            selected = nota.gudang.equals(g, ignoreCase = true),
+                            onClick = { if (!locked) onUpdateHeader(null, null, g, null) },
+                            enabled = !locked,
+                            label = { Text(g, maxLines = 1) },
+                            modifier = Modifier.height(48.dp)
+                        )
+                    }
+                }
+            }
+            Column(modifier = Modifier.weight(0.9f)) {
+                RequiredFieldLabel("Jenis Kayu")
+                Spacer(modifier = Modifier.height(4.dp))
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = uiState.selectedMasterKayu,
+                        onValueChange = {},
+                        readOnly = true,
+                        enabled = canChangeKayu,
+                        singleLine = true,
+                        interactionSource = kayuInteractionSource,
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { if (canChangeKayu) kayuDropdownExpanded = true },
+                                enabled = canChangeKayu,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowDropDown,
+                                    contentDescription = "Pilih Jenis Kayu"
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("master_kayu_combobox")
+                    )
+                    DropdownMenu(
+                        expanded = canChangeKayu && kayuDropdownExpanded,
+                        onDismissRequest = { kayuDropdownExpanded = false },
+                        modifier = Modifier.testTag("master_kayu_dropdown")
+                    ) {
+                        uiState.availableKayuOptions.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option) },
+                                onClick = {
+                                    kayuDropdownExpanded = false
+                                    onSelectMasterKayu(option)
+                                },
+                                modifier = Modifier.testTag("master_kayu_option_${option.lowercase()}")
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -610,33 +699,32 @@ private fun TeliMasterCard(
 }
 
 @Composable
-private fun TeliAddKayuButtonsRow(
+private fun TeliAddSingleKayuButton(
+    selectedKayu: String,
     isLocked: Boolean,
-    onAddKayu: (String) -> Unit
+    onAddClick: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    Button(
+        onClick = onAddClick,
+        enabled = !isLocked,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("add_log_button")
     ) {
-        AppHelpers.JENIS_KAYU_OPTIONS.forEach { kayu ->
-            Button(
-                onClick = { onAddKayu(kayu) },
-                enabled = !isLocked,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .testTag("add_${kayu.lowercase()}_button")
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = "Tambah $kayu", modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(kayu, maxLines = 1)
-            }
-        }
+        Icon(
+            imageVector = Icons.Rounded.Add,
+            contentDescription = "Tambah Kayu $selectedKayu",
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text("Tambah Kayu $selectedKayu", maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 private fun TeliLogListPanel(
+    selectedKayu: String,
     logs: List<KayuLogEntity>,
     isLocked: Boolean,
     onRemoveLog: (Int) -> Unit,
@@ -645,7 +733,7 @@ private fun TeliLogListPanel(
     AppleSectionCard(title = "Detail Batang Log (${logs.size} Pcs)", modifier = modifier) {
         if (logs.isEmpty()) {
             Text(
-                text = "Belum ada detail kayu log. Tekan +Bayur, +Mahoni, atau +Jati.",
+                text = "Belum ada detail kayu log. Tekan + Tambah Kayu $selectedKayu.",
                 style = MaterialTheme.typography.bodyMedium
             )
         } else {

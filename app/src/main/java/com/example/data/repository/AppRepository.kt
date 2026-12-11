@@ -469,20 +469,33 @@ class AppRepository(
     }
 
     /**
-     * Menghasilkan nomor nota berikutnya format `TK` + 2 digit tahun + 3 digit supplier + `-` + 4 digit urut.
+     * Menghasilkan nomor nota berikutnya format `<Prefix><yy><kode_sup>-<4 digit urut>`
+     * (`TB`=Bayur, `TJ`=Jati, `TM`=Mahoni, `TG`=Galaran, `TS`=Standart) berdasarkan tahun tanggal dipilih.
      */
-    suspend fun generateNextNotaCode(supplierThreeDigits: String): String {
-        val yy = AppHelpers.currentTwoDigitYear()
+    suspend fun generateNextNotaCode(
+        supplierThreeDigits: String,
+        kayu: String = "Bayur",
+        tglIso: String = AppHelpers.todayIsoDate()
+    ): String {
+        val (yearInt, yy) = AppHelpers.extractYearFromIsoDate(tglIso)
         val sup3 = supplierThreeDigits.filter { it.isDigit() }.padStart(3, '0').takeLast(3)
-        val prefix = "TK$yy"
+        val prefix = AppHelpers.notaPrefixForKayu(kayu)
         val sql = """
-            select coalesce(max(cast(right(kode, 4) as unsigned)), 0) + 1 as next_seq
-            from produksi.kayu_masuk
-            where year(tgl) = year(curdate()) and left(kode, 4) = ?
+            select (substring_index(a.kode,'-',-1))+1 nomer
+            from produksi.kayu_masuk a
+            where year(a.tgl) = ?
+            order by nomer desc
+            limit 1
         """.trimIndent()
-        val serverSeq = DatabaseHelpers.selQr(context, sessionDao, "produksi", sql, listOf(prefix))?.toIntOrNull()
-        val seq = serverSeq ?: ((timberDao.getPendingNotas().size + 1))
-        return AppHelpers.buildNotaCode(yy, sup3, seq)
+        val rawServer = DatabaseHelpers.selQr(context, sessionDao, "produksi", sql, listOf(yearInt))
+        val serverSeq = rawServer?.trim()?.toDoubleOrNull()?.toInt()
+        val yearPrefix = "$yearInt-"
+        val localMaxSeq = timberDao.getPendingNotas()
+            .filter { it.tgl.startsWith(yearPrefix) }
+            .mapNotNull { AppHelpers.extractNotaSequence(it.kodeNota) }
+            .maxOrNull() ?: 0
+        val seq = maxOf(serverSeq ?: 1, localMaxSeq + 1)
+        return AppHelpers.buildNotaCode(yy, sup3, seq, prefix)
     }
 
     /**
@@ -626,26 +639,101 @@ class AppRepository(
 
         val config = sessionDao.getConfig()
         val adminTeli = nota.adminTeli.ifBlank { config?.adminTeliKayu.orEmpty() }
+        val totalPcs = logs.size
+        val totalCbm = (logs.sumOf { it.cbmLog } * 1000.0).toLong() / 1000.0
+        val totalRp = logs.sumOf { it.rpBeli }
 
         val txResult = DatabaseHelpers.execTransaction(context, sessionDao, "produksi") { conn ->
-            val masterSql = """
-                insert into produksi.kayu_masuk(kode, tgl, id_sup, gudang, lokasi, asal, admin_teli)
-                values (?, ?, ?, ?, ?, ?, ?)
-            """.trimIndent()
-            val generatedMasterId = conn.prepareStatement(
-                masterSql,
-                java.sql.Statement.RETURN_GENERATED_KEYS
-            ).use { stmt ->
-                stmt.setString(1, nota.kodeNota)
-                stmt.setString(2, nota.tgl)
-                stmt.setLong(3, nota.idSup)
-                stmt.setString(4, nota.gudang)
-                stmt.setString(5, nota.lokasi)
-                stmt.setString(6, nota.asal)
-                stmt.setString(7, adminTeli)
-                stmt.executeUpdate()
-                stmt.generatedKeys.use { rs ->
-                    if (rs.next()) rs.getLong(1) else 0L
+            val masterCols = runCatching { readColumnsFromTable(conn, "produksi", "kayu_masuk") }
+                .getOrDefault(emptyList())
+
+            val generatedMasterId = if (masterCols.isNotEmpty()) {
+                val masterPairs = linkedMapOf<String, Any?>()
+                var manualMasterId: Long? = null
+                val idCol = findRemoteColumn(masterCols, "ID", "id")
+                    ?: masterCols.firstOrNull { it.isAutoIncrement }
+
+                if (idCol != null && !idCol.isAutoIncrement) {
+                    val nextMasterId = conn.prepareStatement(
+                        "select coalesce(max(${safeSqlIdent(idCol.name)}), 0) + 1 from produksi.kayu_masuk"
+                    ).use { stmt ->
+                        stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 1L }
+                    }
+                    masterPairs[idCol.name] = nextMasterId
+                    manualMasterId = nextMasterId
+                }
+
+                for (col in masterCols) {
+                    if (col.isAutoIncrement || col.isGenerated || col.isBlobType()) continue
+                    if (masterPairs.containsKey(col.name)) continue
+                    val value: Any? = when (col.name.lowercase()) {
+                        "kode", "nota", "no_nota" -> nota.kodeNota
+                        "tgl", "tanggal" -> nota.tgl
+                        "id_sup", "sup_id", "id_supplier" -> nota.idSup
+                        "gudang" -> nota.gudang
+                        "lokasi" -> nota.lokasi
+                        "asal" -> nota.asal
+                        "admin_teli", "admin" -> adminTeli
+                        "jml", "pcs", "qty" -> totalPcs
+                        "cbm", "total_cbm" -> totalCbm
+                        "tot_rp", "total_rp", "rp" -> totalRp
+                        "ket", "keterangan" -> ""
+                        else -> if (!col.isNullable && !col.hasDefault) {
+                            defaultFallbackValueForColumn(col, nota.tgl)
+                        } else {
+                            null
+                        }
+                    }
+                    val shouldInclude = col.name.lowercase() in setOf(
+                        "kode", "nota", "no_nota", "tgl", "tanggal",
+                        "id_sup", "sup_id", "id_supplier", "gudang", "lokasi", "asal",
+                        "admin_teli", "admin", "jml", "pcs", "qty",
+                        "cbm", "total_cbm", "tot_rp", "total_rp", "rp",
+                        "ket", "keterangan"
+                    ) || (!col.isNullable && !col.hasDefault)
+                    if (shouldInclude) {
+                        masterPairs[col.name] = value
+                    }
+                }
+
+                val mColsSql = masterPairs.keys.joinToString(", ") { safeSqlIdent(it) }
+                val mPlaceholdersSql = masterPairs.keys.joinToString(", ") { "?" }
+                val masterSql = "insert into produksi.kayu_masuk($mColsSql) values ($mPlaceholdersSql)"
+                val insertedKey = conn.prepareStatement(
+                    masterSql,
+                    java.sql.Statement.RETURN_GENERATED_KEYS
+                ).use { stmt ->
+                    DatabaseHelpers.bindParameters(stmt, masterPairs.values.toList())
+                    stmt.executeUpdate()
+                    stmt.generatedKeys.use { rs ->
+                        if (rs.next()) rs.getLong(1) else 0L
+                    }
+                }
+                manualMasterId ?: insertedKey
+            } else {
+                val masterSql = """
+                    insert into produksi.kayu_masuk(kode, tgl, id_sup, gudang, lokasi, asal, admin_teli, jml, cbm, tot_rp, ket)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent()
+                conn.prepareStatement(
+                    masterSql,
+                    java.sql.Statement.RETURN_GENERATED_KEYS
+                ).use { stmt ->
+                    stmt.setString(1, nota.kodeNota)
+                    stmt.setString(2, nota.tgl)
+                    stmt.setLong(3, nota.idSup)
+                    stmt.setString(4, nota.gudang)
+                    stmt.setString(5, nota.lokasi)
+                    stmt.setString(6, nota.asal)
+                    stmt.setString(7, adminTeli)
+                    stmt.setInt(8, totalPcs)
+                    stmt.setDouble(9, totalCbm)
+                    stmt.setDouble(10, totalRp)
+                    stmt.setString(11, "")
+                    stmt.executeUpdate()
+                    stmt.generatedKeys.use { rs ->
+                        if (rs.next()) rs.getLong(1) else 0L
+                    }
                 }
             }
 
@@ -653,31 +741,99 @@ class AppRepository(
                 throw IllegalStateException("Server tidak mengembalikan nomor pencatatan nota.")
             }
 
-            // Ambil ID awal untuk detail kayu_log agar kompatibel baik auto-increment maupun manual PK
-            var nextDetailId = conn.prepareStatement("select coalesce(max(ID), 0) + 1 from produksi.kayu_log")
-                .use { stmt ->
-                    stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 1L }
+            val detailCols = runCatching { readColumnsFromTable(conn, "produksi", "kayu_log") }
+                .getOrDefault(emptyList())
+
+            if (detailCols.isNotEmpty()) {
+                val dIdCol = findRemoteColumn(detailCols, "ID", "id")
+                    ?: detailCols.firstOrNull { it.isAutoIncrement }
+                var nextDetailId = if (dIdCol != null && !dIdCol.isAutoIncrement) {
+                    conn.prepareStatement("select coalesce(max(${safeSqlIdent(dIdCol.name)}), 0) + 1 from produksi.kayu_log")
+                        .use { stmt ->
+                            stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 1L }
+                        }
+                } else {
+                    0L
                 }
 
-            val detailSql = """
-                insert into produksi.kayu_log(ID, nomer, kode_log, P, D, cbm_log, id_masuk, tipe_log, kayu, rp_beli)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """.trimIndent()
-            conn.prepareStatement(detailSql).use { stmt ->
-                for (log in logs) {
-                    stmt.setLong(1, nextDetailId++)
-                    stmt.setString(2, log.nomerBarcode)
-                    stmt.setString(3, log.kodeLog)
-                    stmt.setDouble(4, log.panjang)
-                    stmt.setDouble(5, log.diameter)
-                    stmt.setDouble(6, log.cbmLog)
-                    stmt.setLong(7, generatedMasterId)
-                    stmt.setString(8, log.tipeLog)
-                    stmt.setString(9, log.kayu)
-                    stmt.setDouble(10, log.rpBeli)
-                    stmt.addBatch()
+                val knownDetailCols = setOf(
+                    "nomer", "no_barcode", "barcode", "kode_log",
+                    "p", "panjang", "d", "diameter", "cbm_log", "cbm", "volum",
+                    "id_masuk", "tipe_log", "tipe", "kayu", "jenis_kayu",
+                    "rp_beli", "harga",
+                    "tgl", "tanggal", "id_sup", "gudang", "lokasi", "asal",
+                    "kode", "nota", "no_nota", "admin_teli", "admin", "ket", "keterangan"
+                )
+                val targetCols = detailCols.filter { col ->
+                    if (col.isAutoIncrement || col.isGenerated || col.isBlobType()) return@filter false
+                    val isManualPk = dIdCol != null && col.name.equals(dIdCol.name, ignoreCase = true)
+                    isManualPk || col.name.lowercase() in knownDetailCols || (!col.isNullable && !col.hasDefault)
                 }
-                stmt.executeBatch()
+
+                val dColsSql = targetCols.joinToString(", ") { safeSqlIdent(it.name) }
+                val dPlaceholdersSql = targetCols.joinToString(", ") { "?" }
+                val detailSql = "insert into produksi.kayu_log($dColsSql) values ($dPlaceholdersSql)"
+
+                conn.prepareStatement(detailSql).use { stmt ->
+                    for (log in logs) {
+                        val rowParams = targetCols.map { col ->
+                            if (dIdCol != null && col.name.equals(dIdCol.name, ignoreCase = true)) {
+                                nextDetailId++
+                            } else {
+                                when (col.name.lowercase()) {
+                                    "nomer", "no_barcode", "barcode" -> log.nomerBarcode
+                                    "kode_log" -> log.kodeLog
+                                    "p", "panjang" -> log.panjang
+                                    "d", "diameter" -> log.diameter
+                                    "cbm_log", "cbm", "volum" -> log.cbmLog
+                                    "id_masuk" -> generatedMasterId
+                                    "tipe_log", "tipe" -> log.tipeLog
+                                    "kayu", "jenis_kayu" -> log.kayu
+                                    "rp_beli", "harga" -> log.rpBeli
+                                    "tgl", "tanggal" -> nota.tgl
+                                    "id_sup" -> nota.idSup
+                                    "gudang" -> nota.gudang
+                                    "lokasi" -> nota.lokasi
+                                    "asal" -> nota.asal
+                                    "kode", "nota", "no_nota" -> nota.kodeNota
+                                    "admin_teli", "admin" -> adminTeli
+                                    "ket", "keterangan" -> ""
+                                    else -> defaultFallbackValueForColumn(col, nota.tgl)
+                                }
+                            }
+                        }
+                        DatabaseHelpers.bindParameters(stmt, rowParams)
+                        stmt.addBatch()
+                    }
+                    stmt.executeBatch()
+                }
+            } else {
+                // Fallback jika metadata kolom tidak terbaca
+                var nextDetailId = conn.prepareStatement("select coalesce(max(ID), 0) + 1 from produksi.kayu_log")
+                    .use { stmt ->
+                        stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 1L }
+                    }
+
+                val detailSql = """
+                    insert into produksi.kayu_log(ID, nomer, kode_log, P, D, cbm_log, id_masuk, tipe_log, kayu, rp_beli)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent()
+                conn.prepareStatement(detailSql).use { stmt ->
+                    for (log in logs) {
+                        stmt.setLong(1, nextDetailId++)
+                        stmt.setString(2, log.nomerBarcode)
+                        stmt.setString(3, log.kodeLog)
+                        stmt.setDouble(4, log.panjang)
+                        stmt.setDouble(5, log.diameter)
+                        stmt.setDouble(6, log.cbmLog)
+                        stmt.setLong(7, generatedMasterId)
+                        stmt.setString(8, log.tipeLog)
+                        stmt.setString(9, log.kayu)
+                        stmt.setDouble(10, log.rpBeli)
+                        stmt.addBatch()
+                    }
+                    stmt.executeBatch()
+                }
             }
             generatedMasterId
         }
@@ -693,6 +849,9 @@ class AppRepository(
         val lockedNota = nota.copy(
             serverId = serverId,
             adminTeli = adminTeli,
+            jmlPcs = totalPcs,
+            totalCbm = totalCbm,
+            totalRp = totalRp,
             syncStatus = SyncStatus.SYNCED_LOCKED,
             lastSyncError = null,
             updatedAtMs = System.currentTimeMillis()
@@ -733,7 +892,10 @@ class AppRepository(
         val name: String,
         val dataType: String,
         val isAutoIncrement: Boolean,
-        val isNullable: Boolean
+        val isNullable: Boolean,
+        val rawType: String = "",
+        val hasDefault: Boolean = false,
+        val isGenerated: Boolean = false
     )
 
     private data class DiscoveredRemoteTable(
@@ -842,19 +1004,39 @@ class AppRepository(
                     val rawType = rs.getString("Type")?.lowercase().orEmpty()
                     val baseType = rawType.substringBefore("(").trim()
                     val isNull = rs.getString("Null").equals("YES", ignoreCase = true)
+                    val defaultVal = rs.getString("Default")
                     val extra = rs.getString("Extra").orEmpty()
                     cols.add(
                         RemoteColumnMeta(
                             name = name,
                             dataType = baseType,
                             isAutoIncrement = extra.contains("auto_increment", ignoreCase = true),
-                            isNullable = isNull
+                            isNullable = isNull,
+                            rawType = rawType,
+                            hasDefault = defaultVal != null,
+                            isGenerated = extra.contains("generated", ignoreCase = true)
                         )
                     )
                 }
             }
         }
         return cols
+    }
+
+    private fun defaultFallbackValueForColumn(col: RemoteColumnMeta, todayIso: String): Any {
+        return when (col.dataType) {
+            "enum" -> {
+                val match = Regex("""'([^']*)'""").find(col.rawType)
+                match?.groupValues?.getOrNull(1) ?: ""
+            }
+            "tinyint", "smallint", "mediumint", "int", "integer", "bigint", "bit", "bool", "boolean" -> 0
+            "decimal", "numeric", "float", "double", "real" -> 0.0
+            "date" -> todayIso.ifBlank { AppHelpers.todayIsoDate() }
+            "datetime", "timestamp" -> "${todayIso.ifBlank { AppHelpers.todayIsoDate() }} 00:00:00"
+            "time" -> "00:00:00"
+            "year" -> AppHelpers.extractYearFromIsoDate(todayIso).first
+            else -> ""
+        }
     }
 
     private fun findRemoteColumn(cols: List<RemoteColumnMeta>, vararg candidates: String): RemoteColumnMeta? {
