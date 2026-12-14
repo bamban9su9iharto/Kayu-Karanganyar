@@ -21,6 +21,9 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.local.GalaranItemEntity
@@ -51,6 +54,7 @@ import com.example.data.repository.NotaWithLogs
 import com.example.data.repository.OvenWithDetails
 import com.example.data.repository.PapanPaletWithItems
 import com.example.data.repository.PenerimaanWithDetails
+import com.example.helpers.AppHelpers
 import com.example.helpers.DatabaseHelpers
 import com.example.ui.components.SepekanPeriodComboBox
 import com.example.ui.screens.DashboardScreen
@@ -2300,5 +2304,266 @@ class ExampleRobolectricTest {
             entries = emptyList()
         )
         assertTrue(db.galaranDao().observePaletsInRange("2026-12-01", "2026-12-31").first().isEmpty())
+    }
+
+    @Test
+    fun kayuLogComputedDefaults_fcodeKodeAndKeterangan_matchSpecification() {
+        assertEquals("2600123", AppHelpers.buildKayuLogFcode("0002600123"))
+        assertEquals("2600000000018", AppHelpers.buildKayuLogFcode("2600000000018"))
+        assertEquals("", AppHelpers.buildKayuLogFcode("0000"))
+
+        assertEquals("KB/4921", AppHelpers.buildKayuLogKode(4921L))
+
+        val ketGalaran = AppHelpers.buildKayuLogKeterangan(
+            namaSupplier = "Barokah (SUPA'AT) 095",
+            gudang = "GALARAN",
+            lokasi = "KARANG ANYAR"
+        )
+        assertEquals(
+            "Fungsi: Barokah (SUPA'AT) 095\n" +
+                "Disimpan: KARANG ANYAR\n" +
+                "Dibongkar: KARANG ANYAR\n" +
+                "Beli dari: Barokah (SUPA'AT) 095",
+            ketGalaran
+        )
+
+        val ketKarangAnyar = AppHelpers.buildKayuLogKeterangan(
+            namaSupplier = "Barokah (SUPA'AT) 095",
+            gudang = "KARANG ANYAR",
+            lokasi = "KARANG ANYAR"
+        )
+        assertEquals(ketGalaran, ketKarangAnyar)
+
+        val ketKecapi = AppHelpers.buildKayuLogKeterangan(
+            namaSupplier = "Rizka 495",
+            gudang = "KECAPI",
+            lokasi = "Jepara"
+        )
+        assertEquals(
+            "Fungsi: Rizka 495\n" +
+                "Disimpan: KECAPI\n" +
+                "Dibongkar: Jepara\n" +
+                "Beli dari: Rizka 495",
+            ketKecapi
+        )
+    }
+
+    @Test
+    fun saveLocalNota_populatesKayuLogDefaultsAndTriggersMasterTotalsFromDetails() = runBlocking {
+        val repo = AppRepository(
+            context = context,
+            sessionDao = db.sessionDao(),
+            supplierDao = db.supplierDao(),
+            timberDao = db.timberDao(),
+            penerimaanDao = db.penerimaanDao(),
+            penjualanDao = db.penjualanDao(),
+            galaranDao = db.galaranDao(),
+            papanDao = db.papanDao(),
+            mdfTebalDao = db.mdfTebalDao()
+        )
+
+        val master = KayuMasukEntity(
+            kodeNota = "TB26095-0169",
+            tgl = "2026-12-14",
+            weekNumber = 51,
+            hariLabel = "14/12 Senin",
+            wulanLabel = "Desember 2026",
+            idSup = 95L,
+            namaSup = "Barokah (SUPA'AT) 095",
+            kodeSup3Digit = "095",
+            lokasi = "KARANG ANYAR",
+            gudang = "KARANG ANYAR",
+            asal = "Jepara",
+            adminTeli = "Fico",
+            jmlPcs = 999, // Sengaja diisi salah untuk menguji trigger recalculate dari kayu_log
+            totalCbm = 99.0,
+            totalRp = 0.0
+        )
+        val logs = listOf(
+            KayuLogEntity(
+                notaLocalId = 0L,
+                kodeLog = "Y5930",
+                nomerBarcode = "0026000000018",
+                kayu = "Bayur",
+                tipeLog = "A3",
+                panjang = 2.6,
+                diameter = 24.0,
+                cbmLog = 0.001,
+                rpBeli = 500_000.0
+            ),
+            KayuLogEntity(
+                notaLocalId = 0L,
+                kodeLog = "Y5932",
+                nomerBarcode = "0260000000025",
+                kayu = "Bayur",
+                tipeLog = "A4",
+                panjang = 2.6,
+                diameter = 24.0,
+                cbmLog = 0.001,
+                rpBeli = 550_000.0
+            ),
+            KayuLogEntity(
+                notaLocalId = 0L,
+                kodeLog = "Y5935",
+                nomerBarcode = "2600000000032",
+                kayu = "Bayur",
+                tipeLog = "A5",
+                panjang = 2.6,
+                diameter = 24.0,
+                cbmLog = 0.001,
+                rpBeli = 584_000.0
+            )
+        )
+
+        val savedMaster = repo.saveLocalNota(master, logs).getOrThrow()
+        assertEquals(3, savedMaster.jmlPcs)
+        assertEquals(0.003, savedMaster.totalCbm, 0.0001)
+        assertEquals(1_634_000.0, savedMaster.totalRp, 0.1)
+        assertEquals(SyncStatus.READY_TO_SYNC, savedMaster.syncStatus)
+
+        val persisted = repo.getNotaWithLogs(savedMaster.localId)!!
+        assertEquals(3, persisted.logs.size)
+        val expectedKet =
+            "Fungsi: Barokah (SUPA'AT) 095\n" +
+                "Disimpan: KARANG ANYAR\n" +
+                "Dibongkar: KARANG ANYAR\n" +
+                "Beli dari: Barokah (SUPA'AT) 095"
+        persisted.logs.forEach { log ->
+            assertEquals(log.localId.toString(), log.uidMatitem)
+            assertEquals("KB/${log.localId}", log.kode)
+            assertFalse(log.fcode.startsWith("0"))
+            assertEquals(expectedKet, log.keterangan)
+            assertEquals(SyncStatus.READY_TO_SYNC, log.syncStatus)
+        }
+        assertEquals("26000000018", persisted.logs[0].fcode)
+        assertEquals("260000000025", persisted.logs[1].fcode)
+        assertEquals("2600000000032", persisted.logs[2].fcode)
+
+        // Simulasikan penambahan 1 detail baru -> master jmlPcs dan totalCbm ikut terupdate seperti trigger
+        val extraLog = KayuLogEntity(
+            notaLocalId = savedMaster.localId,
+            kodeLog = "Y5936",
+            nomerBarcode = "0002600000049",
+            kayu = "Bayur",
+            tipeLog = "A6",
+            panjang = 2.6,
+            diameter = 30.0,
+            cbmLog = 0.120,
+            rpBeli = 200_000.0
+        )
+        val afterAddMaster = repo.saveLocalNota(persisted.nota, persisted.logs + extraLog).getOrThrow()
+        assertEquals(4, afterAddMaster.jmlPcs)
+        assertEquals(0.123, afterAddMaster.totalCbm, 0.0001)
+        assertEquals(1_834_000.0, afterAddMaster.totalRp, 0.1)
+    }
+
+    @Test
+    fun appDatabase_migration11To12_preservesAndBackfillsExistingLocalNota() {
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(null)
+                .callback(object : SupportSQLiteOpenHelper.Callback(11) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE kayu_masuk (
+                                localId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                                serverId INTEGER,
+                                kodeNota TEXT NOT NULL,
+                                tgl TEXT NOT NULL,
+                                weekNumber INTEGER NOT NULL,
+                                hariLabel TEXT NOT NULL,
+                                wulanLabel TEXT NOT NULL,
+                                idSup INTEGER NOT NULL,
+                                namaSup TEXT NOT NULL,
+                                kodeSup3Digit TEXT NOT NULL,
+                                lokasi TEXT NOT NULL,
+                                gudang TEXT NOT NULL,
+                                asal TEXT NOT NULL,
+                                adminTeli TEXT NOT NULL,
+                                jmlPcs INTEGER NOT NULL,
+                                totalCbm REAL NOT NULL,
+                                totalRp REAL NOT NULL,
+                                syncStatus TEXT NOT NULL,
+                                lastSyncError TEXT,
+                                updatedAtMs INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            CREATE TABLE kayu_log (
+                                localId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                                serverId INTEGER,
+                                notaLocalId INTEGER NOT NULL,
+                                idMasukServer INTEGER,
+                                kodeLog TEXT NOT NULL,
+                                nomerBarcode TEXT NOT NULL,
+                                kayu TEXT NOT NULL,
+                                tipeLog TEXT NOT NULL,
+                                panjang REAL NOT NULL,
+                                diameter REAL NOT NULL,
+                                cbmLog REAL NOT NULL,
+                                rpBeli REAL NOT NULL,
+                                syncStatus TEXT NOT NULL,
+                                FOREIGN KEY(notaLocalId) REFERENCES kayu_masuk(localId) ON DELETE CASCADE
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            INSERT INTO kayu_masuk (
+                                localId, serverId, kodeNota, tgl, weekNumber, hariLabel, wulanLabel,
+                                idSup, namaSup, kodeSup3Digit, lokasi, gudang, asal, adminTeli,
+                                jmlPcs, totalCbm, totalRp, syncStatus, lastSyncError, updatedAtMs
+                            ) VALUES (
+                                1, NULL, 'TB26095-0169', '2026-12-14', 51, '14/12 Senin', 'Desember 2026',
+                                95, 'Barokah (SUPA''AT) 095', '095', 'KARANG ANYAR', 'GALARAN', 'Jepara', 'Fico',
+                                0, 0.0, 0.0, 'READY_TO_SYNC', NULL, 1000
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            INSERT INTO kayu_log (
+                                localId, serverId, notaLocalId, idMasukServer, kodeLog, nomerBarcode,
+                                kayu, tipeLog, panjang, diameter, cbmLog, rpBeli, syncStatus
+                            ) VALUES (
+                                77, NULL, 1, NULL, 'Y5930', '0026000000018',
+                                'Bayur', 'A3', 2.6, 24.0, 0.001, 500000.0, 'READY_TO_SYNC'
+                            )
+                            """.trimIndent()
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        helper.use {
+            val sqlDb = it.writableDatabase
+            AppDatabase.MIGRATION_11_12.migrate(sqlDb)
+
+            sqlDb.query("SELECT uidMatitem, fcode, kode, keterangan FROM kayu_log WHERE localId = 77").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("77", cursor.getString(0))
+                assertEquals("26000000018", cursor.getString(1))
+                assertEquals("KB/77", cursor.getString(2))
+                assertEquals(
+                    "Fungsi: Barokah (SUPA'AT) 095\n" +
+                        "Disimpan: KARANG ANYAR\n" +
+                        "Dibongkar: KARANG ANYAR\n" +
+                        "Beli dari: Barokah (SUPA'AT) 095",
+                    cursor.getString(3)
+                )
+            }
+
+            sqlDb.query("SELECT jmlPcs, totalCbm, totalRp FROM kayu_masuk WHERE localId = 1").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(1, cursor.getInt(0))
+                assertEquals(0.001, cursor.getDouble(1), 0.0001)
+                assertEquals(500000.0, cursor.getDouble(2), 0.1)
+            }
+        }
     }
 }

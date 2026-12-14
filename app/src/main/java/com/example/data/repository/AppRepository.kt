@@ -37,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToLong
 
 /**
  * Model gabungan satu Nota Penerimaan beserta daftar detail kayu log-nya untuk UI & HAS-Grid.
@@ -454,19 +455,30 @@ class AppRepository(
 
             // Ganti detail lokal untuk nota server yang sudah tersinkron agar sesuai database pusat
             val existingLogs = timberDao.getLogsForNota(notaLocalId)
+            val notaKeterangan = AppHelpers.buildKayuLogKeterangan(
+                namaSupplier = notaEntity.namaSup,
+                gudang = notaEntity.gudang,
+                lokasi = notaEntity.lokasi
+            )
             val mappedLogs = detailRows.map { r ->
+                val serverLogId = r["id_log"]?.toLongOrNull()
+                val nomerVal = r["nomer"].orEmpty()
                 KayuLogEntity(
-                    serverId = r["id_log"]?.toLongOrNull(),
+                    serverId = serverLogId,
                     notaLocalId = notaLocalId,
                     idMasukServer = serverId,
                     kodeLog = r["kode_log"].orEmpty(),
-                    nomerBarcode = r["nomer"].orEmpty(),
+                    nomerBarcode = nomerVal,
                     kayu = r["kayu"].orEmpty(),
                     tipeLog = r["tipe_log"].orEmpty(),
                     panjang = r["P"]?.toDoubleOrNull() ?: 0.0,
                     diameter = r["D"]?.toDoubleOrNull() ?: 0.0,
                     cbmLog = r["cbm_log"]?.toDoubleOrNull() ?: 0.0,
                     rpBeli = r["rp_beli"]?.toDoubleOrNull() ?: 0.0,
+                    uidMatitem = serverLogId?.toString().orEmpty(),
+                    fcode = AppHelpers.buildKayuLogFcode(nomerVal),
+                    kode = serverLogId?.let { AppHelpers.buildKayuLogKode(it) }.orEmpty(),
+                    keterangan = notaKeterangan,
                     syncStatus = SyncStatus.SYNCED_LOCKED
                 )
             }
@@ -593,40 +605,44 @@ class AppRepository(
         }
 
         val totalPcs = logsInput.size
-        val totalCbm = logsInput.sumOf { it.cbmLog }
+        val totalCbm = (logsInput.sumOf { it.cbmLog } * 1000.0).roundToLong() / 1000.0
         val totalRp = logsInput.sumOf { it.rpBeli }
+        val logKeterangan = AppHelpers.buildKayuLogKeterangan(
+            namaSupplier = notaInput.namaSup,
+            gudang = notaInput.gudang,
+            lokasi = notaInput.lokasi
+        )
 
         val preparedNota = notaInput.copy(
             weekNumber = grouping.weekNumber,
             hariLabel = grouping.hariLabel,
             wulanLabel = grouping.wulanLabel,
             jmlPcs = totalPcs,
-            totalCbm = (totalCbm * 1000.0).toLong() / 1000.0,
+            totalCbm = totalCbm,
             totalRp = totalRp,
             syncStatus = nextStatus,
             updatedAtMs = System.currentTimeMillis()
         )
 
-        val savedNotaId = if (preparedNota.localId == 0L) {
-            timberDao.insertNota(preparedNota)
-        } else {
-            timberDao.updateNota(preparedNota)
-            timberDao.deleteUnlockedLogsForNota(preparedNota.localId)
-            preparedNota.localId
-        }
-
         val cleanLogs = logsInput.map { log ->
+            val effectiveId = log.serverId ?: log.localId.takeIf { it > 0L }
             log.copy(
                 localId = 0L,
-                notaLocalId = savedNotaId,
+                notaLocalId = preparedNota.localId,
+                uidMatitem = effectiveId?.toString().orEmpty(),
+                fcode = AppHelpers.buildKayuLogFcode(log.nomerBarcode),
+                kode = effectiveId?.let { AppHelpers.buildKayuLogKode(it) }.orEmpty(),
+                keterangan = logKeterangan,
                 syncStatus = nextStatus
             )
         }
-        if (cleanLogs.isNotEmpty()) {
-            timberDao.insertLogs(cleanLogs)
-        }
 
-        return Result.success(preparedNota.copy(localId = savedNotaId))
+        val savedMaster = timberDao.saveNotaWithLogsAndRefreshMaster(
+            preparedNota = preparedNota,
+            preparedLogs = cleanLogs
+        )
+
+        return Result.success(savedMaster)
     }
 
     /**
@@ -669,26 +685,31 @@ class AppRepository(
         val config = sessionDao.getConfig()
         val adminTeli = nota.adminTeli.ifBlank { config?.adminTeliKayu.orEmpty() }
         val totalPcs = logs.size
-        val totalCbm = (logs.sumOf { it.cbmLog } * 1000.0).toLong() / 1000.0
+        val totalCbm = (logs.sumOf { it.cbmLog } * 1000.0).roundToLong() / 1000.0
         val totalRp = logs.sumOf { it.rpBeli }
+        val logKeterangan = AppHelpers.buildKayuLogKeterangan(
+            namaSupplier = nota.namaSup,
+            gudang = nota.gudang,
+            lokasi = nota.lokasi
+        )
 
         val txResult = DatabaseHelpers.execTransaction(context, sessionDao, "produksi") { conn ->
             val masterCols = runCatching { readColumnsFromTable(conn, "produksi", "kayu_masuk") }
                 .getOrDefault(emptyList())
+            val masterIdColMeta = findRemoteColumn(masterCols, "ID", "id")
+                ?: masterCols.firstOrNull { it.isAutoIncrement }
 
             val generatedMasterId = if (masterCols.isNotEmpty()) {
                 val masterPairs = linkedMapOf<String, Any?>()
                 var manualMasterId: Long? = null
-                val idCol = findRemoteColumn(masterCols, "ID", "id")
-                    ?: masterCols.firstOrNull { it.isAutoIncrement }
 
-                if (idCol != null && !idCol.isAutoIncrement) {
+                if (masterIdColMeta != null && !masterIdColMeta.isAutoIncrement) {
                     val nextMasterId = conn.prepareStatement(
-                        "select coalesce(max(${safeSqlIdent(idCol.name)}), 0) + 1 from produksi.kayu_masuk"
+                        "select coalesce(max(${safeSqlIdent(masterIdColMeta.name)}), 0) + 1 from produksi.kayu_masuk"
                     ).use { stmt ->
                         stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 1L }
                     }
-                    masterPairs[idCol.name] = nextMasterId
+                    masterPairs[masterIdColMeta.name] = nextMasterId
                     manualMasterId = nextMasterId
                 }
 
@@ -772,26 +793,30 @@ class AppRepository(
 
             val detailCols = runCatching { readColumnsFromTable(conn, "produksi", "kayu_log") }
                 .getOrDefault(emptyList())
+            val assignedDetailIds = mutableListOf<Long>()
+
+            fun uidValueForColumn(col: RemoteColumnMeta, detailId: Long): Any {
+                return if (col.dataType in setOf("tinyint", "smallint", "mediumint", "int", "integer", "bigint")) {
+                    detailId
+                } else {
+                    detailId.toString()
+                }
+            }
 
             if (detailCols.isNotEmpty()) {
                 val dIdCol = findRemoteColumn(detailCols, "ID", "id")
                     ?: detailCols.firstOrNull { it.isAutoIncrement }
-                var nextDetailId = if (dIdCol != null && !dIdCol.isAutoIncrement) {
-                    conn.prepareStatement("select coalesce(max(${safeSqlIdent(dIdCol.name)}), 0) + 1 from produksi.kayu_log")
-                        .use { stmt ->
-                            stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 1L }
-                        }
-                } else {
-                    0L
-                }
+                val uidCol = findRemoteColumn(detailCols, "uid_matitem")
+                val kodeCol = detailCols.firstOrNull { it.name.equals("kode", ignoreCase = true) }
 
                 val knownDetailCols = setOf(
                     "nomer", "no_barcode", "barcode", "kode_log",
+                    "uid_matitem", "fcode", "kode",
                     "p", "panjang", "d", "diameter", "cbm_log", "cbm", "volum",
                     "id_masuk", "tipe_log", "tipe", "kayu", "jenis_kayu",
                     "rp_beli", "harga",
                     "tgl", "tanggal", "id_sup", "gudang", "lokasi", "asal",
-                    "kode", "nota", "no_nota", "admin_teli", "admin", "ket", "keterangan"
+                    "nota", "no_nota", "kode_nota", "admin_teli", "admin", "ket", "keterangan"
                 )
                 val targetCols = detailCols.filter { col ->
                     if (col.isAutoIncrement || col.isGenerated || col.isBlobType()) return@filter false
@@ -803,15 +828,70 @@ class AppRepository(
                 val dPlaceholdersSql = targetCols.joinToString(", ") { "?" }
                 val detailSql = "insert into produksi.kayu_log($dColsSql) values ($dPlaceholdersSql)"
 
-                conn.prepareStatement(detailSql).use { stmt ->
-                    for (log in logs) {
-                        val rowParams = targetCols.map { col ->
-                            if (dIdCol != null && col.name.equals(dIdCol.name, ignoreCase = true)) {
-                                nextDetailId++
-                            } else {
+                if (dIdCol != null && !dIdCol.isAutoIncrement) {
+                    var nextDetailId = conn.prepareStatement("select coalesce(max(${safeSqlIdent(dIdCol.name)}), 0) + 1 from produksi.kayu_log")
+                        .use { stmt ->
+                            stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 1L }
+                        }
+
+                    conn.prepareStatement(detailSql).use { stmt ->
+                        for (log in logs) {
+                            val rowDetailId = nextDetailId++
+                            assignedDetailIds.add(rowDetailId)
+                            val fcodeVal = AppHelpers.buildKayuLogFcode(log.nomerBarcode)
+                            val kodeVal = AppHelpers.buildKayuLogKode(rowDetailId)
+                            val rowParams = targetCols.map { col ->
+                                if (col.name.equals(dIdCol.name, ignoreCase = true)) {
+                                    rowDetailId
+                                } else {
+                                    when (col.name.lowercase()) {
+                                        "nomer", "no_barcode", "barcode" -> log.nomerBarcode
+                                        "kode_log" -> log.kodeLog
+                                        "uid_matitem" -> uidValueForColumn(col, rowDetailId)
+                                        "fcode" -> fcodeVal
+                                        "kode" -> kodeVal
+                                        "p", "panjang" -> log.panjang
+                                        "d", "diameter" -> log.diameter
+                                        "cbm_log", "cbm", "volum" -> log.cbmLog
+                                        "id_masuk" -> generatedMasterId
+                                        "tipe_log", "tipe" -> log.tipeLog
+                                        "kayu", "jenis_kayu" -> log.kayu
+                                        "rp_beli", "harga" -> log.rpBeli
+                                        "tgl", "tanggal" -> nota.tgl
+                                        "id_sup" -> nota.idSup
+                                        "gudang" -> nota.gudang
+                                        "lokasi" -> nota.lokasi
+                                        "asal" -> nota.asal
+                                        "nota", "no_nota", "kode_nota" -> nota.kodeNota
+                                        "admin_teli", "admin" -> adminTeli
+                                        "ket", "keterangan" -> logKeterangan
+                                        else -> defaultFallbackValueForColumn(col, nota.tgl)
+                                    }
+                                }
+                            }
+                            DatabaseHelpers.bindParameters(stmt, rowParams)
+                            stmt.addBatch()
+                        }
+                        stmt.executeBatch()
+                    }
+                } else {
+                    val tempBase = ((System.nanoTime() / 1000L) % 800_000_000L) + 100_000_000L
+                    val idColNameForUpdate = dIdCol?.name ?: "ID"
+
+                    conn.prepareStatement(
+                        detailSql,
+                        java.sql.Statement.RETURN_GENERATED_KEYS
+                    ).use { stmt ->
+                        logs.forEachIndexed { idx, log ->
+                            val tempSeq = tempBase + idx
+                            val fcodeVal = AppHelpers.buildKayuLogFcode(log.nomerBarcode)
+                            val rowParams = targetCols.map { col ->
                                 when (col.name.lowercase()) {
                                     "nomer", "no_barcode", "barcode" -> log.nomerBarcode
                                     "kode_log" -> log.kodeLog
+                                    "uid_matitem" -> uidValueForColumn(col, tempSeq)
+                                    "fcode" -> fcodeVal
+                                    "kode" -> "KB/T${tempSeq}_$idx"
                                     "p", "panjang" -> log.panjang
                                     "d", "diameter" -> log.diameter
                                     "cbm_log", "cbm", "volum" -> log.cbmLog
@@ -824,17 +904,50 @@ class AppRepository(
                                     "gudang" -> nota.gudang
                                     "lokasi" -> nota.lokasi
                                     "asal" -> nota.asal
-                                    "kode", "nota", "no_nota" -> nota.kodeNota
+                                    "nota", "no_nota", "kode_nota" -> nota.kodeNota
                                     "admin_teli", "admin" -> adminTeli
-                                    "ket", "keterangan" -> ""
+                                    "ket", "keterangan" -> logKeterangan
                                     else -> defaultFallbackValueForColumn(col, nota.tgl)
                                 }
                             }
+                            DatabaseHelpers.bindParameters(stmt, rowParams)
+                            stmt.executeUpdate()
+                            val genDetailId = stmt.generatedKeys.use { rs ->
+                                if (rs.next()) rs.getLong(1) else 0L
+                            }.let { key ->
+                                if (key > 0L) key else {
+                                    conn.createStatement().use { idStmt ->
+                                        idStmt.executeQuery("select last_insert_id()").use { rs ->
+                                            if (rs.next()) rs.getLong(1) else 0L
+                                        }
+                                    }
+                                }
+                            }
+                            if (genDetailId <= 0L) {
+                                throw IllegalStateException("Server tidak mengembalikan ID detail kayu_log.")
+                            }
+                            assignedDetailIds.add(genDetailId)
+
+                            val updateAssignments = mutableListOf<String>()
+                            val updateParams = mutableListOf<Any?>()
+                            if (uidCol != null && !uidCol.isGenerated) {
+                                updateAssignments.add("${safeSqlIdent(uidCol.name)} = ?")
+                                updateParams.add(uidValueForColumn(uidCol, genDetailId))
+                            }
+                            if (kodeCol != null && !kodeCol.isGenerated) {
+                                updateAssignments.add("${safeSqlIdent(kodeCol.name)} = ?")
+                                updateParams.add(AppHelpers.buildKayuLogKode(genDetailId))
+                            }
+                            if (updateAssignments.isNotEmpty()) {
+                                updateParams.add(genDetailId)
+                                val updateSql = "update produksi.kayu_log set ${updateAssignments.joinToString(", ")} where ${safeSqlIdent(idColNameForUpdate)} = ?"
+                                conn.prepareStatement(updateSql).use { uStmt ->
+                                    DatabaseHelpers.bindParameters(uStmt, updateParams)
+                                    uStmt.executeUpdate()
+                                }
+                            }
                         }
-                        DatabaseHelpers.bindParameters(stmt, rowParams)
-                        stmt.addBatch()
                     }
-                    stmt.executeBatch()
                 }
             } else {
                 // Fallback jika metadata kolom tidak terbaca
@@ -849,7 +962,9 @@ class AppRepository(
                 """.trimIndent()
                 conn.prepareStatement(detailSql).use { stmt ->
                     for (log in logs) {
-                        stmt.setLong(1, nextDetailId++)
+                        val rowDetailId = nextDetailId++
+                        assignedDetailIds.add(rowDetailId)
+                        stmt.setLong(1, rowDetailId)
                         stmt.setString(2, log.nomerBarcode)
                         stmt.setString(3, log.kodeLog)
                         stmt.setDouble(4, log.panjang)
@@ -864,7 +979,27 @@ class AppRepository(
                     stmt.executeBatch()
                 }
             }
-            generatedMasterId
+
+            // Sinkronkan field master kayu_masuk (jml = COUNT detail, cbm = SUM cbm_log) langsung dari kayu_log
+            val mIdName = masterIdColMeta?.name ?: "ID"
+            val jmlColName = findRemoteColumn(masterCols, "jml", "pcs", "qty")?.name ?: "jml"
+            val cbmMasterColName = findRemoteColumn(masterCols, "cbm", "total_cbm")?.name ?: "cbm"
+            val fkColName = findRemoteColumn(detailCols, "id_masuk")?.name ?: "id_masuk"
+            val cbmDetailColName = findRemoteColumn(detailCols, "cbm_log", "cbm", "volum")?.name ?: "cbm_log"
+            val syncMasterTotalsSql = """
+                update produksi.kayu_masuk
+                set ${safeSqlIdent(jmlColName)} = (select count(*) from produksi.kayu_log where ${safeSqlIdent(fkColName)} = ?),
+                    ${safeSqlIdent(cbmMasterColName)} = (select coalesce(round(sum(${safeSqlIdent(cbmDetailColName)}), 3), 0) from produksi.kayu_log where ${safeSqlIdent(fkColName)} = ?)
+                where ${safeSqlIdent(mIdName)} = ?
+            """.trimIndent()
+            conn.prepareStatement(syncMasterTotalsSql).use { mStmt ->
+                mStmt.setLong(1, generatedMasterId)
+                mStmt.setLong(2, generatedMasterId)
+                mStmt.setLong(3, generatedMasterId)
+                mStmt.executeUpdate()
+            }
+
+            generatedMasterId to assignedDetailIds.toList()
         }
 
         if (txResult.isFailure) {
@@ -873,7 +1008,7 @@ class AppRepository(
             return Result.failure(IllegalStateException(errMsg))
         }
 
-        val serverId = txResult.getOrThrow()
+        val (serverId, serverDetailIds) = txResult.getOrThrow()
         // KUNCI PENUH NOTA & SELURUH DETAILNYA setelah sync sukses
         val lockedNota = nota.copy(
             serverId = serverId,
@@ -886,14 +1021,21 @@ class AppRepository(
             updatedAtMs = System.currentTimeMillis()
         )
         timberDao.updateNota(lockedNota)
-        val lockedLogs = logs.map {
-            it.copy(
+        val lockedLogs = logs.mapIndexed { idx, item ->
+            val detailServerId = serverDetailIds.getOrNull(idx) ?: item.serverId ?: item.localId
+            item.copy(
+                serverId = serverDetailIds.getOrNull(idx) ?: item.serverId,
                 idMasukServer = serverId,
+                uidMatitem = detailServerId.toString(),
+                fcode = AppHelpers.buildKayuLogFcode(item.nomerBarcode),
+                kode = AppHelpers.buildKayuLogKode(detailServerId),
+                keterangan = logKeterangan,
                 syncStatus = SyncStatus.SYNCED_LOCKED
             )
         }
         timberDao.insertLogs(lockedLogs)
-        return Result.success(lockedNota)
+        timberDao.syncMasterTotalsFromDetails(nota.localId)
+        return Result.success(timberDao.getNotaById(nota.localId) ?: lockedNota)
     }
 
     /**

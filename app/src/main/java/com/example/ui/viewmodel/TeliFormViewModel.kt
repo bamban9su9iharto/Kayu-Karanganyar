@@ -16,6 +16,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.math.roundToLong
 
 data class TeliFormUiState(
     val isEditMode: Boolean = false,
@@ -83,6 +86,8 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
     val uiState: StateFlow<TeliFormUiState> = _uiState.asStateFlow()
 
     private var supplierOffset = 0
+    private var openedAsExistingNota = false
+    private val mutationMutex = Mutex()
 
     fun initializeForm(notaLocalId: Long, initialKayu: String, fallbackAdminName: String = "") {
         viewModelScope.launch {
@@ -94,6 +99,7 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
             if (notaLocalId > 0L) {
                 val existing = repository.getNotaWithLogs(notaLocalId)
                 if (existing != null) {
+                    openedAsExistingNota = true
                     val existingWood = existing.logs.firstOrNull()?.kayu?.takeIf { it.isNotBlank() } ?: resolvedWood
                     val existingFilter = if (existing.logs.isNotEmpty()) {
                         TimberKayuFilter.fromNavArg(existingWood)
@@ -119,6 +125,8 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     return@launch
                 }
             }
+
+            openedAsExistingNota = false
 
             val today = AppHelpers.todayIsoDate()
             val grp = AppHelpers.deriveDateGrouping(today)
@@ -247,19 +255,23 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
         if (state.isMasterKayuLocked) return
         val chosen = state.availableKayuOptions.firstOrNull { it.equals(kayu, ignoreCase = true) } ?: return
         _uiState.update { it.copy(selectedMasterKayu = chosen, defaultKayu = chosen) }
-        if (!state.isEditMode) {
+        if (!openedAsExistingNota && state.nota.serverId == null) {
             viewModelScope.launch {
-                val current = _uiState.value
-                val updatedKode = repository.generateNextNotaCode(
-                    supplierThreeDigits = current.nota.kodeSup3Digit,
-                    kayu = chosen,
-                    tglIso = current.nota.tgl
-                )
-                _uiState.update { latest ->
-                    if (!latest.isEditMode && latest.selectedMasterKayu == chosen) {
-                        latest.copy(nota = latest.nota.copy(kodeNota = updatedKode))
-                    } else {
-                        latest
+                mutationMutex.withLock {
+                    val current = _uiState.value
+                    val updatedKode = repository.generateNextNotaCode(
+                        supplierThreeDigits = current.nota.kodeSup3Digit,
+                        kayu = chosen,
+                        tglIso = current.nota.tgl
+                    )
+                    val updatedNota = current.nota.copy(kodeNota = updatedKode)
+                    persistDraftIfAlreadyInDbLocked(updatedNota, current.logs)
+                    _uiState.update { latest ->
+                        if (!latest.isLocked && latest.selectedMasterKayu == chosen && latest.nota.localId == updatedNota.localId) {
+                            latest.copy(nota = if (latest.nota.localId > 0L) latest.nota.copy(kodeNota = updatedKode) else updatedNota)
+                        } else {
+                            latest
+                        }
                     }
                 }
             }
@@ -269,41 +281,52 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
     fun selectSupplier(supplier: SupplierEntity) {
         if (_uiState.value.isLocked) return
         viewModelScope.launch {
-            val stateBefore = _uiState.value
-            val instantNotaCode = if (!stateBefore.isEditMode) {
-                repository.generateNextNotaCode(
-                    supplierThreeDigits = supplier.kodeSup3Digit,
-                    kayu = stateBefore.selectedMasterKayu,
-                    tglIso = stateBefore.nota.tgl
-                )
-            } else {
-                stateBefore.nota.kodeNota
-            }
-
-            // Isi data supplier terlebih dahulu agar langsung tampil responsif
-            _uiState.update { state ->
-                state.copy(
-                    nota = state.nota.copy(
-                        idSup = supplier.idSup,
-                        namaSup = "${supplier.namaSup} ${supplier.kodeSup3Digit}".trim(),
-                        kodeSup3Digit = supplier.kodeSup3Digit,
-                        kodeNota = instantNotaCode,
-                        lokasi = supplier.lastLokasi.ifBlank { state.nota.lokasi },
-                        asal = supplier.lastAsal.ifBlank { state.nota.asal }
+            mutationMutex.withLock {
+                val stateBefore = _uiState.value
+                val shouldRegenCode = !openedAsExistingNota && stateBefore.nota.serverId == null
+                val instantNotaCode = if (shouldRegenCode) {
+                    repository.generateNextNotaCode(
+                        supplierThreeDigits = supplier.kodeSup3Digit,
+                        kayu = stateBefore.selectedMasterKayu,
+                        tglIso = stateBefore.nota.tgl
                     )
-                )
-            }
+                } else {
+                    stateBefore.nota.kodeNota
+                }
 
-            // Lengkapi lokasi & asal terakhir langsung dari transaksi supplier terakhir di server
-            val (lastLokasi, lastAsal) = repository.fetchLastSupplierLokasiAndAsal(supplier.idSup)
-            _uiState.update { state ->
-                if (state.nota.idSup != supplier.idSup) return@update state
-                state.copy(
-                    nota = state.nota.copy(
-                        lokasi = lastLokasi.ifBlank { state.nota.lokasi },
-                        asal = lastAsal.ifBlank { state.nota.asal }
-                    )
+                // Isi data supplier terlebih dahulu agar langsung tampil responsif
+                val namaSupFormatted = "${supplier.namaSup} ${supplier.kodeSup3Digit}".trim()
+                val instantNota = stateBefore.nota.copy(
+                    idSup = supplier.idSup,
+                    namaSup = namaSupFormatted,
+                    kodeSup3Digit = supplier.kodeSup3Digit,
+                    kodeNota = instantNotaCode,
+                    lokasi = supplier.lastLokasi.ifBlank { stateBefore.nota.lokasi },
+                    asal = supplier.lastAsal.ifBlank { stateBefore.nota.asal }
                 )
+                val instantLogs = refreshLogsComputedFields(instantNota, stateBefore.logs)
+                _uiState.update { state ->
+                    state.copy(nota = instantNota, logs = instantLogs)
+                }
+
+                // Lengkapi lokasi & asal terakhir langsung dari transaksi supplier terakhir di server
+                val (lastLokasi, lastAsal) = repository.fetchLastSupplierLokasiAndAsal(supplier.idSup)
+                val current = _uiState.value
+                if (current.nota.idSup == supplier.idSup) {
+                    val finalizedNota = current.nota.copy(
+                        lokasi = lastLokasi.ifBlank { current.nota.lokasi },
+                        asal = lastAsal.ifBlank { current.nota.asal }
+                    )
+                    val finalizedLogs = refreshLogsComputedFields(finalizedNota, current.logs)
+                    val persisted = persistDraftIfAlreadyInDbLocked(finalizedNota, finalizedLogs)
+                    _uiState.update { latest ->
+                        if (latest.nota.idSup != supplier.idSup) return@update latest
+                        latest.copy(
+                            nota = persisted?.nota ?: finalizedNota,
+                            logs = persisted?.logs ?: finalizedLogs
+                        )
+                    }
+                }
             }
         }
     }
@@ -319,34 +342,48 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { state ->
             val nextTgl = tgl ?: state.nota.tgl
             val grp = AppHelpers.deriveDateGrouping(nextTgl)
+            val nextNota = state.nota.copy(
+                tgl = nextTgl,
+                weekNumber = grp.weekNumber,
+                hariLabel = grp.hariLabel,
+                wulanLabel = grp.wulanLabel,
+                lokasi = lokasi ?: state.nota.lokasi,
+                gudang = gudang ?: state.nota.gudang,
+                asal = asal ?: state.nota.asal
+            )
             state.copy(
-                nota = state.nota.copy(
-                    tgl = nextTgl,
-                    weekNumber = grp.weekNumber,
-                    hariLabel = grp.hariLabel,
-                    wulanLabel = grp.wulanLabel,
-                    lokasi = lokasi ?: state.nota.lokasi,
-                    gudang = gudang ?: state.nota.gudang,
-                    asal = asal ?: state.nota.asal
-                )
+                nota = nextNota,
+                logs = refreshLogsComputedFields(nextNota, state.logs)
             )
         }
         val stateAfter = _uiState.value
         val validNewYear = tgl != null && tgl.trim().take(4).let { it.length == 4 && it.all(Char::isDigit) }
-        if (validNewYear && !stateAfter.isEditMode &&
+        val yearChanged = validNewYear &&
+            !openedAsExistingNota &&
+            stateAfter.nota.serverId == null &&
             AppHelpers.extractYearFromIsoDate(prevTgl).first != AppHelpers.extractYearFromIsoDate(tgl!!).first
-        ) {
+
+        if (yearChanged || stateAfter.nota.localId > 0L) {
             viewModelScope.launch {
-                val updatedKode = repository.generateNextNotaCode(
-                    supplierThreeDigits = stateAfter.nota.kodeSup3Digit,
-                    kayu = stateAfter.selectedMasterKayu,
-                    tglIso = tgl
-                )
-                _uiState.update { latest ->
-                    if (!latest.isEditMode && latest.nota.tgl == tgl) {
-                        latest.copy(nota = latest.nota.copy(kodeNota = updatedKode))
-                    } else {
-                        latest
+                mutationMutex.withLock {
+                    val latestState = _uiState.value
+                    if (latestState.isLocked) return@withLock
+                    var targetNota = latestState.nota
+                    if (yearChanged && tgl != null && !openedAsExistingNota && targetNota.serverId == null) {
+                        val updatedKode = repository.generateNextNotaCode(
+                            supplierThreeDigits = targetNota.kodeSup3Digit,
+                            kayu = latestState.selectedMasterKayu,
+                            tglIso = tgl
+                        )
+                        targetNota = targetNota.copy(kodeNota = updatedKode)
+                    }
+                    val refreshedLogs = refreshLogsComputedFields(targetNota, latestState.logs)
+                    val persisted = persistDraftIfAlreadyInDbLocked(targetNota, refreshedLogs)
+                    _uiState.update { current ->
+                        current.copy(
+                            nota = persisted?.nota ?: targetNota,
+                            logs = persisted?.logs ?: refreshedLogs
+                        )
                     }
                 }
             }
@@ -354,8 +391,9 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
     }
 
     /**
-     * Menambahkan batang log baru (`+Bayur`, `+Mahoni`, `+Jati`) dengan kode_log otomatis,
-     * barcode 13 digit, CBM terhitung otomatis, dan pencarian histori harga beli (`rp_beli`).
+     * Menambahkan batang log baru dengan kode_log otomatis, barcode 13 digit,
+     * CBM terhitung otomatis, nilai default (`uid_matitem`, `fcode`, `kode`, `keterangan`),
+     * serta langsung memicu pembaruan `jml` & `cbm` pada master `kayu_masuk` di SQLite.
      */
     fun addLogItem(
         kayu: String,
@@ -369,37 +407,74 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
             return
         }
         viewModelScope.launch {
-            val currentLogs = _uiState.value.logs
-            val sameInitialCount = currentLogs.count {
-                AppHelpers.kayuInitial(it.kayu) == AppHelpers.kayuInitial(kayu)
-            }
-            val kodeLog = repository.generateNextKodeLog(kayu, sameInitialCount)
-            val cbm = AppHelpers.calculateCbmLog(panjang, diameter)
-            val rpBeli = customRpBeli ?: repository.lookupHistoricalRpBeli(
-                kayu = kayu,
-                tipeLog = tipeLog,
-                idSup = _uiState.value.nota.idSup
-            )
-            val barcodeSeed = System.currentTimeMillis() % 10_000_000L + currentLogs.size + 1L
-            val barcode = AppHelpers.generateBarcode13Digit(
-                AppHelpers.currentTwoDigitYear(),
-                barcodeSeed
-            )
+            mutationMutex.withLock {
+                val state = _uiState.value
+                if (state.isLocked) return@withLock
+                val currentLogs = state.logs
+                val initial = AppHelpers.kayuInitial(kayu)
+                val inMemoryMaxSeq = currentLogs
+                    .filter { AppHelpers.kayuInitial(it.kayu) == initial }
+                    .mapNotNull { it.kodeLog.drop(1).toIntOrNull() }
+                    .maxOrNull() ?: 0
+                val generatedKode = repository.generateNextKodeLog(kayu, 0)
+                val generatedSeq = generatedKode.drop(1).toIntOrNull() ?: 1
+                val kodeLog = AppHelpers.buildKodeLog(kayu, maxOf(generatedSeq, inMemoryMaxSeq + 1))
+                val cbm = AppHelpers.calculateCbmLog(panjang, diameter)
+                val rpBeli = customRpBeli ?: repository.lookupHistoricalRpBeli(
+                    kayu = kayu,
+                    tipeLog = tipeLog,
+                    idSup = state.nota.idSup
+                )
+                val existingBarcodes = currentLogs.map { it.nomerBarcode }.toSet()
+                var barcodeSeed = System.currentTimeMillis() % 10_000_000L + currentLogs.size + 1L
+                var barcode = AppHelpers.generateBarcode13Digit(
+                    AppHelpers.currentTwoDigitYear(),
+                    barcodeSeed
+                )
+                while (barcode in existingBarcodes) {
+                    barcodeSeed += 1L
+                    barcode = AppHelpers.generateBarcode13Digit(
+                        AppHelpers.currentTwoDigitYear(),
+                        barcodeSeed
+                    )
+                }
 
-            val newLog = KayuLogEntity(
-                notaLocalId = _uiState.value.nota.localId,
-                kodeLog = kodeLog,
-                nomerBarcode = barcode,
-                kayu = kayu,
-                tipeLog = tipeLog,
-                panjang = panjang,
-                diameter = diameter,
-                cbmLog = cbm,
-                rpBeli = rpBeli,
-                syncStatus = _uiState.value.nota.syncStatus
-            )
-            val updatedLogs = currentLogs + newLog
-            recalculateTotalsAndUpdate(updatedLogs)
+                val newLog = KayuLogEntity(
+                    notaLocalId = state.nota.localId,
+                    kodeLog = kodeLog,
+                    nomerBarcode = barcode,
+                    kayu = kayu,
+                    tipeLog = tipeLog,
+                    panjang = panjang,
+                    diameter = diameter,
+                    cbmLog = cbm,
+                    rpBeli = rpBeli,
+                    fcode = AppHelpers.buildKayuLogFcode(barcode),
+                    keterangan = AppHelpers.buildKayuLogKeterangan(
+                        namaSupplier = state.nota.namaSup,
+                        gudang = state.nota.gudang,
+                        lokasi = state.nota.lokasi
+                    ),
+                    syncStatus = state.nota.syncStatus
+                )
+                val updatedLogs = currentLogs + newLog
+                recalculateTotalsAndUpdate(updatedLogs)
+
+                // Trigger otomatis: simpan detail ke SQLite & perbarui master kayu_masuk (jml & cbm)
+                val latestState = _uiState.value
+                val saveRes = repository.saveLocalNota(latestState.nota, latestState.logs)
+                if (saveRes.isSuccess) {
+                    val saved = saveRes.getOrThrow()
+                    val fresh = repository.getNotaWithLogs(saved.localId)
+                    _uiState.update {
+                        it.copy(
+                            isEditMode = true,
+                            nota = fresh?.nota ?: saved,
+                            logs = fresh?.logs ?: latestState.logs
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -409,17 +484,33 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
 
     fun updateLogItem(index: Int, tipeLog: String, panjang: Double, diameter: Double, rpBeli: Double) {
         if (_uiState.value.isLocked) return
-        val current = _uiState.value.logs.toMutableList()
-        if (index !in current.indices) return
-        val old = current[index]
-        current[index] = old.copy(
-            tipeLog = tipeLog,
-            panjang = panjang,
-            diameter = diameter,
-            cbmLog = AppHelpers.calculateCbmLog(panjang, diameter),
-            rpBeli = rpBeli
-        )
-        recalculateTotalsAndUpdate(current)
+        viewModelScope.launch {
+            mutationMutex.withLock {
+                val state = _uiState.value
+                if (state.isLocked) return@withLock
+                val current = state.logs.toMutableList()
+                if (index !in current.indices) return@withLock
+                val old = current[index]
+                current[index] = old.copy(
+                    tipeLog = tipeLog,
+                    panjang = panjang,
+                    diameter = diameter,
+                    cbmLog = AppHelpers.calculateCbmLog(panjang, diameter),
+                    rpBeli = rpBeli,
+                    fcode = AppHelpers.buildKayuLogFcode(old.nomerBarcode),
+                    keterangan = AppHelpers.buildKayuLogKeterangan(
+                        namaSupplier = state.nota.namaSup,
+                        gudang = state.nota.gudang,
+                        lokasi = state.nota.lokasi
+                    )
+                )
+                recalculateTotalsAndUpdate(current)
+                val persisted = persistDraftIfAlreadyInDbLocked(_uiState.value.nota, current)
+                if (persisted != null) {
+                    _uiState.update { it.copy(nota = persisted.nota, logs = persisted.logs) }
+                }
+            }
+        }
     }
 
     fun removeLogItem(index: Int) {
@@ -427,15 +518,52 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { it.copy(message = "Nota terkunci, detail tidak dapat dihapus.") }
             return
         }
-        val current = _uiState.value.logs.toMutableList()
-        if (index !in current.indices) return
-        current.removeAt(index)
-        recalculateTotalsAndUpdate(current)
+        viewModelScope.launch {
+            mutationMutex.withLock {
+                val state = _uiState.value
+                if (state.isLocked) return@withLock
+                val current = state.logs.toMutableList()
+                if (index !in current.indices) return@withLock
+                current.removeAt(index)
+                recalculateTotalsAndUpdate(current)
+                val persisted = persistDraftIfAlreadyInDbLocked(_uiState.value.nota, current)
+                if (persisted != null) {
+                    _uiState.update { it.copy(nota = persisted.nota, logs = persisted.logs) }
+                }
+            }
+        }
+    }
+
+    private fun refreshLogsComputedFields(
+        nota: KayuMasukEntity,
+        logs: List<KayuLogEntity>
+    ): List<KayuLogEntity> {
+        if (logs.isEmpty()) return logs
+        val ket = AppHelpers.buildKayuLogKeterangan(nota.namaSup, nota.gudang, nota.lokasi)
+        return logs.map { log ->
+            val effectiveId = log.serverId ?: log.localId.takeIf { it > 0L }
+            log.copy(
+                uidMatitem = effectiveId?.toString() ?: log.uidMatitem,
+                fcode = AppHelpers.buildKayuLogFcode(log.nomerBarcode),
+                kode = effectiveId?.let { AppHelpers.buildKayuLogKode(it) } ?: log.kode,
+                keterangan = ket
+            )
+        }
+    }
+
+    private suspend fun persistDraftIfAlreadyInDbLocked(
+        nota: KayuMasukEntity,
+        logs: List<KayuLogEntity>
+    ) = if (nota.localId > 0L) {
+        val res = repository.saveLocalNota(nota, logs)
+        if (res.isSuccess) repository.getNotaWithLogs(res.getOrThrow().localId) else null
+    } else {
+        null
     }
 
     private fun recalculateTotalsAndUpdate(updatedLogs: List<KayuLogEntity>) {
         val totalPcs = updatedLogs.size
-        val totalCbm = (updatedLogs.sumOf { it.cbmLog } * 1000.0).toLong() / 1000.0
+        val totalCbm = (updatedLogs.sumOf { it.cbmLog } * 1000.0).roundToLong() / 1000.0
         val totalRp = updatedLogs.sumOf { it.rpBeli }
         _uiState.update { state ->
             state.copy(
@@ -451,66 +579,70 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
 
     fun saveToLocalSqlite() {
         viewModelScope.launch {
-            val state = _uiState.value
-            val res = repository.saveLocalNota(state.nota, state.logs)
-            if (res.isSuccess) {
-                val saved = res.getOrThrow()
-                val fresh = repository.getNotaWithLogs(saved.localId)
-                val valRes = AppHelpers.validateNotaMandatoryFields(saved, fresh?.logs ?: state.logs)
-                val infoMsg = if (valRes.isCompleteForServer) {
-                    "Nota tersimpan dan siap dikirim ke pusat data."
+            mutationMutex.withLock {
+                val state = _uiState.value
+                val res = repository.saveLocalNota(state.nota, state.logs)
+                if (res.isSuccess) {
+                    val saved = res.getOrThrow()
+                    val fresh = repository.getNotaWithLogs(saved.localId)
+                    val valRes = AppHelpers.validateNotaMandatoryFields(saved, fresh?.logs ?: state.logs)
+                    val infoMsg = if (valRes.isCompleteForServer) {
+                        "Nota tersimpan dan siap dikirim ke pusat data."
+                    } else {
+                        "Nota tersimpan sementara. Lengkapi isian (*) sebelum mengirim data: ${valRes.missingFields.joinToString(", ")}"
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isEditMode = true,
+                            nota = fresh?.nota ?: saved,
+                            logs = fresh?.logs ?: state.logs,
+                            message = infoMsg
+                        )
+                    }
                 } else {
-                    "Nota tersimpan sementara. Lengkapi isian (*) sebelum mengirim data: ${valRes.missingFields.joinToString(", ")}"
+                    _uiState.update { it.copy(message = res.exceptionOrNull()?.message) }
                 }
-                _uiState.update {
-                    it.copy(
-                        isEditMode = true,
-                        nota = fresh?.nota ?: saved,
-                        logs = fresh?.logs ?: state.logs,
-                        message = infoMsg
-                    )
-                }
-            } else {
-                _uiState.update { it.copy(message = res.exceptionOrNull()?.message) }
             }
         }
     }
 
     fun syncOnlineAndLock() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isSyncing = true, message = null) }
-            val state = _uiState.value
-            val saveRes = repository.saveLocalNota(state.nota, state.logs)
-            if (saveRes.isFailure) {
-                _uiState.update {
-                    it.copy(isSyncing = false, message = saveRes.exceptionOrNull()?.message)
+            mutationMutex.withLock {
+                _uiState.update { it.copy(isSyncing = true, message = null) }
+                val state = _uiState.value
+                val saveRes = repository.saveLocalNota(state.nota, state.logs)
+                if (saveRes.isFailure) {
+                    _uiState.update {
+                        it.copy(isSyncing = false, message = saveRes.exceptionOrNull()?.message)
+                    }
+                    return@withLock
                 }
-                return@launch
-            }
-            val savedNota = saveRes.getOrThrow()
-            val syncRes = repository.syncNotaToMySql(savedNota.localId)
-            if (syncRes.isSuccess) {
-                val locked = syncRes.getOrThrow()
-                val fresh = repository.getNotaWithLogs(locked.localId)
-                _uiState.update {
-                    it.copy(
-                        isEditMode = true,
-                        isSyncing = false,
-                        nota = fresh?.nota ?: locked,
-                        logs = fresh?.logs ?: state.logs,
-                        message = "Data berhasil dikirim! Nota kini TERKUNCI PENUH untuk audit."
-                    )
-                }
-            } else {
-                val fresh = repository.getNotaWithLogs(savedNota.localId)
-                _uiState.update {
-                    it.copy(
-                        isEditMode = true,
-                        isSyncing = false,
-                        nota = fresh?.nota ?: savedNota,
-                        logs = fresh?.logs ?: state.logs,
-                        message = "Disimpan sementara di perangkat (pengiriman gagal): ${syncRes.exceptionOrNull()?.message}"
-                    )
+                val savedNota = saveRes.getOrThrow()
+                val syncRes = repository.syncNotaToMySql(savedNota.localId)
+                if (syncRes.isSuccess) {
+                    val locked = syncRes.getOrThrow()
+                    val fresh = repository.getNotaWithLogs(locked.localId)
+                    _uiState.update {
+                        it.copy(
+                            isEditMode = true,
+                            isSyncing = false,
+                            nota = fresh?.nota ?: locked,
+                            logs = fresh?.logs ?: state.logs,
+                            message = "Data berhasil dikirim! Nota kini TERKUNCI PENUH untuk audit."
+                        )
+                    }
+                } else {
+                    val fresh = repository.getNotaWithLogs(savedNota.localId)
+                    _uiState.update {
+                        it.copy(
+                            isEditMode = true,
+                            isSyncing = false,
+                            nota = fresh?.nota ?: savedNota,
+                            logs = fresh?.logs ?: state.logs,
+                            message = "Disimpan sementara di perangkat (pengiriman gagal): ${syncRes.exceptionOrNull()?.message}"
+                        )
+                    }
                 }
             }
         }
@@ -518,16 +650,18 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
 
     fun deleteNota() {
         viewModelScope.launch {
-            val id = _uiState.value.nota.localId
-            if (id <= 0L) {
-                _uiState.update { it.copy(deletedSuccessfully = true) }
-                return@launch
-            }
-            val res = repository.deleteLocalNota(id)
-            if (res.isSuccess) {
-                _uiState.update { it.copy(deletedSuccessfully = true) }
-            } else {
-                _uiState.update { it.copy(message = res.exceptionOrNull()?.message) }
+            mutationMutex.withLock {
+                val id = _uiState.value.nota.localId
+                if (id <= 0L) {
+                    _uiState.update { it.copy(deletedSuccessfully = true) }
+                    return@withLock
+                }
+                val res = repository.deleteLocalNota(id)
+                if (res.isSuccess) {
+                    _uiState.update { it.copy(deletedSuccessfully = true) }
+                } else {
+                    _uiState.update { it.copy(message = res.exceptionOrNull()?.message) }
+                }
             }
         }
     }

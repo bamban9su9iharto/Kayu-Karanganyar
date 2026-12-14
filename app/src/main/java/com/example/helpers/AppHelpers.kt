@@ -229,6 +229,54 @@ object AppHelpers {
     }
 
     /**
+     * Menghasilkan nilai default kolom `fcode` pada tabel `kayu_log`:
+     * `trim(leading "0" from nomer)`.
+     */
+    fun buildKayuLogFcode(nomer: String): String {
+        return nomer.trim().trimStart('0')
+    }
+
+    /**
+     * Menghasilkan nilai default kolom `kode` pada tabel `kayu_log`:
+     * `concat("KB/", ID)`.
+     */
+    fun buildKayuLogKode(detailId: Long): String {
+        return "KB/$detailId"
+    }
+
+    /**
+     * Menghasilkan nilai default kolom `keterangan` pada tabel `kayu_log`:
+     * ```
+     * Fungsi: <nama_supplier>
+     * Disimpan: <KARANG ANYAR / KECAPI>
+     * Dibongkar: <lokasi>
+     * Beli dari: <nama_supplier>
+     * ```
+     */
+    fun buildKayuLogKeterangan(
+        namaSupplier: String,
+        gudang: String,
+        lokasi: String
+    ): String {
+        val cleanSup = namaSupplier.trim()
+        val cleanGudang = gudang.trim()
+        val disimpan = if (cleanGudang.equals("GALARAN", ignoreCase = true) ||
+            cleanGudang.equals("KARANG ANYAR", ignoreCase = true)
+        ) {
+            "KARANG ANYAR"
+        } else {
+            "KECAPI"
+        }
+        val cleanLokasi = lokasi.trim()
+        return buildString {
+            append("Fungsi: ").append(cleanSup)
+            append("\nDisimpan: ").append(disimpan)
+            append("\nDibongkar: ").append(cleanLokasi)
+            append("\nBeli dari: ").append(cleanSup)
+        }
+    }
+
+    /**
      * Menghasilkan barcode 13 digit numerik standar EAN-13 (contoh: 2500000500790)
      * menggunakan prefix 2 digit tahun + 10 digit sequence + 1 digit checksum EAN-13.
      */

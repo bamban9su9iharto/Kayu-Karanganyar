@@ -11,7 +11,9 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.Update
+import androidx.room.migration.Migration
 import androidx.room.withTransaction
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -129,6 +131,53 @@ interface TimberDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLogs(logs: List<KayuLogEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLogsReturningIds(logs: List<KayuLogEntity>): List<Long>
+
+    @Query("UPDATE kayu_log SET uidMatitem = :uid, kode = :kode WHERE localId = :logLocalId")
+    suspend fun updateLogIdentity(logLocalId: Long, uid: String, kode: String)
+
+    @Query(
+        """
+        UPDATE kayu_masuk
+        SET jmlPcs = (SELECT COUNT(*) FROM kayu_log WHERE notaLocalId = :notaLocalId),
+            totalCbm = COALESCE((SELECT ROUND(SUM(cbmLog), 3) FROM kayu_log WHERE notaLocalId = :notaLocalId), 0.0),
+            totalRp = COALESCE((SELECT SUM(rpBeli) FROM kayu_log WHERE notaLocalId = :notaLocalId), 0.0)
+        WHERE localId = :notaLocalId
+        """
+    )
+    suspend fun syncMasterTotalsFromDetails(notaLocalId: Long)
+
+    @androidx.room.Transaction
+    suspend fun saveNotaWithLogsAndRefreshMaster(
+        preparedNota: KayuMasukEntity,
+        preparedLogs: List<KayuLogEntity>
+    ): KayuMasukEntity {
+        val savedNotaId = if (preparedNota.localId == 0L) {
+            insertNota(preparedNota)
+        } else {
+            updateNota(preparedNota)
+            deleteUnlockedLogsForNota(preparedNota.localId)
+            preparedNota.localId
+        }
+        if (preparedLogs.isNotEmpty()) {
+            val insertedIds = insertLogsReturningIds(
+                preparedLogs.map { it.copy(localId = 0L, notaLocalId = savedNotaId) }
+            )
+            insertedIds.forEachIndexed { idx, rowId ->
+                val src = preparedLogs[idx]
+                val effectiveId = src.serverId ?: rowId
+                updateLogIdentity(
+                    logLocalId = rowId,
+                    uid = effectiveId.toString(),
+                    kode = "KB/$effectiveId"
+                )
+            }
+        }
+        syncMasterTotalsFromDetails(savedNotaId)
+        return getNotaById(savedNotaId) ?: preparedNota.copy(localId = savedNotaId)
+    }
 
     @Query("DELETE FROM kayu_log WHERE localId = :logLocalId AND syncStatus != 'SYNCED_LOCKED'")
     suspend fun deleteUnlockedLog(logLocalId: Long): Int
@@ -621,7 +670,7 @@ interface OvenDao {
         OvenMasterEntity::class,
         OvenDetailEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 @TypeConverters(KayuTypeConverters::class)
@@ -665,13 +714,57 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE kayu_log ADD COLUMN uidMatitem TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE kayu_log ADD COLUMN fcode TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE kayu_log ADD COLUMN kode TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE kayu_log ADD COLUMN keterangan TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    UPDATE kayu_log
+                    SET uidMatitem = CAST(COALESCE(serverId, localId) AS TEXT),
+                        fcode = CASE
+                            WHEN TRIM(nomerBarcode) = '' THEN ''
+                            ELSE LTRIM(TRIM(nomerBarcode), '0')
+                        END,
+                        kode = 'KB/' || CAST(COALESCE(serverId, localId) AS TEXT),
+                        keterangan = COALESCE((
+                            SELECT 'Fungsi: ' || TRIM(m.namaSup) || char(10) ||
+                                   'Disimpan: ' || CASE
+                                       WHEN UPPER(TRIM(m.gudang)) IN ('GALARAN', 'KARANG ANYAR') THEN 'KARANG ANYAR'
+                                       ELSE 'KECAPI'
+                                   END || char(10) ||
+                                   'Dibongkar: ' || TRIM(m.lokasi) || char(10) ||
+                                   'Beli dari: ' || TRIM(m.namaSup)
+                            FROM kayu_masuk m
+                            WHERE m.localId = kayu_log.notaLocalId
+                        ), '')
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    UPDATE kayu_masuk
+                    SET jmlPcs = (SELECT COUNT(*) FROM kayu_log WHERE kayu_log.notaLocalId = kayu_masuk.localId),
+                        totalCbm = COALESCE((SELECT ROUND(SUM(cbmLog), 3) FROM kayu_log WHERE kayu_log.notaLocalId = kayu_masuk.localId), 0.0),
+                        totalRp = COALESCE((SELECT SUM(rpBeli) FROM kayu_log WHERE kayu_log.notaLocalId = kayu_masuk.localId), 0.0)
+                    WHERE EXISTS (SELECT 1 FROM kayu_log WHERE kayu_log.notaLocalId = kayu_masuk.localId)
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "kayu_karanganyar.db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_11_12)
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

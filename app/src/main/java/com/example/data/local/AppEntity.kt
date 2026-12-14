@@ -118,7 +118,11 @@ data class KayuLogEntity(
     val diameter: Double, // Cm, 4 digit desimal
     val cbmLog: Double, // Kalkulasi otomatis
     val rpBeli: Double, // Harga satuan per m3 atau per log sesuai histori
-    val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT
+    val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT,
+    val uidMatitem: String = "", // Default = ID detail (localId atau serverId)
+    val fcode: String = "", // Default = trim(leading '0' from nomerBarcode)
+    val kode: String = "", // Default = concat('KB/', ID)
+    val keterangan: String = "" // Ringkasan Fungsi, Disimpan, Dibongkar, Beli dari
 )
 
 /**
