@@ -206,7 +206,7 @@ fun PapanListScreen(
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = "Tambah Penerimaan Papan")
                             Spacer(Modifier.width(6.dp))
-                            Text("+Penerimaan")
+                            Text("Penerimaan")
                         }
                     }
                 } else {
@@ -260,7 +260,7 @@ fun PapanListScreen(
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = "Tambah Penerimaan Papan")
                                 Spacer(Modifier.width(6.dp))
-                                Text("+Penerimaan", maxLines = 1)
+                                Text("Penerimaan", maxLines = 1)
                             }
                         }
                     }

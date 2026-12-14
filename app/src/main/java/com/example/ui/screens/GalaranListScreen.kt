@@ -192,7 +192,7 @@ fun GalaranListScreen(
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = "Tambah Penerimaan Galaran")
                             Spacer(Modifier.width(6.dp))
-                            Text("+Penerimaan")
+                            Text("Penerimaan")
                         }
                     }
                 } else {
@@ -247,7 +247,7 @@ fun GalaranListScreen(
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = "Tambah Penerimaan Galaran")
                                 Spacer(Modifier.width(6.dp))
-                                Text("+Penerimaan", maxLines = 1)
+                                Text("Penerimaan", maxLines = 1)
                             }
                         }
                     }

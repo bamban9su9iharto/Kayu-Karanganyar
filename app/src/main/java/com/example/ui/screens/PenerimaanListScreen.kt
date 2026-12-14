@@ -433,8 +433,8 @@ private fun PenerimaanListToolbar(
     refreshTag: String,
     addTag: String
 ) {
-    val addLabelLandscape = if (isKayuLog) "+Penerimaan" else "Tambah"
-    val addLabelPortrait = if (isKayuLog) "+Penerimaan" else "+ Tambah"
+    val addLabelLandscape = if (isKayuLog) "Penerimaan" else "Tambah"
+    val addLabelPortrait = if (isKayuLog) "Penerimaan" else "Tambah"
 
     if (isLandscape) {
         Row(

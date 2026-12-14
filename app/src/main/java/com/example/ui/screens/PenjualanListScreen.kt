@@ -268,7 +268,7 @@ private fun PenjualanListContent(
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = "Tambah Penjualan")
                                 Spacer(Modifier.width(6.dp))
-                                Text("+ Tambah", maxLines = 1)
+                                Text("Tambah", maxLines = 1)
                             }
                         }
                     }

@@ -3135,42 +3135,46 @@ class AppRepository(
 
     /**
      * Mengambil nomor urut palet Galaran berikutnya (`"G" + (angka terakhir + 1)`)
-     * dari `produksi.papan_palet` menggunakan `REGEXP_REPLACE(kode, '[^0-9]+', '')` serta draf lokal SQLite.
+     * dari `produksi.papan_palet` (kompatibel dengan MySQL 5.x maupun MySQL 8.x) serta draf lokal SQLite.
      */
     suspend fun getNextGalaranPaletNumber(): Int {
         val galaranSql = """
-            select cast(REGEXP_REPLACE(kode, '[^0-9]+', '') as unsigned) as angka
+            select max(cast(substring(kode, 2) as unsigned)) as angka
             from produksi.papan_palet
-            where kayu = 'Galaran' or left(kode, 1) = 'G'
-            order by angka desc
-            limit 1
+            where left(kode, 1) = 'G'
+              and substring(kode, 2) regexp '^[0-9]+$'
         """.trimIndent()
         var serverMax = DatabaseHelpers.selQr(context, sessionDao, "produksi", galaranSql)
             ?.trim()
             ?.toIntOrNull()
+
         if (serverMax == null) {
-            val allPaletSql = """
-                select cast(REGEXP_REPLACE(kode, '[^0-9]+', '') as unsigned) as angka
-                from produksi.papan_palet
-                order by angka desc
-                limit 1
-            """.trimIndent()
-            serverMax = DatabaseHelpers.selQr(context, sessionDao, "produksi", allPaletSql)
-                ?.trim()
-                ?.toIntOrNull()
-        }
-        if (serverMax == null) {
-            val fallbackListSql = """
-                select kode
-                from produksi.papan_palet
-                where kayu = 'Galaran'
-                order by kode desc
+            val galaranCodesSql = """
+                select b.kode
+                from produksi.papan_graji a
+                inner join produksi.papan_palet b on b.ID = a.id_palet
+                where a.kayu = 'Galaran'
+                group by b.ID, b.kode
+                order by b.ID desc
                 limit 200
             """.trimIndent()
-            val rows = DatabaseHelpers.selQry(context, sessionDao, "produksi", fallbackListSql)
+            val rows = DatabaseHelpers.selQry(context, sessionDao, "produksi", galaranCodesSql)
                 .getOrDefault(emptyList())
             serverMax = rows.mapNotNull { AppHelpers.extractGalaranNumber(it["kode"].orEmpty()) }.maxOrNull()
         }
+
+        if (serverMax == null) {
+            val allCodesSql = """
+                select kode
+                from produksi.papan_palet
+                order by ID desc
+                limit 200
+            """.trimIndent()
+            val rows = DatabaseHelpers.selQry(context, sessionDao, "produksi", allCodesSql)
+                .getOrDefault(emptyList())
+            serverMax = rows.mapNotNull { AppHelpers.extractGalaranNumber(it["kode"].orEmpty()) }.maxOrNull()
+        }
+
         val localNext = getLocalNextGalaranPaletNumber()
         return maxOf((serverMax ?: 0) + 1, localNext, 1)
     }
