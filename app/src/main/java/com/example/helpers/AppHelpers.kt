@@ -237,6 +237,27 @@ object AppHelpers {
     }
 
     /**
+     * Menghitung nilai `fcode` untuk baris `kayu_log` dari hasil `LEFT OUTER JOIN produksi.papat`:
+     * jika `papat.nomer` tersedia maka dipakai `trim(leading "0" from papat.nomer)`,
+     * jika `LEFT OUTER` tidak menemukan baris (`papatNomer == null`) dan kolom `fcode` nullable
+     * maka dikembalikan `null`, atau fallback unik dari barcode/ID bila kolom `NOT NULL`.
+     */
+    fun resolveKayuLogFcode(
+        papatNomer: String?,
+        fallbackBarcode: String,
+        detailId: Long,
+        isColumnNullable: Boolean
+    ): String? {
+        val fromPapat = papatNomer?.takeIf { it.isNotBlank() }?.let { buildKayuLogFcode(it) }
+        return when {
+            !fromPapat.isNullOrBlank() -> fromPapat
+            papatNomer != null && isColumnNullable -> ""
+            isColumnNullable -> null
+            else -> buildKayuLogFcode(fallbackBarcode).ifBlank { detailId.toString() }
+        }
+    }
+
+    /**
      * Menghasilkan nilai default kolom `kode` pada tabel `kayu_log`:
      * `concat("KB/", ID)`.
      */

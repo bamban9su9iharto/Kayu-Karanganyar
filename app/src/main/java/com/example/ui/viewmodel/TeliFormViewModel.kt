@@ -497,7 +497,7 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     diameter = diameter,
                     cbmLog = AppHelpers.calculateCbmLog(panjang, diameter),
                     rpBeli = rpBeli,
-                    fcode = AppHelpers.buildKayuLogFcode(old.nomerBarcode),
+                    fcode = old.fcode.ifBlank { AppHelpers.buildKayuLogFcode(old.nomerBarcode) },
                     keterangan = AppHelpers.buildKayuLogKeterangan(
                         namaSupplier = state.nota.namaSup,
                         gudang = state.nota.gudang,
@@ -544,7 +544,7 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
             val effectiveId = log.serverId ?: log.localId.takeIf { it > 0L }
             log.copy(
                 uidMatitem = effectiveId?.toString() ?: log.uidMatitem,
-                fcode = AppHelpers.buildKayuLogFcode(log.nomerBarcode),
+                fcode = log.fcode.ifBlank { AppHelpers.buildKayuLogFcode(log.nomerBarcode) },
                 kode = effectiveId?.let { AppHelpers.buildKayuLogKode(it) } ?: log.kode,
                 keterangan = ket
             )

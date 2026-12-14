@@ -2312,6 +2312,35 @@ class ExampleRobolectricTest {
         assertEquals("2600000000018", AppHelpers.buildKayuLogFcode("2600000000018"))
         assertEquals("", AppHelpers.buildKayuLogFcode("0000"))
 
+        // fcode dari LEFT OUTER JOIN produksi.papat (papat.id = kayu_log.id)
+        assertEquals(
+            "789",
+            AppHelpers.resolveKayuLogFcode(
+                papatNomer = "000789",
+                fallbackBarcode = "0026000000018",
+                detailId = 4921L,
+                isColumnNullable = true
+            )
+        )
+        assertEquals(
+            null,
+            AppHelpers.resolveKayuLogFcode(
+                papatNomer = null,
+                fallbackBarcode = "0026000000018",
+                detailId = 4921L,
+                isColumnNullable = true
+            )
+        )
+        assertEquals(
+            "26000000018",
+            AppHelpers.resolveKayuLogFcode(
+                papatNomer = null,
+                fallbackBarcode = "0026000000018",
+                detailId = 4921L,
+                isColumnNullable = false
+            )
+        )
+
         assertEquals("KB/4921", AppHelpers.buildKayuLogKode(4921L))
 
         val ketGalaran = AppHelpers.buildKayuLogKeterangan(
