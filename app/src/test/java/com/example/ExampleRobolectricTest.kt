@@ -2342,6 +2342,9 @@ class ExampleRobolectricTest {
         )
 
         assertEquals("KB/4921", AppHelpers.buildKayuLogKode(4921L))
+        assertEquals("2500000000010", AppHelpers.buildKayuLogNomer(1L))
+        assertEquals("2500000049210", AppHelpers.buildKayuLogNomer(4921L))
+        assertEquals("2512345678900", AppHelpers.buildKayuLogNomer(1234567890L))
 
         val ketGalaran = AppHelpers.buildKayuLogKeterangan(
             namaSupplier = "Barokah (SUPA'AT) 095",
@@ -2460,6 +2463,7 @@ class ExampleRobolectricTest {
         persisted.logs.forEach { log ->
             assertEquals(log.localId.toString(), log.uidMatitem)
             assertEquals("KB/${log.localId}", log.kode)
+            assertEquals(AppHelpers.buildKayuLogNomer(log.localId), log.nomerBarcode)
             assertFalse(log.fcode.startsWith("0"))
             assertEquals(expectedKet, log.keterangan)
             assertEquals(SyncStatus.READY_TO_SYNC, log.syncStatus)

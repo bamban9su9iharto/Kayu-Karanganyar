@@ -135,8 +135,8 @@ interface TimberDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLogsReturningIds(logs: List<KayuLogEntity>): List<Long>
 
-    @Query("UPDATE kayu_log SET uidMatitem = :uid, kode = :kode WHERE localId = :logLocalId")
-    suspend fun updateLogIdentity(logLocalId: Long, uid: String, kode: String)
+    @Query("UPDATE kayu_log SET uidMatitem = :uid, kode = :kode, nomerBarcode = :nomerBarcode WHERE localId = :logLocalId")
+    suspend fun updateLogIdentity(logLocalId: Long, uid: String, kode: String, nomerBarcode: String)
 
     @Query(
         """
@@ -171,7 +171,8 @@ interface TimberDao {
                 updateLogIdentity(
                     logLocalId = rowId,
                     uid = effectiveId.toString(),
-                    kode = "KB/$effectiveId"
+                    kode = "KB/$effectiveId",
+                    nomerBarcode = com.example.helpers.AppHelpers.buildKayuLogNomer(effectiveId)
                 )
             }
         }

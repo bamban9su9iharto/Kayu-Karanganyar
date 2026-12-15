@@ -847,6 +847,7 @@ class AppRepository(
             val papatNomerColName = findRemoteColumn(papatCols, "nomer", "no_urut", "nomor")?.name ?: "nomer"
 
             val assignedDetailIds = mutableListOf<Long>()
+            val assignedNomers = mutableListOf<String>()
             val assignedFcodes = mutableListOf<String>()
 
             fun uidValueForColumn(col: RemoteColumnMeta, detailId: Long): Any {
@@ -854,6 +855,14 @@ class AppRepository(
                     detailId
                 } else {
                     detailId.toString()
+                }
+            }
+
+            fun nomerValueForColumn(col: RemoteColumnMeta?, nomerText: String, detailId: Long): Any {
+                return if (col != null && col.dataType in setOf("tinyint", "smallint", "mediumint", "int", "integer", "bigint")) {
+                    nomerText.toLongOrNull() ?: detailId
+                } else {
+                    nomerText
                 }
             }
 
@@ -895,6 +904,7 @@ class AppRepository(
             if (detailCols.isNotEmpty()) {
                 val dIdCol = findRemoteColumn(detailCols, "ID", "id")
                     ?: detailCols.firstOrNull { it.isAutoIncrement }
+                val nomerCol = detailCols.firstOrNull { it.name.lowercase() in setOf("nomer", "no_barcode", "barcode") }
                 val uidCol = findRemoteColumn(detailCols, "uid_matitem")
                 val kodeCol = detailCols.firstOrNull { it.name.equals("kode", ignoreCase = true) }
                 val fcodeCol = detailCols.firstOrNull { it.name.equals("fcode", ignoreCase = true) }
@@ -928,7 +938,9 @@ class AppRepository(
                         for (log in logs) {
                             val rowDetailId = nextDetailId++
                             assignedDetailIds.add(rowDetailId)
-                            val (fcodeBoundVal, fcodeText) = resolveFcodeForDetail(fcodeCol, rowDetailId, log.nomerBarcode)
+                            val generatedNomer = AppHelpers.buildKayuLogNomer(rowDetailId)
+                            assignedNomers.add(generatedNomer)
+                            val (fcodeBoundVal, fcodeText) = resolveFcodeForDetail(fcodeCol, rowDetailId, generatedNomer)
                             assignedFcodes.add(fcodeText)
                             val kodeVal = AppHelpers.buildKayuLogKode(rowDetailId)
                             val rowParams = targetCols.map { col ->
@@ -936,7 +948,7 @@ class AppRepository(
                                     rowDetailId
                                 } else {
                                     when (col.name.lowercase()) {
-                                        "nomer", "no_barcode", "barcode" -> log.nomerBarcode
+                                        "nomer", "no_barcode", "barcode" -> nomerValueForColumn(col, generatedNomer, rowDetailId)
                                         "kode_log" -> log.kodeLog
                                         "uid_matitem" -> uidValueForColumn(col, rowDetailId)
                                         "fcode" -> fcodeBoundVal
@@ -977,7 +989,13 @@ class AppRepository(
                             val tempSeq = tempBase + idx
                             val rowParams = targetCols.map { col ->
                                 when (col.name.lowercase()) {
-                                    "nomer", "no_barcode", "barcode" -> log.nomerBarcode
+                                    "nomer", "no_barcode", "barcode" -> {
+                                        if (col.dataType in setOf("tinyint", "smallint", "mediumint", "int", "integer", "bigint")) {
+                                            if (col.dataType == "bigint") 9_000_000_000_000L + tempSeq else tempSeq
+                                        } else {
+                                            "T$tempSeq"
+                                        }
+                                    }
                                     "kode_log" -> log.kodeLog
                                     "uid_matitem" -> uidValueForColumn(col, tempSeq)
                                     "fcode" -> if (col.dataType in setOf("tinyint", "smallint", "mediumint", "int", "integer", "bigint")) tempSeq else "T$tempSeq"
@@ -1017,12 +1035,18 @@ class AppRepository(
                                 throw IllegalStateException("Server tidak mengembalikan ID detail kayu_log.")
                             }
                             assignedDetailIds.add(genDetailId)
+                            val realNomer = AppHelpers.buildKayuLogNomer(genDetailId)
+                            assignedNomers.add(realNomer)
 
-                            val (fcodeBoundVal, fcodeText) = resolveFcodeForDetail(fcodeCol, genDetailId, log.nomerBarcode)
+                            val (fcodeBoundVal, fcodeText) = resolveFcodeForDetail(fcodeCol, genDetailId, realNomer)
                             assignedFcodes.add(fcodeText)
 
                             val updateAssignments = mutableListOf<String>()
                             val updateParams = mutableListOf<Any?>()
+                            if (nomerCol != null && !nomerCol.isGenerated) {
+                                updateAssignments.add("${safeSqlIdent(nomerCol.name)} = ?")
+                                updateParams.add(nomerValueForColumn(nomerCol, realNomer, genDetailId))
+                            }
                             if (uidCol != null && !uidCol.isGenerated) {
                                 updateAssignments.add("${safeSqlIdent(uidCol.name)} = ?")
                                 updateParams.add(uidValueForColumn(uidCol, genDetailId))
@@ -1061,12 +1085,14 @@ class AppRepository(
                     for (log in logs) {
                         val rowDetailId = nextDetailId++
                         assignedDetailIds.add(rowDetailId)
+                        val realNomer = AppHelpers.buildKayuLogNomer(rowDetailId)
+                        assignedNomers.add(realNomer)
                         assignedFcodes.add(
                             lookupPapatNomer(rowDetailId)?.let { AppHelpers.buildKayuLogFcode(it) }
-                                ?: AppHelpers.buildKayuLogFcode(log.nomerBarcode)
+                                ?: AppHelpers.buildKayuLogFcode(realNomer)
                         )
                         stmt.setLong(1, rowDetailId)
-                        stmt.setString(2, log.nomerBarcode)
+                        stmt.setString(2, realNomer)
                         stmt.setString(3, log.kodeLog)
                         stmt.setDouble(4, log.panjang)
                         stmt.setDouble(5, log.diameter)
@@ -1100,7 +1126,12 @@ class AppRepository(
                 mStmt.executeUpdate()
             }
 
-            Triple(generatedMasterId, assignedDetailIds.toList(), assignedFcodes.toList())
+            listOf(
+                generatedMasterId,
+                assignedDetailIds.toList(),
+                assignedNomers.toList(),
+                assignedFcodes.toList()
+            )
         }
 
         if (txResult.isFailure) {
@@ -1109,7 +1140,14 @@ class AppRepository(
             return Result.failure(IllegalStateException(errMsg))
         }
 
-        val (serverId, serverDetailIds, serverFcodes) = txResult.getOrThrow()
+        val txData = txResult.getOrThrow()
+        val serverId = txData[0] as Long
+        @Suppress("UNCHECKED_CAST")
+        val serverDetailIds = txData[1] as List<Long>
+        @Suppress("UNCHECKED_CAST")
+        val serverNomers = txData[2] as List<String>
+        @Suppress("UNCHECKED_CAST")
+        val serverFcodes = txData[3] as List<String>
         // KUNCI PENUH NOTA & SELURUH DETAILNYA setelah sync sukses
         val lockedNota = nota.copy(
             serverId = serverId,
@@ -1124,11 +1162,14 @@ class AppRepository(
         timberDao.updateNota(lockedNota)
         val lockedLogs = logs.mapIndexed { idx, item ->
             val detailServerId = serverDetailIds.getOrNull(idx) ?: item.serverId ?: item.localId
+            val resolvedNomer = serverNomers.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                ?: AppHelpers.buildKayuLogNomer(detailServerId)
             val resolvedFcode = serverFcodes.getOrNull(idx)?.takeIf { it.isNotBlank() }
-                ?: item.fcode.ifBlank { AppHelpers.buildKayuLogFcode(item.nomerBarcode) }
+                ?: item.fcode.ifBlank { AppHelpers.buildKayuLogFcode(resolvedNomer) }
             item.copy(
                 serverId = serverDetailIds.getOrNull(idx) ?: item.serverId,
                 idMasukServer = serverId,
+                nomerBarcode = resolvedNomer,
                 uidMatitem = detailServerId.toString(),
                 fcode = resolvedFcode,
                 kode = AppHelpers.buildKayuLogKode(detailServerId),

@@ -266,6 +266,15 @@ object AppHelpers {
     }
 
     /**
+     * Menghasilkan nilai kolom `nomer` pada tabel `kayu_log` dari ID baris `kayu_log`:
+     * `concat("25", lpad(ID, 10, "0"), "0")`.
+     */
+    fun buildKayuLogNomer(detailId: Long): String {
+        val paddedId = detailId.coerceAtLeast(0L).toString().padStart(10, '0')
+        return "25${paddedId}0"
+    }
+
+    /**
      * Menghasilkan nilai default kolom `keterangan` pada tabel `kayu_log`:
      * ```
      * Fungsi: <nama_supplier>

@@ -426,17 +426,11 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     idSup = state.nota.idSup
                 )
                 val existingBarcodes = currentLogs.map { it.nomerBarcode }.toSet()
-                var barcodeSeed = System.currentTimeMillis() % 10_000_000L + currentLogs.size + 1L
-                var barcode = AppHelpers.generateBarcode13Digit(
-                    AppHelpers.currentTwoDigitYear(),
-                    barcodeSeed
-                )
+                var previewIdSeed = (currentLogs.maxOfOrNull { it.localId } ?: 0L) + 1L
+                var barcode = AppHelpers.buildKayuLogNomer(previewIdSeed)
                 while (barcode in existingBarcodes) {
-                    barcodeSeed += 1L
-                    barcode = AppHelpers.generateBarcode13Digit(
-                        AppHelpers.currentTwoDigitYear(),
-                        barcodeSeed
-                    )
+                    previewIdSeed += 1L
+                    barcode = AppHelpers.buildKayuLogNomer(previewIdSeed)
                 }
 
                 val newLog = KayuLogEntity(
@@ -491,13 +485,16 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                 val current = state.logs.toMutableList()
                 if (index !in current.indices) return@withLock
                 val old = current[index]
+                val effectiveId = old.serverId ?: old.localId.takeIf { it > 0L }
+                val updatedNomer = effectiveId?.let { AppHelpers.buildKayuLogNomer(it) } ?: old.nomerBarcode
                 current[index] = old.copy(
+                    nomerBarcode = updatedNomer,
                     tipeLog = tipeLog,
                     panjang = panjang,
                     diameter = diameter,
                     cbmLog = AppHelpers.calculateCbmLog(panjang, diameter),
                     rpBeli = rpBeli,
-                    fcode = old.fcode.ifBlank { AppHelpers.buildKayuLogFcode(old.nomerBarcode) },
+                    fcode = old.fcode.ifBlank { AppHelpers.buildKayuLogFcode(updatedNomer) },
                     keterangan = AppHelpers.buildKayuLogKeterangan(
                         namaSupplier = state.nota.namaSup,
                         gudang = state.nota.gudang,
@@ -542,9 +539,11 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
         val ket = AppHelpers.buildKayuLogKeterangan(nota.namaSup, nota.gudang, nota.lokasi)
         return logs.map { log ->
             val effectiveId = log.serverId ?: log.localId.takeIf { it > 0L }
+            val resolvedNomer = effectiveId?.let { AppHelpers.buildKayuLogNomer(it) } ?: log.nomerBarcode
             log.copy(
+                nomerBarcode = resolvedNomer,
                 uidMatitem = effectiveId?.toString() ?: log.uidMatitem,
-                fcode = log.fcode.ifBlank { AppHelpers.buildKayuLogFcode(log.nomerBarcode) },
+                fcode = log.fcode.ifBlank { AppHelpers.buildKayuLogFcode(resolvedNomer) },
                 kode = effectiveId?.let { AppHelpers.buildKayuLogKode(it) } ?: log.kode,
                 keterangan = ket
             )
