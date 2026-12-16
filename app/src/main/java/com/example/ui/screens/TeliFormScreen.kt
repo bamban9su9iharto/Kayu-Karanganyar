@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,18 +31,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.ArrowDropUp
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Print
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
@@ -75,10 +79,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.KayuLogEntity
@@ -89,6 +96,7 @@ import com.example.data.repository.ActiveUserSession
 import com.example.helpers.AppHelpers
 import com.example.helpers.DatabaseHelpers
 import com.example.ui.components.AppleSectionCard
+import com.example.ui.components.BarcodeScannerDialog
 import com.example.ui.components.KayuTopBar
 import com.example.ui.components.NotaSyncBadge
 import com.example.ui.components.RequiredFieldLabel
@@ -189,7 +197,11 @@ fun TeliFormScreen(
     val uiState by teliViewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(notaLocalId, initialKayu) {
-        teliViewModel.initializeForm(notaLocalId, initialKayu, session.nama)
+        teliViewModel.initializeForm(
+            notaLocalId = notaLocalId,
+            initialKayu = initialKayu,
+            fallbackAdminName = session.nama.ifBlank { session.userName }
+        )
     }
 
     LaunchedEffect(uiState.deletedSuccessfully) {
@@ -208,12 +220,18 @@ fun TeliFormScreen(
         onOpenSupplierPicker = teliViewModel::openSupplierPicker,
         onSelectMasterKayu = teliViewModel::selectMasterKayu,
         onUpdateHeaderFields = teliViewModel::updateHeaderFields,
+        onUpdateAdminTeli = teliViewModel::updateAdminTeli,
+        onRefreshAdminTeli = teliViewModel::refreshAdminTeliOptions,
         onSaveLocal = teliViewModel::saveToLocalSqlite,
         onSyncOnline = teliViewModel::syncOnlineAndLock,
         onDeleteNota = teliViewModel::deleteNota,
         onAddLogItem = { kayu, tipe, p, d, rp -> teliViewModel.addLogItem(kayu, tipe, p, d, rp) },
+        onAddLogItemWithKode = { kayu, kodeLog, tipe, p, d, rp ->
+            teliViewModel.addLogItem(kayu, tipe, p, d, rp, kodeLog)
+        },
         onRemoveLogItem = teliViewModel::removeLogItem,
         onLookupPrice = { kayu, tipe -> teliViewModel.previewNextPrice(kayu, tipe) },
+        onLookupNextKodeLog = { kayu -> teliViewModel.previewNextKodeLog(kayu) },
         onSearchSuppliers = teliViewModel::searchSuppliers,
         onLoadMoreSuppliers = teliViewModel::loadMoreSuppliers,
         onRefreshSuppliers = { teliViewModel.refreshSuppliersList(keepQuery = true) },
@@ -243,7 +261,11 @@ internal fun TeliFormContent(
     onLoadMoreSuppliers: () -> Unit,
     onRefreshSuppliers: () -> Unit,
     onSelectSupplier: (SupplierEntity) -> Unit,
-    onClearMessage: () -> Unit
+    onClearMessage: () -> Unit,
+    onUpdateAdminTeli: (String) -> Unit = {},
+    onRefreshAdminTeli: () -> Unit = {},
+    onLookupNextKodeLog: suspend (kayu: String) -> String = { AppHelpers.buildKodeLog(it, 1) },
+    onAddLogItemWithKode: ((kayu: String, kodeLog: String, tipe: String, p: Double, d: Double, rp: Double) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -300,7 +322,9 @@ internal fun TeliFormContent(
                                 showSupplierDialog = true
                             },
                             onSelectMasterKayu = onSelectMasterKayu,
-                            onUpdateHeader = onUpdateHeaderFields
+                            onUpdateHeader = onUpdateHeaderFields,
+                            onUpdateAdminTeli = onUpdateAdminTeli,
+                            onRefreshAdminTeli = onRefreshAdminTeli
                         )
                         TeliSummaryAndActions(
                             uiState = uiState,
@@ -346,7 +370,9 @@ internal fun TeliFormContent(
                                 showSupplierDialog = true
                             },
                             onSelectMasterKayu = onSelectMasterKayu,
-                            onUpdateHeader = onUpdateHeaderFields
+                            onUpdateHeader = onUpdateHeaderFields,
+                            onUpdateAdminTeli = onUpdateAdminTeli,
+                            onRefreshAdminTeli = onRefreshAdminTeli
                         )
                     }
                     item {
@@ -411,9 +437,14 @@ internal fun TeliFormContent(
     addLogKayuTarget?.let { targetKayu ->
         AddLogDialog(
             kayu = targetKayu,
+            onLookupNextKodeLog = { onLookupNextKodeLog(targetKayu) },
             onLookupPrice = { tipe -> onLookupPrice(targetKayu, tipe) },
-            onConfirm = { tipe, p, d, rp ->
-                onAddLogItem(targetKayu, tipe, p, d, rp)
+            onConfirm = { kodeLog, tipe, p, d, rp ->
+                if (onAddLogItemWithKode != null) {
+                    onAddLogItemWithKode(targetKayu, kodeLog, tipe, p, d, rp)
+                } else {
+                    onAddLogItem(targetKayu, tipe, p, d, rp)
+                }
                 addLogKayuTarget = null
             },
             onDismiss = { addLogKayuTarget = null }
@@ -527,13 +558,23 @@ private fun TeliMasterCard(
     uiState: TeliFormUiState,
     onPickSupplier: () -> Unit,
     onSelectMasterKayu: (String) -> Unit,
-    onUpdateHeader: (tgl: String?, lokasi: String?, gudang: String?, asal: String?) -> Unit
+    onUpdateHeader: (tgl: String?, lokasi: String?, gudang: String?, asal: String?) -> Unit,
+    onUpdateAdminTeli: (String) -> Unit = {},
+    onRefreshAdminTeli: () -> Unit = {}
 ) {
     val nota = uiState.nota
     val locked = uiState.isLocked
     val canChangeKayu = !uiState.isMasterKayuLocked
     var kayuDropdownExpanded by remember { mutableStateOf(false) }
     val kayuInteractionSource = remember { MutableInteractionSource() }
+    var adminDropdownExpanded by remember { mutableStateOf(false) }
+    var filterAdminByQuery by remember { mutableStateOf(false) }
+    val filteredAdminOptions = remember(nota.adminTeli, uiState.adminTeliOptions, filterAdminByQuery) {
+        val q = nota.adminTeli.trim()
+        if (!filterAdminByQuery || q.isBlank()) uiState.adminTeliOptions
+        else uiState.adminTeliOptions.filter { it.contains(q, ignoreCase = true) }
+    }
+    val ext = LocalKayuColors.current
 
     LaunchedEffect(kayuInteractionSource, canChangeKayu) {
         kayuInteractionSource.interactions.collect { interaction ->
@@ -585,70 +626,258 @@ private fun TeliMasterCard(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
+        RequiredFieldLabel("Penerima / Gudang")
+        Spacer(modifier = Modifier.height(6.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.Top
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("gudang_selector_row"),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.weight(1.1f)) {
-                RequiredFieldLabel("Penerima / Gudang")
-                Spacer(modifier = Modifier.height(4.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AppHelpers.GUDANG_OPTIONS.forEach { g ->
-                        FilterChip(
-                            selected = nota.gudang.equals(g, ignoreCase = true),
-                            onClick = { if (!locked) onUpdateHeader(null, null, g, null) },
+            AppHelpers.GUDANG_OPTIONS.forEach { g ->
+                val isSelected = nota.gudang.equals(g, ignoreCase = true)
+                val containerColor = when {
+                    isSelected -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.surface
+                }
+                val contentColor = when {
+                    isSelected -> MaterialTheme.colorScheme.onPrimary
+                    locked -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+                val borderColor = if (isSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                }
+                Surface(
+                    color = containerColor,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+                        .selectable(
+                            selected = isSelected,
                             enabled = !locked,
-                            label = { Text(g, maxLines = 1) },
-                            modifier = Modifier.height(48.dp)
+                            role = Role.RadioButton,
+                            onClick = { onUpdateHeader(null, null, g, null) }
+                        )
+                        .testTag("gudang_option_${g.lowercase().replace(" ", "_")}")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = g,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = contentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
             }
-            Column(modifier = Modifier.weight(0.9f)) {
-                RequiredFieldLabel("Jenis Kayu")
-                Spacer(modifier = Modifier.height(4.dp))
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    OutlinedTextField(
-                        value = uiState.selectedMasterKayu,
-                        onValueChange = {},
-                        readOnly = true,
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        RequiredFieldLabel("Jenis Kayu")
+        Spacer(modifier = Modifier.height(4.dp))
+        Box(modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = uiState.selectedMasterKayu,
+                onValueChange = {},
+                readOnly = true,
+                enabled = canChangeKayu,
+                singleLine = true,
+                interactionSource = kayuInteractionSource,
+                trailingIcon = {
+                    IconButton(
+                        onClick = { if (canChangeKayu) kayuDropdownExpanded = true },
                         enabled = canChangeKayu,
-                        singleLine = true,
-                        interactionSource = kayuInteractionSource,
-                        trailingIcon = {
-                            IconButton(
-                                onClick = { if (canChangeKayu) kayuDropdownExpanded = true },
-                                enabled = canChangeKayu,
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ArrowDropDown,
-                                    contentDescription = "Pilih Jenis Kayu"
-                                )
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowDropDown,
+                            contentDescription = "Pilih Jenis Kayu"
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("master_kayu_combobox")
+            )
+            DropdownMenu(
+                expanded = canChangeKayu && kayuDropdownExpanded,
+                onDismissRequest = { kayuDropdownExpanded = false },
+                modifier = Modifier.testTag("master_kayu_dropdown")
+            ) {
+                uiState.availableKayuOptions.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option) },
+                        onClick = {
+                            kayuDropdownExpanded = false
+                            onSelectMasterKayu(option)
+                        },
+                        modifier = Modifier.testTag("master_kayu_option_${option.lowercase()}")
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Admin Teli",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Medium
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            OutlinedTextField(
+                value = nota.adminTeli,
+                onValueChange = { value ->
+                    if (!locked) {
+                        onUpdateAdminTeli(value)
+                        filterAdminByQuery = true
+                        adminDropdownExpanded = true
+                    }
+                },
+                enabled = !locked,
+                singleLine = true,
+                placeholder = { Text("Pilih riwayat atau ketik nama Admin Teli...") },
+                trailingIcon = {
+                    IconButton(
+                        onClick = {
+                            if (!locked) {
+                                filterAdminByQuery = false
+                                val nextExpanded = !adminDropdownExpanded
+                                adminDropdownExpanded = nextExpanded
+                                if (nextExpanded) {
+                                    onRefreshAdminTeli()
+                                }
                             }
                         },
+                        enabled = !locked,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("master_kayu_combobox")
-                    )
-                    DropdownMenu(
-                        expanded = canChangeKayu && kayuDropdownExpanded,
-                        onDismissRequest = { kayuDropdownExpanded = false },
-                        modifier = Modifier.testTag("master_kayu_dropdown")
+                            .size(48.dp)
+                            .testTag("teli_admin_dropdown_toggle")
                     ) {
-                        uiState.availableKayuOptions.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(option) },
-                                onClick = {
-                                    kayuDropdownExpanded = false
-                                    onSelectMasterKayu(option)
-                                },
-                                modifier = Modifier.testTag("master_kayu_option_${option.lowercase()}")
+                        Icon(
+                            imageVector = if (adminDropdownExpanded) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
+                            contentDescription = "Daftar Admin Teli"
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("teli_admin_input")
+            )
+            if (!locked && adminDropdownExpanded) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = MaterialTheme.shapes.small,
+                    shadowElevation = 3.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                            MaterialTheme.shapes.small
+                        )
+                        .testTag("teli_admin_dropdown_list")
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Riwayat Admin Teli (${filteredAdminOptions.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.textSecondary
                             )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = onRefreshAdminTeli,
+                                    enabled = !uiState.isLoadingAdminTeli,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .testTag("refresh_admin_teli_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Muat ulang Admin Teli",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { adminDropdownExpanded = false }
+                                ) {
+                                    Text("Tutup", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                        if (uiState.isLoadingAdminTeli) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+                        }
+                        HorizontalDivider(color = ext.hairlineDivider.copy(alpha = 0.5f))
+                        if (filteredAdminOptions.isEmpty()) {
+                            Text(
+                                text = "Belum ada riwayat cocok. Anda dapat mengetik manual di atas.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.textSecondary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 170.dp)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                filteredAdminOptions.forEachIndexed { idx, option ->
+                                    if (idx > 0) {
+                                        HorizontalDivider(color = ext.hairlineDivider.copy(alpha = 0.5f))
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                onUpdateAdminTeli(option)
+                                                filterAdminByQuery = false
+                                                adminDropdownExpanded = false
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = option,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (nota.adminTeli.trim().equals(option.trim(), ignoreCase = true)) {
+                                            Text(
+                                                text = "Dipilih",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -782,7 +1011,7 @@ private fun TeliLogRowCard(
                 )
             }
             Text(
-                text = "P: ${AppHelpers.formatDecimalId(log.panjang, 2)} | D: ${AppHelpers.formatDecimalId(log.diameter, 4)} | CBM: ${AppHelpers.formatDecimalId(log.cbmLog, 3)}",
+                text = "P: ${AppHelpers.formatDecimalId(log.panjang, 2)} | D: ${AppHelpers.formatDecimalId(log.diameter, 2)} | CBM: ${AppHelpers.formatDecimalId(log.cbmLog, 3)}",
                 style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
                 color = MaterialTheme.colorScheme.primary
             )
@@ -1050,15 +1279,39 @@ private fun SupplierPickerDialog(
 @Composable
 private fun AddLogDialog(
     kayu: String,
+    onLookupNextKodeLog: suspend () -> String,
     onLookupPrice: suspend (String) -> Double,
-    onConfirm: (tipeLog: String, p: Double, d: Double, rpBeli: Double) -> Unit,
+    onConfirm: (kodeLog: String, tipeLog: String, p: Double, d: Double, rpBeli: Double) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     var selectedTipe by remember { mutableStateOf("A5") }
-    var panjangText by remember { mutableStateOf("2.60") }
-    var diameterText by remember { mutableStateOf("24.0000") }
+    var kodeLogText by remember { mutableStateOf("") }
+    var kodeLogEditedByUser by remember { mutableStateOf(false) }
+    var panjangText by remember { mutableStateOf("200.00") }
+    var diameterText by remember { mutableStateOf("35.00") }
     var hargaText by remember { mutableStateOf("0") }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var showBarcodeScanner by remember { mutableStateOf(false) }
+    var scannerNotice by remember { mutableStateOf<String?>(null) }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            scannerNotice = null
+            showBarcodeScanner = true
+        } else {
+            scannerNotice = "Izin kamera ditolak. Silakan ketik Kode Log secara manual."
+        }
+    }
+
+    LaunchedEffect(kayu) {
+        val suggested = runCatching { onLookupNextKodeLog() }.getOrDefault("")
+        if (!kodeLogEditedByUser && kodeLogText.isBlank() && suggested.isNotBlank()) {
+            kodeLogText = suggested
+        }
+    }
 
     LaunchedEffect(selectedTipe, kayu) {
         val histPrice = onLookupPrice(selectedTipe)
@@ -1078,7 +1331,7 @@ private fun AddLogDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 380.dp)
+                    .heightIn(max = 420.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1093,20 +1346,69 @@ private fun AddLogDialog(
                     }
                 }
                 OutlinedTextField(
+                    value = kodeLogText,
+                    onValueChange = {
+                        kodeLogEditedByUser = true
+                        kodeLogText = it
+                        errorText = null
+                    },
+                    label = { Text("Kode Log *") },
+                    placeholder = { Text("Ketik manual atau scan barcode") },
+                    singleLine = true,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.CAMERA
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    scannerNotice = null
+                                    showBarcodeScanner = true
+                                } else {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("scan_kode_log_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCodeScanner,
+                                contentDescription = "Scan Barcode Kode Log"
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_log_kode_input")
+                )
+                if (!scannerNotice.isNullOrBlank()) {
+                    Text(
+                        text = scannerNotice!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                OutlinedTextField(
                     value = panjangText,
                     onValueChange = { panjangText = it },
                     label = { Text("Panjang P (2 desimal) *") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_log_panjang_input")
                 )
                 OutlinedTextField(
                     value = diameterText,
                     onValueChange = { diameterText = it },
-                    label = { Text("Diameter D (4 desimal) *") },
+                    label = { Text("Diameter D (2 desimal) *") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_log_diameter_input")
                 )
                 OutlinedTextField(
                     value = hargaText,
@@ -1114,7 +1416,9 @@ private fun AddLogDialog(
                     label = { Text("Harga Beli (Rp)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_log_harga_input")
                 )
                 Text(
                     text = "Estimasi CBM: ${AppHelpers.formatDecimalId(previewCbm, 3)} m³",
@@ -1127,16 +1431,22 @@ private fun AddLogDialog(
             }
         },
         confirmButton = {
-            Button(onClick = {
-                val p = panjangText.replace(",", ".").toDoubleOrNull() ?: 0.0
-                val d = diameterText.replace(",", ".").toDoubleOrNull() ?: 0.0
-                val rp = hargaText.replace(",", ".").toDoubleOrNull() ?: 0.0
-                if (p <= 0.0 || d <= 0.0) {
-                    errorText = "Panjang dan Diameter wajib bernilai positif."
-                } else {
-                    onConfirm(selectedTipe, p, d, rp)
-                }
-            }) {
+            Button(
+                onClick = {
+                    val cleanKode = kodeLogText.trim()
+                    val p = panjangText.replace(",", ".").toDoubleOrNull() ?: 0.0
+                    val d = diameterText.replace(",", ".").toDoubleOrNull() ?: 0.0
+                    val rp = hargaText.replace(",", ".").toDoubleOrNull() ?: 0.0
+                    if (cleanKode.isBlank()) {
+                        errorText = "Kode Log wajib diisi."
+                    } else if (p <= 0.0 || d <= 0.0) {
+                        errorText = "Panjang dan Diameter wajib bernilai positif."
+                    } else {
+                        onConfirm(cleanKode, selectedTipe, p, d, rp)
+                    }
+                },
+                modifier = Modifier.testTag("confirm_add_log_button")
+            ) {
                 Text("Tambah Log")
             }
         },
@@ -1144,6 +1454,20 @@ private fun AddLogDialog(
             TextButton(onClick = onDismiss) { Text("Batal") }
         }
     )
+
+    if (showBarcodeScanner) {
+        BarcodeScannerDialog(
+            title = "Scan Barcode Kode Log",
+            onBarcodeDetected = { scannedCode ->
+                kodeLogEditedByUser = true
+                kodeLogText = scannedCode
+                scannerNotice = null
+                errorText = null
+                showBarcodeScanner = false
+            },
+            onDismiss = { showBarcodeScanner = false }
+        )
+    }
 }
 
 @Composable

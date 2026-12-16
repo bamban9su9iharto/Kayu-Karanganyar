@@ -8,7 +8,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -69,6 +71,7 @@ import com.example.ui.theme.KayuKaranganyarTheme
 import com.example.ui.viewmodel.ChangePasswordUiState
 import com.example.ui.viewmodel.ConnectionTestUiState
 import com.example.ui.viewmodel.TeliFormUiState
+import com.example.ui.viewmodel.TeliFormViewModel
 import com.example.ui.viewmodel.TimberProofUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -2599,4 +2602,295 @@ class ExampleRobolectricTest {
             }
         }
     }
+
+    @Test
+    fun teliFormScreen_adminTeliComboBox_supportsLoggedInDefaultDropdownAndManualInput() = runBlocking {
+        db.timberDao().insertNota(
+            KayuMasukEntity(
+                kodeNota = "TB26095-0200",
+                tgl = "2026-12-10",
+                weekNumber = 50,
+                hariLabel = "10/12 Kamis",
+                wulanLabel = "Desember 2026",
+                idSup = 95L,
+                namaSup = "Barokah 095",
+                kodeSup3Digit = "095",
+                lokasi = "KECAPI",
+                gudang = "KARANG ANYAR",
+                asal = "Jepara",
+                adminTeli = "Suyono"
+            )
+        )
+        db.timberDao().insertNota(
+            KayuMasukEntity(
+                kodeNota = "TB26095-0201",
+                tgl = "2026-12-11",
+                weekNumber = 50,
+                hariLabel = "11/12 Jumat",
+                wulanLabel = "Desember 2026",
+                idSup = 95L,
+                namaSup = "Barokah 095",
+                kodeSup3Digit = "095",
+                lokasi = "KECAPI",
+                gudang = "KARANG ANYAR",
+                asal = "Jepara",
+                adminTeli = "Khamid"
+            )
+        )
+        val distinctAdmins = db.timberDao().getDistinctAdminTeli()
+        assertEquals(listOf("Khamid", "Suyono"), distinctAdmins)
+
+        var currentAdminTeli by mutableStateOf("FICO OKTAPRIYANTO")
+        composeTestRule.setContent {
+            val uiState = TeliFormUiState(
+                kayuFilter = TimberKayuFilter.BAYUR,
+                selectedMasterKayu = "Bayur",
+                defaultKayu = "Bayur",
+                adminTeliOptions = listOf("FICO OKTAPRIYANTO") + distinctAdmins,
+                nota = KayuMasukEntity(
+                    kodeNota = "TB26095-0245",
+                    tgl = "2026-12-15",
+                    weekNumber = 51,
+                    hariLabel = "15/12 Selasa",
+                    wulanLabel = "Desember 2026",
+                    idSup = 95L,
+                    namaSup = "Barokah 095",
+                    kodeSup3Digit = "095",
+                    lokasi = "KECAPI",
+                    gudang = "KARANG ANYAR",
+                    asal = "Jepara",
+                    adminTeli = currentAdminTeli
+                )
+            )
+            KayuKaranganyarTheme {
+                TeliFormContent(
+                    uiState = uiState,
+                    session = ActiveUserSession(isLoggedIn = true, nama = "FICO OKTAPRIYANTO", nik = "3467", permPenerimaan = true),
+                    config = SessionAndConfigEntity(),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Lokal PC"
+                    ),
+                    onHomeClick = {},
+                    onLogoutClick = {},
+                    onOpenSupplierPicker = {},
+                    onSelectMasterKayu = {},
+                    onUpdateHeaderFields = { _, _, _, _ -> },
+                    onSaveLocal = {},
+                    onSyncOnline = {},
+                    onDeleteNota = {},
+                    onAddLogItem = { _, _, _, _, _ -> },
+                    onRemoveLogItem = {},
+                    onLookupPrice = { _, _ -> 0.0 },
+                    onSearchSuppliers = {},
+                    onLoadMoreSuppliers = {},
+                    onRefreshSuppliers = {},
+                    onSelectSupplier = {},
+                    onClearMessage = {},
+                    onUpdateAdminTeli = { currentAdminTeli = it }
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("teli_admin_input")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("FICO OKTAPRIYANTO")
+
+        composeTestRule.onNodeWithTag("teli_admin_dropdown_toggle").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("teli_admin_dropdown_list")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("Khamid")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("Khamid", currentAdminTeli)
+        composeTestRule.onNodeWithTag("teli_admin_input").assertTextContains("Khamid")
+
+        composeTestRule.onNodeWithTag("teli_admin_input").performTextReplacement("Teli Manual")
+        composeTestRule.waitForIdle()
+        assertEquals("Teli Manual", currentAdminTeli)
+    }
+
+    @Test
+    fun teliFormScreen_horizontalGudangJenisKayuAboveAdminAndAddLogDefaultsKodeLog_workCorrectly() {
+        var selectedGudang by mutableStateOf("KARANG ANYAR")
+        var capturedKodeLog: String? = null
+        var capturedPanjang: Double? = null
+        var capturedDiameter: Double? = null
+        var capturedLogs by mutableStateOf<List<KayuLogEntity>>(emptyList())
+
+        composeTestRule.setContent {
+            val uiState = TeliFormUiState(
+                kayuFilter = TimberKayuFilter.BAYUR,
+                selectedMasterKayu = "Bayur",
+                defaultKayu = "Bayur",
+                logs = capturedLogs,
+                nota = KayuMasukEntity(
+                    kodeNota = "TB26495-0245",
+                    tgl = "2026-12-15",
+                    weekNumber = 51,
+                    hariLabel = "15/12 Selasa",
+                    wulanLabel = "Desember 2026",
+                    idSup = 95L,
+                    namaSup = "Rizka 495",
+                    kodeSup3Digit = "495",
+                    lokasi = "KECAPI",
+                    gudang = selectedGudang,
+                    asal = "Jepara",
+                    adminTeli = "Fico"
+                )
+            )
+            KayuKaranganyarTheme {
+                TeliFormContent(
+                    uiState = uiState,
+                    session = ActiveUserSession(isLoggedIn = true, nama = "Fico", nik = "001", permPenerimaan = true),
+                    config = SessionAndConfigEntity(),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Lokal PC"
+                    ),
+                    onHomeClick = {},
+                    onLogoutClick = {},
+                    onOpenSupplierPicker = {},
+                    onSelectMasterKayu = {},
+                    onUpdateHeaderFields = { _, _, g, _ -> if (g != null) selectedGudang = g },
+                    onSaveLocal = {},
+                    onSyncOnline = {},
+                    onDeleteNota = {},
+                    onAddLogItem = { _, _, _, _, _ -> },
+                    onLookupNextKodeLog = { "Y7980" },
+                    onAddLogItemWithKode = { kayu, kodeLog, tipe, p, d, rp ->
+                        capturedKodeLog = kodeLog
+                        capturedPanjang = p
+                        capturedDiameter = d
+                        capturedLogs = capturedLogs + KayuLogEntity(
+                            notaLocalId = 0L,
+                            kodeLog = kodeLog,
+                            nomerBarcode = AppHelpers.buildKayuLogNomer(1L),
+                            kayu = kayu,
+                            tipeLog = tipe,
+                            panjang = p,
+                            diameter = d,
+                            cbmLog = AppHelpers.calculateCbmLog(p, d),
+                            rpBeli = rp
+                        )
+                    },
+                    onRemoveLogItem = {},
+                    onLookupPrice = { _, _ -> 0.0 },
+                    onSearchSuppliers = {},
+                    onLoadMoreSuppliers = {},
+                    onRefreshSuppliers = {},
+                    onSelectSupplier = {},
+                    onClearMessage = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // 1. Penerima / Gudang mendatar (horizontal sebelah-menyebelah) dan bisa dipilih
+        val karangAnyarNode = composeTestRule.onNodeWithTag("gudang_option_karang_anyar")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertIsSelected()
+        val kecapiNode = composeTestRule.onNodeWithTag("gudang_option_kecapi")
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        val kaBounds = karangAnyarNode.getUnclippedBoundsInRoot()
+        val kecBounds = kecapiNode.getUnclippedBoundsInRoot()
+        assertTrue("KECAPI harus di sebelah kanan KARANG ANYAR", kecBounds.left >= kaBounds.right)
+        assertTrue("KARANG ANYAR dan KECAPI harus sejajar horizontal", kotlin.math.abs(kaBounds.top.value - kecBounds.top.value) < 4f)
+
+        kecapiNode.performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("KECAPI", selectedGudang)
+        composeTestRule.onNodeWithTag("gudang_option_kecapi").assertIsSelected()
+
+        // 2. Jenis Kayu tepat di bawah Gudang dan di atas Admin Teli (ukur pada posisi scroll yang sama)
+        composeTestRule.onNodeWithTag("teli_admin_input").performScrollTo()
+        composeTestRule.waitForIdle()
+        val gudangBounds = composeTestRule.onNodeWithTag("gudang_selector_row").getUnclippedBoundsInRoot()
+        val kayuBounds = composeTestRule.onNodeWithTag("master_kayu_combobox").getUnclippedBoundsInRoot()
+        val adminBounds = composeTestRule.onNodeWithTag("teli_admin_input").getUnclippedBoundsInRoot()
+        assertTrue("Jenis Kayu harus di bawah Penerima/Gudang", kayuBounds.top >= gudangBounds.bottom)
+        assertTrue("Jenis Kayu harus di atas Admin Teli", adminBounds.top >= kayuBounds.bottom)
+
+        // 3. Buka dialog Tambah Log -> cek Kode Log + ikon barcode di atas Panjang, default 200.00 & 35.00 (2 desimal)
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("add_log_button"))
+        composeTestRule.onNodeWithTag("add_log_button").performClick()
+        composeTestRule.waitForIdle()
+
+        val kodeNode = composeTestRule.onNodeWithTag("add_log_kode_input")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("Y7980")
+        composeTestRule.onNodeWithTag("scan_kode_log_button").assertIsDisplayed()
+
+        val panjangNode = composeTestRule.onNodeWithTag("add_log_panjang_input")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("200.00")
+        assertTrue(
+            "Input Kode Log harus berada di atas Panjang P",
+            panjangNode.getUnclippedBoundsInRoot().top >= kodeNode.getUnclippedBoundsInRoot().bottom
+        )
+
+        val diameterNode = composeTestRule.onNodeWithTag("add_log_diameter_input")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("35.00")
+        composeTestRule.onNodeWithText("Diameter D (2 desimal) *").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Diameter D (4 desimal) *").assertDoesNotExist()
+        assertTrue(
+            "Input Diameter D harus berada di bawah Panjang P",
+            diameterNode.getUnclippedBoundsInRoot().top >= panjangNode.getUnclippedBoundsInRoot().bottom
+        )
+
+        // 4. Validasi kode_log kosong ditolak, lalu input manual kode_log tersimpan bersama P=200.00 & D=35.00
+        kodeNode.performScrollTo().performTextReplacement("")
+        composeTestRule.onNodeWithTag("confirm_add_log_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Kode Log wajib diisi.").performScrollTo().assertIsDisplayed()
+
+        kodeNode.performScrollTo().performTextReplacement("Y7984")
+        composeTestRule.onNodeWithTag("confirm_add_log_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("Y7984", capturedKodeLog)
+        assertEquals(200.0, capturedPanjang ?: 0.0, 0.01)
+        assertEquals(35.0, capturedDiameter ?: 0.0, 0.01)
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasText("P: 200,00 | D: 35,00 | CBM: 0,192"))
+        composeTestRule.onNodeWithText("P: 200,00 | D: 35,00 | CBM: 0,192").assertIsDisplayed()
+    }
+
+    @Test
+    fun teliFormViewModel_addLogItem_usesCustomKodeLogOrFallsBackToAutoSequence() = runBlocking {
+        val vm = TeliFormViewModel(ApplicationProvider.getApplicationContext())
+        vm.initializeForm(notaLocalId = 0L, initialKayu = "Bayur", fallbackAdminName = "Fico")
+        delay(200)
+
+        vm.addLogItem(
+            kayu = "Bayur",
+            tipeLog = "A5",
+            panjang = 200.0,
+            diameter = 35.0,
+            customRpBeli = 250000.0,
+            customKodeLog = "Y7984"
+        )
+        delay(250)
+
+        val logsAfterCustom = vm.uiState.value.logs
+        assertEquals(1, logsAfterCustom.size)
+        assertEquals("Y7984", logsAfterCustom.first().kodeLog)
+        assertEquals(200.0, logsAfterCustom.first().panjang, 0.01)
+        assertEquals(35.0, logsAfterCustom.first().diameter, 0.01)
+        assertEquals(AppHelpers.calculateCbmLog(200.0, 35.0), logsAfterCustom.first().cbmLog, 0.001)
+    }
 }
+

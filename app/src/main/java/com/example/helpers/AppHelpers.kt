@@ -434,7 +434,7 @@ object AppHelpers {
               <td>${log.kayu}</td>
               <td style="text-align:center;">${log.tipeLog}</td>
               <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.panjang, 2)}</td>
-              <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.diameter, 4)}</td>
+              <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.diameter, 2)}</td>
               <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.cbmLog, 3)}</td>
               <td style="text-align:right;font-family:monospace;">${formatRupiahId(log.rpBeli)}</td>
             </tr>

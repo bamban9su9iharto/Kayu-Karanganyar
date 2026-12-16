@@ -45,6 +45,8 @@ data class TeliFormUiState(
     val canLoadMoreSuppliers: Boolean = true,
     val isLoadingSuppliers: Boolean = false,
     val supplierLoadError: String? = null,
+    val adminTeliOptions: List<String> = emptyList(),
+    val isLoadingAdminTeli: Boolean = false,
     val isLoading: Boolean = false,
     val isSyncing: Boolean = false,
     val message: String? = null,
@@ -89,11 +91,16 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
     private var openedAsExistingNota = false
     private val mutationMutex = Mutex()
 
+    private var currentLoggedInAdminDefault = ""
+
     fun initializeForm(notaLocalId: Long, initialKayu: String, fallbackAdminName: String = "") {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, deletedSuccessfully = false, message = null) }
             val cfg = db.sessionDao().getConfig()
-            val adminTeliDefault = cfg?.adminTeliKayu.orEmpty().ifBlank { fallbackAdminName }
+            val adminTeliDefault = fallbackAdminName.trim().ifBlank { cfg?.adminTeliKayu.orEmpty().trim() }
+            currentLoggedInAdminDefault = adminTeliDefault
+            val initialLocalAdmins = (listOf(adminTeliDefault).filter { it.isNotBlank() } + repository.getLocalAdminTeliSuggestions())
+                .distinctBy { it.lowercase() }
             val (filter, resolvedWood) = TimberKayuFilter.resolveInitialKayu(initialKayu)
 
             if (notaLocalId > 0L) {
@@ -109,19 +116,26 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     val normalizedWood = existingFilter.selectableKayuOptions.firstOrNull {
                         it.equals(existingWood, ignoreCase = true)
                     } ?: existingWood
+                    val effectiveNota = if (existing.nota.adminTeli.isBlank() && adminTeliDefault.isNotBlank()) {
+                        existing.nota.copy(adminTeli = adminTeliDefault)
+                    } else {
+                        existing.nota
+                    }
                     _uiState.update {
                         it.copy(
                             isEditMode = true,
-                            nota = existing.nota,
+                            nota = effectiveNota,
                             logs = existing.logs,
                             kayuFilter = existingFilter,
                             selectedMasterKayu = normalizedWood,
                             defaultKayu = normalizedWood,
+                            adminTeliOptions = initialLocalAdmins,
                             isLoading = false
                         )
                     }
                     loadSuppliersInitial()
                     refreshSuppliersList(keepQuery = true)
+                    refreshAdminTeliOptions()
                     return@launch
                 }
             }
@@ -141,6 +155,7 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     kayuFilter = filter,
                     selectedMasterKayu = resolvedWood,
                     defaultKayu = resolvedWood,
+                    adminTeliOptions = initialLocalAdmins,
                     nota = KayuMasukEntity(
                         kodeNota = generatedNota,
                         tgl = today,
@@ -161,7 +176,24 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
             }
             loadSuppliersInitial()
             refreshSuppliersList(keepQuery = true)
+            refreshAdminTeliOptions()
         }
+    }
+
+    fun refreshAdminTeliOptions() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingAdminTeli = true) }
+            val fetched = runCatching { repository.fetchAdminTeliSuggestions() }.getOrDefault(emptyList())
+            val localFallback = runCatching { repository.getLocalAdminTeliSuggestions() }.getOrDefault(emptyList())
+            val seed = listOf(currentLoggedInAdminDefault, _uiState.value.nota.adminTeli.trim())
+                .filter { it.isNotBlank() }
+            val merged = (fetched + localFallback + seed).distinctBy { it.lowercase() }
+            _uiState.update { it.copy(adminTeliOptions = merged, isLoadingAdminTeli = false) }
+        }
+    }
+
+    fun updateAdminTeli(adminTeli: String) {
+        updateHeaderFields(adminTeli = adminTeli)
     }
 
     fun clearMessage() {
@@ -335,7 +367,8 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
         tgl: String? = null,
         lokasi: String? = null,
         gudang: String? = null,
-        asal: String? = null
+        asal: String? = null,
+        adminTeli: String? = null
     ) {
         if (_uiState.value.isLocked) return
         val prevTgl = _uiState.value.nota.tgl
@@ -349,7 +382,8 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                 wulanLabel = grp.wulanLabel,
                 lokasi = lokasi ?: state.nota.lokasi,
                 gudang = gudang ?: state.nota.gudang,
-                asal = asal ?: state.nota.asal
+                asal = asal ?: state.nota.asal,
+                adminTeli = adminTeli ?: state.nota.adminTeli
             )
             state.copy(
                 nota = nextNota,
@@ -400,7 +434,8 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
         tipeLog: String,
         panjang: Double,
         diameter: Double,
-        customRpBeli: Double? = null
+        customRpBeli: Double? = null,
+        customKodeLog: String? = null
     ) {
         if (_uiState.value.isLocked) {
             _uiState.update { it.copy(message = "Nota terkunci, detail tidak dapat ditambah.") }
@@ -411,14 +446,17 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                 val state = _uiState.value
                 if (state.isLocked) return@withLock
                 val currentLogs = state.logs
-                val initial = AppHelpers.kayuInitial(kayu)
-                val inMemoryMaxSeq = currentLogs
-                    .filter { AppHelpers.kayuInitial(it.kayu) == initial }
-                    .mapNotNull { it.kodeLog.drop(1).toIntOrNull() }
-                    .maxOrNull() ?: 0
-                val generatedKode = repository.generateNextKodeLog(kayu, 0)
-                val generatedSeq = generatedKode.drop(1).toIntOrNull() ?: 1
-                val kodeLog = AppHelpers.buildKodeLog(kayu, maxOf(generatedSeq, inMemoryMaxSeq + 1))
+                val cleanCustomKode = customKodeLog?.trim()?.takeIf { it.isNotBlank() }
+                val kodeLog = cleanCustomKode ?: run {
+                    val initial = AppHelpers.kayuInitial(kayu)
+                    val inMemoryMaxSeq = currentLogs
+                        .filter { AppHelpers.kayuInitial(it.kayu) == initial }
+                        .mapNotNull { it.kodeLog.drop(1).toIntOrNull() }
+                        .maxOrNull() ?: 0
+                    val generatedKode = repository.generateNextKodeLog(kayu, 0)
+                    val generatedSeq = generatedKode.drop(1).toIntOrNull() ?: 1
+                    AppHelpers.buildKodeLog(kayu, maxOf(generatedSeq, inMemoryMaxSeq + 1))
+                }
                 val cbm = AppHelpers.calculateCbmLog(panjang, diameter)
                 val rpBeli = customRpBeli ?: repository.lookupHistoricalRpBeli(
                     kayu = kayu,
@@ -470,6 +508,18 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+    }
+
+    suspend fun previewNextKodeLog(kayu: String): String {
+        val currentLogs = _uiState.value.logs
+        val initial = AppHelpers.kayuInitial(kayu)
+        val inMemoryMaxSeq = currentLogs
+            .filter { AppHelpers.kayuInitial(it.kayu) == initial }
+            .mapNotNull { it.kodeLog.drop(1).toIntOrNull() }
+            .maxOrNull() ?: 0
+        val generatedKode = repository.generateNextKodeLog(kayu, 0)
+        val generatedSeq = generatedKode.drop(1).toIntOrNull() ?: 1
+        return AppHelpers.buildKodeLog(kayu, maxOf(generatedSeq, inMemoryMaxSeq + 1))
     }
 
     suspend fun previewNextPrice(kayu: String, tipeLog: String): Double {

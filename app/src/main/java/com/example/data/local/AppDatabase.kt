@@ -206,6 +206,9 @@ interface TimberDao {
 
     @Query("SELECT rpBeli FROM kayu_log l INNER JOIN kayu_masuk m ON l.notaLocalId = m.localId WHERE l.kayu = :kayu AND l.tipeLog = :tipeLog AND m.idSup = :idSup ORDER BY m.tgl DESC, l.localId DESC LIMIT 1")
     suspend fun getLastLocalHarga(kayu: String, tipeLog: String, idSup: Long): Double?
+
+    @Query("SELECT DISTINCT TRIM(adminTeli) FROM kayu_masuk WHERE TRIM(adminTeli) <> '' ORDER BY TRIM(adminTeli) ASC")
+    suspend fun getDistinctAdminTeli(): List<String>
 }
 
 @Dao

@@ -335,6 +335,34 @@ class AppRepository(
         return (cached?.lastLokasi.orEmpty() to cached?.lastAsal.orEmpty())
     }
 
+    suspend fun getLocalAdminTeliSuggestions(): List<String> {
+        return timberDao.getDistinctAdminTeli()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+    }
+
+    /**
+     * Mengambil daftar `admin_teli` unik yang pernah diinput pada `produksi.kayu_masuk`
+     * (diurutkan dari yang paling sering dipakai), digabung dengan riwayat SQLite lokal.
+     */
+    suspend fun fetchAdminTeliSuggestions(): List<String> {
+        val sql = """
+            select trim(admin_teli) as admin_teli, count(*) as freq
+            from produksi.kayu_masuk
+            where ifnull(trim(admin_teli), '') <> ''
+            group by trim(admin_teli)
+            order by freq desc, admin_teli asc
+            limit 100
+        """.trimIndent()
+        val remoteAdmins = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql)
+            .getOrDefault(emptyList())
+            .mapNotNull { row -> row["admin_teli"]?.trim()?.takeIf { it.isNotBlank() } }
+        val localAdmins = getLocalAdminTeliSuggestions()
+        return (remoteAdmins + localAdmins)
+            .distinctBy { it.lowercase() }
+    }
+
     /**
      * Mengunduh daftar kayu log periode terpilih dari MySQL dan menyimpannya ke SQLite
      * dengan status `SYNCED_LOCKED` (karena berasal dari arsip server pusat).
@@ -731,7 +759,7 @@ class AppRepository(
         }
 
         val config = sessionDao.getConfig()
-        val adminTeli = nota.adminTeli.ifBlank { config?.adminTeliKayu.orEmpty() }
+        val adminTeli = nota.adminTeli.trim().ifBlank { config?.adminTeliKayu.orEmpty().trim() }
         val totalPcs = logs.size
         val totalCbm = (logs.sumOf { it.cbmLog } * 1000.0).roundToLong() / 1000.0
         val totalRp = logs.sumOf { it.rpBeli }
