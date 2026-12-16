@@ -93,6 +93,7 @@ import com.example.data.local.SessionAndConfigEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.TimberKayuFilter
 import com.example.data.repository.ActiveUserSession
+import com.example.data.repository.AppRepository
 import com.example.helpers.AppHelpers
 import com.example.helpers.DatabaseHelpers
 import com.example.ui.components.AppleSectionCard
@@ -229,8 +230,12 @@ fun TeliFormScreen(
         onAddLogItemWithKode = { kayu, kodeLog, tipe, p, d, rp ->
             teliViewModel.addLogItem(kayu, tipe, p, d, rp, kodeLog)
         },
+        onAddLogItemFull = { kayu, kodeLog, tipe, p, d, rpBeli, rpJual ->
+            teliViewModel.addLogItem(kayu, tipe, p, d, rpBeli, kodeLog, rpJual)
+        },
         onRemoveLogItem = teliViewModel::removeLogItem,
         onLookupPrice = { kayu, tipe -> teliViewModel.previewNextPrice(kayu, tipe) },
+        onLookupHargaRate = { kayu, tipe -> teliViewModel.previewKayuHargaRate(kayu, tipe) },
         onLookupNextKodeLog = { kayu -> teliViewModel.previewNextKodeLog(kayu) },
         onSearchSuppliers = teliViewModel::searchSuppliers,
         onLoadMoreSuppliers = teliViewModel::loadMoreSuppliers,
@@ -265,7 +270,11 @@ internal fun TeliFormContent(
     onUpdateAdminTeli: (String) -> Unit = {},
     onRefreshAdminTeli: () -> Unit = {},
     onLookupNextKodeLog: suspend (kayu: String) -> String = { AppHelpers.buildKodeLog(it, 1) },
-    onAddLogItemWithKode: ((kayu: String, kodeLog: String, tipe: String, p: Double, d: Double, rp: Double) -> Unit)? = null
+    onAddLogItemWithKode: ((kayu: String, kodeLog: String, tipe: String, p: Double, d: Double, rp: Double) -> Unit)? = null,
+    onLookupHargaRate: suspend (kayu: String, tipe: String) -> AppRepository.KayuHargaRate = { kayu, tipe ->
+        AppRepository.KayuHargaRate(hargaBeli = onLookupPrice(kayu, tipe), hargaJual = 0.0)
+    },
+    onAddLogItemFull: ((kayu: String, kodeLog: String, tipe: String, p: Double, d: Double, rpBeli: Double, rpJual: Double) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -438,12 +447,12 @@ internal fun TeliFormContent(
         AddLogDialog(
             kayu = targetKayu,
             onLookupNextKodeLog = { onLookupNextKodeLog(targetKayu) },
-            onLookupPrice = { tipe -> onLookupPrice(targetKayu, tipe) },
-            onConfirm = { kodeLog, tipe, p, d, rp ->
-                if (onAddLogItemWithKode != null) {
-                    onAddLogItemWithKode(targetKayu, kodeLog, tipe, p, d, rp)
-                } else {
-                    onAddLogItem(targetKayu, tipe, p, d, rp)
+            onLookupHargaRate = { tipe -> onLookupHargaRate(targetKayu, tipe) },
+            onConfirm = { kodeLog, tipe, p, d, rpBeli, rpJual ->
+                when {
+                    onAddLogItemFull != null -> onAddLogItemFull(targetKayu, kodeLog, tipe, p, d, rpBeli, rpJual)
+                    onAddLogItemWithKode != null -> onAddLogItemWithKode(targetKayu, kodeLog, tipe, p, d, rpBeli)
+                    else -> onAddLogItem(targetKayu, tipe, p, d, rpBeli)
                 }
                 addLogKayuTarget = null
             },
@@ -1015,8 +1024,9 @@ private fun TeliLogRowCard(
                 style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
                 color = MaterialTheme.colorScheme.primary
             )
+            val jualSuffix = if (log.rpJual > 0.0) " • Jual: ${AppHelpers.formatRupiahId(log.rpJual)}" else ""
             Text(
-                text = "BC: ${log.nomerBarcode} • ${AppHelpers.formatRupiahId(log.rpBeli)}",
+                text = "BC: ${log.nomerBarcode} • ${AppHelpers.formatRupiahId(log.rpBeli)}$jualSuffix",
                 style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                 color = ext.textSecondary
             )
@@ -1275,13 +1285,23 @@ private fun SupplierPickerDialog(
     )
 }
 
+private fun formatEditableAmount(amount: Double): String {
+    if (amount <= 0.0) return "0"
+    val roundedLong = kotlin.math.round(amount).toLong()
+    return if (kotlin.math.abs(amount - roundedLong.toDouble()) < 0.005) {
+        roundedLong.toString()
+    } else {
+        String.format(java.util.Locale.US, "%.2f", amount)
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AddLogDialog(
     kayu: String,
     onLookupNextKodeLog: suspend () -> String,
-    onLookupPrice: suspend (String) -> Double,
-    onConfirm: (kodeLog: String, tipeLog: String, p: Double, d: Double, rpBeli: Double) -> Unit,
+    onLookupHargaRate: suspend (String) -> AppRepository.KayuHargaRate,
+    onConfirm: (kodeLog: String, tipeLog: String, p: Double, d: Double, rpBeli: Double, rpJual: Double) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1290,7 +1310,12 @@ private fun AddLogDialog(
     var kodeLogEditedByUser by remember { mutableStateOf(false) }
     var panjangText by remember { mutableStateOf("200.00") }
     var diameterText by remember { mutableStateOf("35.00") }
-    var hargaText by remember { mutableStateOf("0") }
+    var unitHargaBeli by remember { mutableStateOf(0.0) }
+    var unitHargaJual by remember { mutableStateOf(0.0) }
+    var hargaBeliText by remember { mutableStateOf("0") }
+    var hargaJualText by remember { mutableStateOf("0") }
+    var manualRpBeliOverride by remember { mutableStateOf(false) }
+    var manualRpJualOverride by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var showBarcodeScanner by remember { mutableStateOf(false) }
     var scannerNotice by remember { mutableStateOf<String?>(null) }
@@ -1314,15 +1339,26 @@ private fun AddLogDialog(
     }
 
     LaunchedEffect(selectedTipe, kayu) {
-        val histPrice = onLookupPrice(selectedTipe)
-        if (histPrice > 0.0) {
-            hargaText = histPrice.toLong().toString()
-        }
+        val rate = runCatching { onLookupHargaRate(selectedTipe) }
+            .getOrDefault(AppRepository.KayuHargaRate())
+        unitHargaBeli = rate.hargaBeli
+        unitHargaJual = rate.hargaJual
+        manualRpBeliOverride = false
+        manualRpJualOverride = false
     }
 
     val pVal = panjangText.replace(",", ".").toDoubleOrNull() ?: 0.0
     val dVal = diameterText.replace(",", ".").toDoubleOrNull() ?: 0.0
     val previewCbm = AppHelpers.calculateCbmLog(pVal, dVal)
+
+    LaunchedEffect(previewCbm, unitHargaBeli, unitHargaJual, selectedTipe, kayu) {
+        if (!manualRpBeliOverride) {
+            hargaBeliText = formatEditableAmount(AppHelpers.calculateHargaFromCbm(previewCbm, unitHargaBeli))
+        }
+        if (!manualRpJualOverride) {
+            hargaJualText = formatEditableAmount(AppHelpers.calculateHargaFromCbm(previewCbm, unitHargaJual))
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1331,7 +1367,7 @@ private fun AddLogDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 440.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -1340,7 +1376,11 @@ private fun AddLogDialog(
                     AppHelpers.TIPE_LOG_OPTIONS.forEach { tipe ->
                         FilterChip(
                             selected = selectedTipe == tipe,
-                            onClick = { selectedTipe = tipe },
+                            onClick = {
+                                selectedTipe = tipe
+                                manualRpBeliOverride = false
+                                manualRpJualOverride = false
+                            },
                             label = { Text(tipe) }
                         )
                     }
@@ -1392,7 +1432,11 @@ private fun AddLogDialog(
                 }
                 OutlinedTextField(
                     value = panjangText,
-                    onValueChange = { panjangText = it },
+                    onValueChange = {
+                        panjangText = it
+                        manualRpBeliOverride = false
+                        manualRpJualOverride = false
+                    },
                     label = { Text("Panjang P (2 desimal) *") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -1402,7 +1446,11 @@ private fun AddLogDialog(
                 )
                 OutlinedTextField(
                     value = diameterText,
-                    onValueChange = { diameterText = it },
+                    onValueChange = {
+                        diameterText = it
+                        manualRpBeliOverride = false
+                        manualRpJualOverride = false
+                    },
                     label = { Text("Diameter D (2 desimal) *") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -1410,20 +1458,44 @@ private fun AddLogDialog(
                         .fillMaxWidth()
                         .testTag("add_log_diameter_input")
                 )
+                Text(
+                    text = "Estimasi CBM: ${AppHelpers.formatDecimalId(previewCbm, 3)} m³",
+                    style = TabularNumberStyle.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (unitHargaBeli > 0.0 || unitHargaJual > 0.0) {
+                    Text(
+                        text = "Master kayu_harga ($kayu • $selectedTipe): Beli ${AppHelpers.formatRupiahId(unitHargaBeli)}/m³ • Jual ${AppHelpers.formatRupiahId(unitHargaJual)}/m³",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("add_log_master_rate_info")
+                    )
+                }
                 OutlinedTextField(
-                    value = hargaText,
-                    onValueChange = { hargaText = it },
-                    label = { Text("Harga Beli (Rp)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    value = hargaBeliText,
+                    onValueChange = {
+                        manualRpBeliOverride = true
+                        hargaBeliText = it
+                    },
+                    label = { Text("Harga Beli / rp_beli (Rp)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("add_log_harga_input")
                 )
-                Text(
-                    text = "Estimasi CBM: ${AppHelpers.formatDecimalId(previewCbm, 3)} m³",
-                    style = TabularNumberStyle.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary
+                OutlinedTextField(
+                    value = hargaJualText,
+                    onValueChange = {
+                        manualRpJualOverride = true
+                        hargaJualText = it
+                    },
+                    label = { Text("Harga Jual / rp_jual (Rp)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("add_log_harga_jual_input")
                 )
                 if (errorText != null) {
                     Text(errorText!!, color = MaterialTheme.colorScheme.error)
@@ -1436,13 +1508,14 @@ private fun AddLogDialog(
                     val cleanKode = kodeLogText.trim()
                     val p = panjangText.replace(",", ".").toDoubleOrNull() ?: 0.0
                     val d = diameterText.replace(",", ".").toDoubleOrNull() ?: 0.0
-                    val rp = hargaText.replace(",", ".").toDoubleOrNull() ?: 0.0
+                    val rpBeli = hargaBeliText.replace(",", ".").toDoubleOrNull() ?: 0.0
+                    val rpJual = hargaJualText.replace(",", ".").toDoubleOrNull() ?: 0.0
                     if (cleanKode.isBlank()) {
                         errorText = "Kode Log wajib diisi."
                     } else if (p <= 0.0 || d <= 0.0) {
                         errorText = "Panjang dan Diameter wajib bernilai positif."
                     } else {
-                        onConfirm(cleanKode, selectedTipe, p, d, rp)
+                        onConfirm(cleanKode, selectedTipe, p, d, rpBeli, rpJual)
                     }
                 },
                 modifier = Modifier.testTag("confirm_add_log_button")

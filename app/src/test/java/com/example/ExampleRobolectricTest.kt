@@ -30,6 +30,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.local.GalaranItemEntity
 import com.example.data.local.GalaranPaletEntity
+import com.example.data.local.KayuHargaEntity
 import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
 import com.example.data.local.MdfTebalEntity
@@ -2871,26 +2872,372 @@ class ExampleRobolectricTest {
 
     @Test
     fun teliFormViewModel_addLogItem_usesCustomKodeLogOrFallsBackToAutoSequence() = runBlocking {
-        val vm = TeliFormViewModel(ApplicationProvider.getApplicationContext())
-        vm.initializeForm(notaLocalId = 0L, initialKayu = "Bayur", fallbackAdminName = "Fico")
-        delay(200)
-
-        vm.addLogItem(
-            kayu = "Bayur",
-            tipeLog = "A5",
-            panjang = 200.0,
-            diameter = 35.0,
-            customRpBeli = 250000.0,
-            customKodeLog = "Y7984"
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        val appDb = AppDatabase.getInstance(appContext)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            appDb.clearAllTables()
+        }
+        appDb.sessionDao().upsertConfig(
+            SessionAndConfigEntity(
+                useCustomServer = true,
+                customServerHost = "127.0.0.1",
+                customServerPort = 65432
+            )
         )
-        delay(250)
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = true,
+            customHost = "127.0.0.1",
+            customPort = 65432
+        )
+        try {
+            val vm = TeliFormViewModel(ApplicationProvider.getApplicationContext())
+            vm.initializeForm(notaLocalId = 0L, initialKayu = "Bayur", fallbackAdminName = "Fico")
+            var waited = 0L
+            while (vm.uiState.value.isLoading && waited < 5000L) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                delay(20)
+                waited += 20
+            }
 
-        val logsAfterCustom = vm.uiState.value.logs
-        assertEquals(1, logsAfterCustom.size)
-        assertEquals("Y7984", logsAfterCustom.first().kodeLog)
-        assertEquals(200.0, logsAfterCustom.first().panjang, 0.01)
-        assertEquals(35.0, logsAfterCustom.first().diameter, 0.01)
-        assertEquals(AppHelpers.calculateCbmLog(200.0, 35.0), logsAfterCustom.first().cbmLog, 0.001)
+            vm.addLogItem(
+                kayu = "Bayur",
+                tipeLog = "A5",
+                panjang = 200.0,
+                diameter = 35.0,
+                customRpBeli = 250000.0,
+                customKodeLog = "Y7984",
+                customRpJual = 300000.0
+            )
+            waited = 0L
+            while (vm.uiState.value.logs.isEmpty() && waited < 5000L) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                delay(20)
+                waited += 20
+            }
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            val logsAfterCustom = vm.uiState.value.logs
+            assertEquals(1, logsAfterCustom.size)
+            assertEquals("Y7984", logsAfterCustom.first().kodeLog)
+            assertEquals(200.0, logsAfterCustom.first().panjang, 0.01)
+            assertEquals(35.0, logsAfterCustom.first().diameter, 0.01)
+            assertEquals(AppHelpers.calculateCbmLog(200.0, 35.0), logsAfterCustom.first().cbmLog, 0.001)
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                appDb.clearAllTables()
+            }
+            DatabaseHelpers.updateActiveServerConfig(
+                useCustomServer = false,
+                customHost = DatabaseHelpers.DEFAULT_LOCAL_PC_HOST,
+                customPort = DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
+            )
+        }
+    }
+
+    @Test
+    fun appDatabase_migration12To13_addsRpJualAndKayuHargaTable() {
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(null)
+                .callback(object : SupportSQLiteOpenHelper.Callback(12) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE kayu_masuk (
+                                localId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                                serverId INTEGER,
+                                kodeNota TEXT NOT NULL,
+                                tgl TEXT NOT NULL,
+                                weekNumber INTEGER NOT NULL,
+                                hariLabel TEXT NOT NULL,
+                                wulanLabel TEXT NOT NULL,
+                                idSup INTEGER NOT NULL,
+                                namaSup TEXT NOT NULL,
+                                kodeSup3Digit TEXT NOT NULL,
+                                lokasi TEXT NOT NULL,
+                                gudang TEXT NOT NULL,
+                                asal TEXT NOT NULL,
+                                adminTeli TEXT NOT NULL,
+                                jmlPcs INTEGER NOT NULL,
+                                totalCbm REAL NOT NULL,
+                                totalRp REAL NOT NULL,
+                                syncStatus TEXT NOT NULL,
+                                lastSyncError TEXT,
+                                updatedAtMs INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            CREATE TABLE kayu_log (
+                                localId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                                serverId INTEGER,
+                                notaLocalId INTEGER NOT NULL,
+                                idMasukServer INTEGER,
+                                kodeLog TEXT NOT NULL,
+                                nomerBarcode TEXT NOT NULL,
+                                kayu TEXT NOT NULL,
+                                tipeLog TEXT NOT NULL,
+                                panjang REAL NOT NULL,
+                                diameter REAL NOT NULL,
+                                cbmLog REAL NOT NULL,
+                                rpBeli REAL NOT NULL,
+                                syncStatus TEXT NOT NULL,
+                                uidMatitem TEXT NOT NULL DEFAULT '',
+                                fcode TEXT NOT NULL DEFAULT '',
+                                kode TEXT NOT NULL DEFAULT '',
+                                keterangan TEXT NOT NULL DEFAULT '',
+                                FOREIGN KEY(notaLocalId) REFERENCES kayu_masuk(localId) ON DELETE CASCADE
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            INSERT INTO kayu_masuk (
+                                localId, serverId, kodeNota, tgl, weekNumber, hariLabel, wulanLabel,
+                                idSup, namaSup, kodeSup3Digit, lokasi, gudang, asal, adminTeli,
+                                jmlPcs, totalCbm, totalRp, syncStatus, lastSyncError, updatedAtMs
+                            ) VALUES (
+                                1, NULL, 'TJ26095-0001', '2026-12-16', 51, '16/12 Rabu', 'Desember 2026',
+                                95, 'Rizka 095', '095', 'KECAPI', 'KECAPI', 'Jepara', 'Fico',
+                                1, 0.192, 384000.0, 'READY_TO_SYNC', NULL, 1000
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            INSERT INTO kayu_log (
+                                localId, serverId, notaLocalId, idMasukServer, kodeLog, nomerBarcode,
+                                kayu, tipeLog, panjang, diameter, cbmLog, rpBeli, syncStatus
+                            ) VALUES (
+                                10, NULL, 1, NULL, 'J0001', '2500000000100',
+                                'Jati', 'A3', 200.0, 35.0, 0.192, 384000.0, 'READY_TO_SYNC'
+                            )
+                            """.trimIndent()
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        helper.use {
+            val sqlDb = it.writableDatabase
+            AppDatabase.MIGRATION_12_13.migrate(sqlDb)
+
+            sqlDb.query("SELECT rpBeli, rpJual FROM kayu_log WHERE localId = 10").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(384000.0, cursor.getDouble(0), 0.1)
+                assertEquals(0.0, cursor.getDouble(1), 0.1)
+            }
+
+            sqlDb.execSQL(
+                "INSERT INTO kayu_harga (kayu, tipe, hargaBeli, hargaJual) VALUES ('Jati', 'A3', 2000000.0, 2600000.0)"
+            )
+            sqlDb.query("SELECT hargaBeli, hargaJual FROM kayu_harga WHERE kayu = 'Jati' AND tipe = 'A3'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(2_000_000.0, cursor.getDouble(0), 0.1)
+                assertEquals(2_600_000.0, cursor.getDouble(1), 0.1)
+            }
+        }
+    }
+
+    @Test
+    fun kayuHarga_lookupAndAddLog_computesRpBeliAndRpJualFromCbmTimesMasterRate() = runBlocking {
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        val appDb = AppDatabase.getInstance(appContext)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            appDb.clearAllTables()
+        }
+        val offlineConfig = SessionAndConfigEntity(
+            useCustomServer = true,
+            customServerHost = "127.0.0.1",
+            customServerPort = 65432
+        )
+        db.sessionDao().upsertConfig(offlineConfig)
+        appDb.sessionDao().upsertConfig(offlineConfig)
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = true,
+            customHost = "127.0.0.1",
+            customPort = 65432
+        )
+        try {
+            val repo = AppRepository(
+                context = context,
+                sessionDao = db.sessionDao(),
+                supplierDao = db.supplierDao(),
+                timberDao = db.timberDao(),
+                penerimaanDao = db.penerimaanDao(),
+                penjualanDao = db.penjualanDao(),
+                galaranDao = db.galaranDao(),
+                papanDao = db.papanDao(),
+                mdfTebalDao = db.mdfTebalDao(),
+                ovenDao = db.ovenDao()
+            )
+            db.timberDao().upsertKayuHarga(
+                KayuHargaEntity(
+                    kayu = "Jati",
+                    tipe = "A3",
+                    hargaBeli = 2_000_000.0,
+                    hargaJual = 2_600_000.0
+                )
+            )
+            val rate = repo.lookupKayuHarga("Jati", "A3")
+            assertEquals(2_000_000.0, rate.hargaBeli, 0.1)
+            assertEquals(2_600_000.0, rate.hargaJual, 0.1)
+
+            val cbm = AppHelpers.calculateCbmLog(200.0, 35.0) // 0.192
+            assertEquals(384_000.0, AppHelpers.calculateHargaFromCbm(cbm, rate.hargaBeli), 0.1)
+            assertEquals(499_200.0, AppHelpers.calculateHargaFromCbm(cbm, rate.hargaJual), 0.1)
+
+            appDb.timberDao().upsertKayuHarga(
+                KayuHargaEntity(
+                    kayu = "Jati",
+                    tipe = "A3",
+                    hargaBeli = 2_000_000.0,
+                    hargaJual = 2_600_000.0
+                )
+            )
+
+            val vm = TeliFormViewModel(ApplicationProvider.getApplicationContext())
+            vm.initializeForm(notaLocalId = 0L, initialKayu = "Jati", fallbackAdminName = "Fico")
+            var waited = 0L
+            while (vm.uiState.value.isLoading && waited < 5000L) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                delay(20)
+                waited += 20
+            }
+
+            vm.addLogItem(
+                kayu = "Jati",
+                tipeLog = "A3",
+                panjang = 200.0,
+                diameter = 35.0,
+                customRpBeli = null,
+                customKodeLog = "J0101",
+                customRpJual = null
+            )
+            waited = 0L
+            while (vm.uiState.value.logs.isEmpty() && waited < 5000L) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                delay(20)
+                waited += 20
+            }
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            assertEquals(1, vm.uiState.value.logs.size)
+            val log = vm.uiState.value.logs.first()
+            assertEquals("J0101", log.kodeLog)
+            assertEquals(0.192, log.cbmLog, 0.001)
+            assertEquals(384_000.0, log.rpBeli, 0.1)
+            assertEquals(499_200.0, log.rpJual, 0.1)
+            assertEquals(384_000.0, vm.uiState.value.nota.totalRp, 0.1)
+
+            repo.clearCachedServerData(db)
+            assertTrue(db.timberDao().getAllKayuHarga().isEmpty())
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                appDb.clearAllTables()
+            }
+            DatabaseHelpers.updateActiveServerConfig(
+                useCustomServer = false,
+                customHost = DatabaseHelpers.DEFAULT_LOCAL_PC_HOST,
+                customPort = DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
+            )
+        }
+    }
+
+    @Test
+    fun addLogDialog_kayuHargaAutoCalculatesRpBeliAndRpJualOnTipeAndDimensionChange() {
+        var capturedRpBeli: Double? = null
+        var capturedRpJual: Double? = null
+
+        composeTestRule.setContent {
+            val uiState = TeliFormUiState(
+                kayuFilter = TimberKayuFilter.JATI,
+                selectedMasterKayu = "Jati",
+                defaultKayu = "Jati",
+                nota = KayuMasukEntity(
+                    kodeNota = "TJ26495-0245",
+                    tgl = "2026-12-16",
+                    weekNumber = 51,
+                    hariLabel = "16/12 Rabu",
+                    wulanLabel = "Desember 2026",
+                    idSup = 95L,
+                    namaSup = "Rizka 495",
+                    kodeSup3Digit = "495",
+                    lokasi = "KECAPI",
+                    gudang = "KECAPI",
+                    asal = "Jepara",
+                    adminTeli = "Fico"
+                )
+            )
+            KayuKaranganyarTheme {
+                TeliFormContent(
+                    uiState = uiState,
+                    session = ActiveUserSession(isLoggedIn = true, nama = "Fico", nik = "001", permPenerimaan = true),
+                    config = SessionAndConfigEntity(),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Lokal PC"
+                    ),
+                    onHomeClick = {},
+                    onLogoutClick = {},
+                    onOpenSupplierPicker = {},
+                    onSelectMasterKayu = {},
+                    onUpdateHeaderFields = { _, _, _, _ -> },
+                    onSaveLocal = {},
+                    onSyncOnline = {},
+                    onDeleteNota = {},
+                    onAddLogItem = { _, _, _, _, _ -> },
+                    onLookupNextKodeLog = { "J0001" },
+                    onLookupHargaRate = { _, tipe ->
+                        when (tipe) {
+                            "A3" -> AppRepository.KayuHargaRate(hargaBeli = 2_000_000.0, hargaJual = 2_600_000.0)
+                            else -> AppRepository.KayuHargaRate(hargaBeli = 1_000_000.0, hargaJual = 1_400_000.0)
+                        }
+                    },
+                    onAddLogItemFull = { _, _, _, _, _, rpBeli, rpJual ->
+                        capturedRpBeli = rpBeli
+                        capturedRpJual = rpJual
+                    },
+                    onRemoveLogItem = {},
+                    onLookupPrice = { _, _ -> 0.0 },
+                    onSearchSuppliers = {},
+                    onLoadMoreSuppliers = {},
+                    onRefreshSuppliers = {},
+                    onSelectSupplier = {},
+                    onClearMessage = {}
+                )
+            }
+        }
+
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("add_log_button"))
+        composeTestRule.onNodeWithTag("add_log_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Default: Jati A5, P=200.00, D=35.00 -> CBM = 0.192 -> rp_beli = 192000, rp_jual = 268800
+        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("192000")
+        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("268800")
+
+        // Ganti Tipe Log ke A3 -> CBM 0.192 * 2_000_000 = 384000, 0.192 * 2_600_000 = 499200
+        composeTestRule.onNodeWithText("A3").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("384000")
+        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("499200")
+
+        // Ganti Panjang P ke 250.00 -> CBM = 0.241 -> 0.241 * 2_000_000 = 482000, 0.241 * 2_600_000 = 626600
+        composeTestRule.onNodeWithTag("add_log_panjang_input").performScrollTo().performTextReplacement("250.00")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("482000")
+        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("626600")
+
+        composeTestRule.onNodeWithTag("confirm_add_log_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(482_000.0, capturedRpBeli ?: 0.0, 0.1)
+        assertEquals(626_600.0, capturedRpJual ?: 0.0, 0.1)
     }
 }
+
 

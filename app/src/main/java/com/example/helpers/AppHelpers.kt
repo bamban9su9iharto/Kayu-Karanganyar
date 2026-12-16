@@ -64,6 +64,14 @@ object AppHelpers {
     }
 
     /**
+     * Menghitung total harga beli / harga jual dari `cbm_log * harga_master_per_m3` (`produksi.kayu_harga`).
+     */
+    fun calculateHargaFromCbm(cbmLog: Double, hargaPerM3: Double): Double {
+        if (cbmLog <= 0.0 || hargaPerM3 <= 0.0) return 0.0
+        return (cbmLog * hargaPerM3 * 100.0).roundToLong() / 100.0
+    }
+
+    /**
      * Memformat angka dengan pemisah ribuan (.) dan koma desimal (,) yang mudah dibedakan pada grid.
      */
     fun formatDecimalId(value: Double, decimals: Int = 3): String {

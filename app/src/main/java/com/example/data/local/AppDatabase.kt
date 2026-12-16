@@ -207,6 +207,27 @@ interface TimberDao {
     @Query("SELECT rpBeli FROM kayu_log l INNER JOIN kayu_masuk m ON l.notaLocalId = m.localId WHERE l.kayu = :kayu AND l.tipeLog = :tipeLog AND m.idSup = :idSup ORDER BY m.tgl DESC, l.localId DESC LIMIT 1")
     suspend fun getLastLocalHarga(kayu: String, tipeLog: String, idSup: Long): Double?
 
+    @Query("SELECT * FROM kayu_harga WHERE LOWER(TRIM(kayu)) = LOWER(TRIM(:kayu)) AND LOWER(TRIM(tipe)) = LOWER(TRIM(:tipe)) LIMIT 1")
+    suspend fun getKayuHarga(kayu: String, tipe: String): KayuHargaEntity?
+
+    @Query("SELECT * FROM kayu_harga ORDER BY kayu ASC, tipe ASC")
+    suspend fun getAllKayuHarga(): List<KayuHargaEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertKayuHarga(item: KayuHargaEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertKayuHargaList(items: List<KayuHargaEntity>)
+
+    @Query("DELETE FROM kayu_harga")
+    suspend fun deleteAllKayuHarga(): Int
+
+    @androidx.room.Transaction
+    suspend fun replaceAllKayuHarga(items: List<KayuHargaEntity>) {
+        deleteAllKayuHarga()
+        if (items.isNotEmpty()) upsertKayuHargaList(items)
+    }
+
     @Query("SELECT DISTINCT TRIM(adminTeli) FROM kayu_masuk WHERE TRIM(adminTeli) <> '' ORDER BY TRIM(adminTeli) ASC")
     suspend fun getDistinctAdminTeli(): List<String>
 }
@@ -663,6 +684,7 @@ interface OvenDao {
         SepekanPeriodEntity::class,
         KayuMasukEntity::class,
         KayuLogEntity::class,
+        KayuHargaEntity::class,
         PenerimaanEntity::class,
         PenerimaanDetailEntity::class,
         MdfTebalEntity::class,
@@ -674,7 +696,7 @@ interface OvenDao {
         OvenMasterEntity::class,
         OvenDetailEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 @TypeConverters(KayuTypeConverters::class)
@@ -699,6 +721,7 @@ abstract class AppDatabase : RoomDatabase() {
         withTransaction {
             timberDao().deleteAllSyncedLogs()
             timberDao().deleteAllSyncedNotas()
+            timberDao().deleteAllKayuHarga()
             penerimaanDao().deleteAllSyncedDetails()
             penerimaanDao().deleteAllSyncedPenerimaan()
             penjualanDao().deleteAllSyncedPenjualan()
@@ -758,6 +781,23 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE kayu_log ADD COLUMN rpJual REAL NOT NULL DEFAULT 0.0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS kayu_harga (
+                        kayu TEXT NOT NULL,
+                        tipe TEXT NOT NULL,
+                        hargaBeli REAL NOT NULL DEFAULT 0.0,
+                        hargaJual REAL NOT NULL DEFAULT 0.0,
+                        PRIMARY KEY(kayu, tipe)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -765,7 +805,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "kayu_karanganyar.db"
                 )
-                    .addMigrations(MIGRATION_11_12)
+                    .addMigrations(MIGRATION_11_12, MIGRATION_12_13)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

@@ -5,6 +5,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.GalaranDao
 import com.example.data.local.GalaranItemEntity
 import com.example.data.local.GalaranPaletEntity
+import com.example.data.local.KayuHargaEntity
 import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
 import com.example.data.local.MdfTebalDao
@@ -398,6 +399,7 @@ class AppRepository(
                    a.kayu,
                    a.tipe_log,
                    a.rp_beli,
+                   a.rp_jual,
                    e.nomer as papat_nomer
             from produksi.kayu_log a
             left outer join produksi.kayu_masuk b on b.id = a.id_masuk
@@ -551,6 +553,7 @@ class AppRepository(
                     diameter = r["D"]?.toDoubleOrNull() ?: 0.0,
                     cbmLog = r["cbm_log"]?.toDoubleOrNull() ?: 0.0,
                     rpBeli = r["rp_beli"]?.toDoubleOrNull() ?: 0.0,
+                    rpJual = r["rp_jual"]?.toDoubleOrNull() ?: 0.0,
                     uidMatitem = serverLogId?.toString().orEmpty(),
                     fcode = AppHelpers.buildKayuLogFcode(fcodeSource),
                     kode = serverLogId?.let { AppHelpers.buildKayuLogKode(it) }.orEmpty(),
@@ -629,6 +632,98 @@ class AppRepository(
         val localMax = timberDao.getMaxKodeLogSeq(initial) ?: 0
         val baseSeq = maxOf(serverSeq ?: 1, localMax + 1) + localPendingOffset
         return AppHelpers.buildKodeLog(kayu, baseSeq)
+    }
+
+    data class KayuHargaRate(
+        val hargaBeli: Double = 0.0,
+        val hargaJual: Double = 0.0
+    )
+
+    /**
+     * Mengunduh seluruh tarif master harga kayu dari `produksi.kayu_harga` ke SQLite lokal
+     * agar perhitungan `cbm_log * harga_beli` dan `cbm_log * harga_jual` selalu siap online maupun offline.
+     */
+    suspend fun refreshKayuHargaFromServer(): Result<Int> {
+        val sql = """
+            select kayu, tipe, harga_beli, harga_jual
+            from produksi.kayu_harga
+            where ifnull(trim(kayu), '') <> '' and ifnull(trim(tipe), '') <> ''
+        """.trimIndent()
+        var res = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql)
+        if (res.isFailure && res.exceptionOrNull()?.message.orEmpty().contains("Unknown column", ignoreCase = true)) {
+            res = DatabaseHelpers.selQry(context, sessionDao, "produksi", "select * from produksi.kayu_harga")
+        }
+        if (res.isFailure) {
+            return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Gagal memuat master kayu_harga."))
+        }
+        val mapped = res.getOrDefault(emptyList()).mapNotNull { row ->
+            val kayuVal = (row["kayu"] ?: row["jenis_kayu"])?.trim().orEmpty()
+            val tipeVal = (row["tipe"] ?: row["tipe_log"])?.trim().orEmpty()
+            if (kayuVal.isBlank() || tipeVal.isBlank()) return@mapNotNull null
+            val beli = (row["harga_beli"] ?: row["rp_beli"] ?: row["harga"])?.toDoubleOrNull() ?: 0.0
+            val jual = (row["harga_jual"] ?: row["rp_jual"])?.toDoubleOrNull() ?: 0.0
+            KayuHargaEntity(
+                kayu = kayuVal,
+                tipe = tipeVal,
+                hargaBeli = beli,
+                hargaJual = jual
+            )
+        }
+        timberDao.replaceAllKayuHarga(mapped)
+        return Result.success(mapped.size)
+    }
+
+    /**
+     * Mengambil harga master per m3 (`harga_beli` & `harga_jual`) dari `produksi.kayu_harga`
+     * berdasarkan filter `kayu` dan `tipe`, dengan fallback ke cache SQLite lokal saat offline.
+     */
+    suspend fun lookupKayuHarga(kayu: String, tipeLog: String): KayuHargaRate {
+        val cleanKayu = kayu.trim()
+        val cleanTipe = tipeLog.trim()
+        if (cleanKayu.isBlank() || cleanTipe.isBlank()) return KayuHargaRate()
+
+        val sql = """
+            select harga_beli, harga_jual
+            from produksi.kayu_harga
+            where kayu = ? and tipe = ?
+            limit 1
+        """.trimIndent()
+        var res = DatabaseHelpers.selQry(
+            context = context,
+            sessionDao = sessionDao,
+            databaseName = "produksi",
+            sql = sql,
+            params = listOf(cleanKayu, cleanTipe)
+        )
+        if (res.isFailure && res.exceptionOrNull()?.message.orEmpty().contains("Unknown column", ignoreCase = true)) {
+            res = DatabaseHelpers.selQry(
+                context = context,
+                sessionDao = sessionDao,
+                databaseName = "produksi",
+                sql = "select * from produksi.kayu_harga where kayu = ? and tipe = ? limit 1",
+                params = listOf(cleanKayu, cleanTipe)
+            )
+        }
+        val remoteRow = res.getOrNull()?.firstOrNull()
+        if (remoteRow != null) {
+            val beli = (remoteRow["harga_beli"] ?: remoteRow["rp_beli"] ?: remoteRow["harga"])?.toDoubleOrNull() ?: 0.0
+            val jual = (remoteRow["harga_jual"] ?: remoteRow["rp_jual"])?.toDoubleOrNull() ?: 0.0
+            timberDao.upsertKayuHarga(
+                KayuHargaEntity(
+                    kayu = cleanKayu,
+                    tipe = cleanTipe,
+                    hargaBeli = beli,
+                    hargaJual = jual
+                )
+            )
+            return KayuHargaRate(hargaBeli = beli, hargaJual = jual)
+        }
+
+        val cached = timberDao.getKayuHarga(cleanKayu, cleanTipe)
+        if (cached != null) {
+            return KayuHargaRate(hargaBeli = cached.hargaBeli, hargaJual = cached.hargaJual)
+        }
+        return KayuHargaRate()
     }
 
     /**
@@ -942,7 +1037,7 @@ class AppRepository(
                     "uid_matitem", "fcode", "kode",
                     "p", "panjang", "d", "diameter", "cbm_log", "cbm", "volum",
                     "id_masuk", "tipe_log", "tipe", "kayu", "jenis_kayu",
-                    "rp_beli", "harga",
+                    "rp_beli", "harga", "rp_jual", "harga_jual",
                     "tgl", "tanggal", "id_sup", "gudang", "lokasi", "asal",
                     "nota", "no_nota", "kode_nota", "admin_teli", "admin", "ket", "keterangan"
                 )
@@ -988,6 +1083,7 @@ class AppRepository(
                                         "tipe_log", "tipe" -> log.tipeLog
                                         "kayu", "jenis_kayu" -> log.kayu
                                         "rp_beli", "harga" -> log.rpBeli
+                                        "rp_jual", "harga_jual" -> log.rpJual
                                         "tgl", "tanggal" -> nota.tgl
                                         "id_sup" -> nota.idSup
                                         "gudang" -> nota.gudang
@@ -1035,6 +1131,7 @@ class AppRepository(
                                     "tipe_log", "tipe" -> log.tipeLog
                                     "kayu", "jenis_kayu" -> log.kayu
                                     "rp_beli", "harga" -> log.rpBeli
+                                    "rp_jual", "harga_jual" -> log.rpJual
                                     "tgl", "tanggal" -> nota.tgl
                                     "id_sup" -> nota.idSup
                                     "gudang" -> nota.gudang
@@ -4383,6 +4480,7 @@ class AppRepository(
         } else {
             timberDao.deleteAllSyncedLogs()
             timberDao.deleteAllSyncedNotas()
+            timberDao.deleteAllKayuHarga()
             penerimaanDao.deleteAllSyncedDetails()
             penerimaanDao.deleteAllSyncedPenerimaan()
             penjualanDao.deleteAllSyncedPenjualan()
@@ -4427,6 +4525,7 @@ class AppRepository(
         if (mdfRes.isFailure) {
             mdfRes.exceptionOrNull()?.message?.let(errors::add)
         }
+        runCatching { refreshKayuHargaFromServer() }
 
         var timberCount = 0
         if (activePeriod != null) {

@@ -136,6 +136,7 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     loadSuppliersInitial()
                     refreshSuppliersList(keepQuery = true)
                     refreshAdminTeliOptions()
+                    viewModelScope.launch { runCatching { repository.refreshKayuHargaFromServer() } }
                     return@launch
                 }
             }
@@ -177,6 +178,7 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
             loadSuppliersInitial()
             refreshSuppliersList(keepQuery = true)
             refreshAdminTeliOptions()
+            viewModelScope.launch { runCatching { repository.refreshKayuHargaFromServer() } }
         }
     }
 
@@ -435,7 +437,8 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
         panjang: Double,
         diameter: Double,
         customRpBeli: Double? = null,
-        customKodeLog: String? = null
+        customKodeLog: String? = null,
+        customRpJual: Double? = null
     ) {
         if (_uiState.value.isLocked) {
             _uiState.update { it.copy(message = "Nota terkunci, detail tidak dapat ditambah.") }
@@ -458,11 +461,13 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     AppHelpers.buildKodeLog(kayu, maxOf(generatedSeq, inMemoryMaxSeq + 1))
                 }
                 val cbm = AppHelpers.calculateCbmLog(panjang, diameter)
-                val rpBeli = customRpBeli ?: repository.lookupHistoricalRpBeli(
-                    kayu = kayu,
-                    tipeLog = tipeLog,
-                    idSup = state.nota.idSup
-                )
+                val hargaRate = if (customRpBeli == null || customRpJual == null) {
+                    repository.lookupKayuHarga(kayu = kayu, tipeLog = tipeLog)
+                } else {
+                    AppRepository.KayuHargaRate()
+                }
+                val rpBeli = customRpBeli ?: AppHelpers.calculateHargaFromCbm(cbm, hargaRate.hargaBeli)
+                val rpJual = customRpJual ?: AppHelpers.calculateHargaFromCbm(cbm, hargaRate.hargaJual)
                 val existingBarcodes = currentLogs.map { it.nomerBarcode }.toSet()
                 var previewIdSeed = (currentLogs.maxOfOrNull { it.localId } ?: 0L) + 1L
                 var barcode = AppHelpers.buildKayuLogNomer(previewIdSeed)
@@ -481,6 +486,7 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     diameter = diameter,
                     cbmLog = cbm,
                     rpBeli = rpBeli,
+                    rpJual = rpJual,
                     fcode = AppHelpers.buildKayuLogFcode(barcode),
                     keterangan = AppHelpers.buildKayuLogKeterangan(
                         namaSupplier = state.nota.namaSup,
@@ -522,11 +528,22 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
         return AppHelpers.buildKodeLog(kayu, maxOf(generatedSeq, inMemoryMaxSeq + 1))
     }
 
-    suspend fun previewNextPrice(kayu: String, tipeLog: String): Double {
-        return repository.lookupHistoricalRpBeli(kayu, tipeLog, _uiState.value.nota.idSup)
+    suspend fun previewKayuHargaRate(kayu: String, tipeLog: String): AppRepository.KayuHargaRate {
+        return repository.lookupKayuHarga(kayu, tipeLog)
     }
 
-    fun updateLogItem(index: Int, tipeLog: String, panjang: Double, diameter: Double, rpBeli: Double) {
+    suspend fun previewNextPrice(kayu: String, tipeLog: String): Double {
+        return repository.lookupKayuHarga(kayu, tipeLog).hargaBeli
+    }
+
+    fun updateLogItem(
+        index: Int,
+        tipeLog: String,
+        panjang: Double,
+        diameter: Double,
+        rpBeli: Double,
+        rpJual: Double? = null
+    ) {
         if (_uiState.value.isLocked) return
         viewModelScope.launch {
             mutationMutex.withLock {
@@ -537,13 +554,19 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                 val old = current[index]
                 val effectiveId = old.serverId ?: old.localId.takeIf { it > 0L }
                 val updatedNomer = effectiveId?.let { AppHelpers.buildKayuLogNomer(it) } ?: old.nomerBarcode
+                val cbm = AppHelpers.calculateCbmLog(panjang, diameter)
+                val resolvedRpJual = rpJual ?: AppHelpers.calculateHargaFromCbm(
+                    cbm,
+                    repository.lookupKayuHarga(old.kayu, tipeLog).hargaJual
+                )
                 current[index] = old.copy(
                     nomerBarcode = updatedNomer,
                     tipeLog = tipeLog,
                     panjang = panjang,
                     diameter = diameter,
-                    cbmLog = AppHelpers.calculateCbmLog(panjang, diameter),
+                    cbmLog = cbm,
                     rpBeli = rpBeli,
+                    rpJual = resolvedRpJual,
                     fcode = old.fcode.ifBlank { AppHelpers.buildKayuLogFcode(updatedNomer) },
                     keterangan = AppHelpers.buildKayuLogKeterangan(
                         namaSupplier = state.nota.namaSup,
