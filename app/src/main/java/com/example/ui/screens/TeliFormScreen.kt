@@ -236,6 +236,7 @@ fun TeliFormScreen(
         onRemoveLogItem = teliViewModel::removeLogItem,
         onLookupPrice = { kayu, tipe -> teliViewModel.previewNextPrice(kayu, tipe) },
         onLookupHargaRate = { kayu, tipe -> teliViewModel.previewKayuHargaRate(kayu, tipe) },
+        onLookupCbm = { p, d -> teliViewModel.previewKayuCbm(p, d) },
         onLookupNextKodeLog = { kayu -> teliViewModel.previewNextKodeLog(kayu) },
         onSearchSuppliers = teliViewModel::searchSuppliers,
         onLoadMoreSuppliers = teliViewModel::loadMoreSuppliers,
@@ -273,6 +274,12 @@ internal fun TeliFormContent(
     onAddLogItemWithKode: ((kayu: String, kodeLog: String, tipe: String, p: Double, d: Double, rp: Double) -> Unit)? = null,
     onLookupHargaRate: suspend (kayu: String, tipe: String) -> AppRepository.KayuHargaRate = { kayu, tipe ->
         AppRepository.KayuHargaRate(hargaBeli = onLookupPrice(kayu, tipe), hargaJual = 0.0)
+    },
+    onLookupCbm: suspend (panjang: Double, diameter: Double) -> AppRepository.KayuCbmLookupResult = { p, d ->
+        AppRepository.KayuCbmLookupResult(
+            cbm = AppHelpers.calculateCbmLog(p, d),
+            fromMasterTable = false
+        )
     },
     onAddLogItemFull: ((kayu: String, kodeLog: String, tipe: String, p: Double, d: Double, rpBeli: Double, rpJual: Double) -> Unit)? = null
 ) {
@@ -448,6 +455,7 @@ internal fun TeliFormContent(
             kayu = targetKayu,
             onLookupNextKodeLog = { onLookupNextKodeLog(targetKayu) },
             onLookupHargaRate = { tipe -> onLookupHargaRate(targetKayu, tipe) },
+            onLookupCbm = { p, d -> onLookupCbm(p, d) },
             onConfirm = { kodeLog, tipe, p, d, rpBeli, rpJual ->
                 when {
                     onAddLogItemFull != null -> onAddLogItemFull(targetKayu, kodeLog, tipe, p, d, rpBeli, rpJual)
@@ -1020,7 +1028,7 @@ private fun TeliLogRowCard(
                 )
             }
             Text(
-                text = "P: ${AppHelpers.formatDecimalId(log.panjang, 2)} | D: ${AppHelpers.formatDecimalId(log.diameter, 2)} | CBM: ${AppHelpers.formatDecimalId(log.cbmLog, 3)}",
+                text = "P: ${AppHelpers.formatDecimalId(log.panjang, 2)} | D: ${AppHelpers.formatDecimalId(log.diameter, 2)} | CBM: ${AppHelpers.formatCbmId(log.cbmLog)}",
                 style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
                 color = MaterialTheme.colorScheme.primary
             )
@@ -1301,6 +1309,7 @@ private fun AddLogDialog(
     kayu: String,
     onLookupNextKodeLog: suspend () -> String,
     onLookupHargaRate: suspend (String) -> AppRepository.KayuHargaRate,
+    onLookupCbm: suspend (panjang: Double, diameter: Double) -> AppRepository.KayuCbmLookupResult,
     onConfirm: (kodeLog: String, tipeLog: String, p: Double, d: Double, rpBeli: Double, rpJual: Double) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1349,7 +1358,29 @@ private fun AddLogDialog(
 
     val pVal = panjangText.replace(",", ".").toDoubleOrNull() ?: 0.0
     val dVal = diameterText.replace(",", ".").toDoubleOrNull() ?: 0.0
-    val previewCbm = AppHelpers.calculateCbmLog(pVal, dVal)
+    val fallbackCbm = AppHelpers.calculateCbmLog(pVal, dVal)
+    var masterLookupCbm by remember(pVal, dVal) { mutableStateOf<Double?>(null) }
+    var cbmFromMasterTable by remember(pVal, dVal) { mutableStateOf(false) }
+
+    LaunchedEffect(pVal, dVal) {
+        if (pVal > 0.0 && dVal > 0.0) {
+            val lookupRes = runCatching { onLookupCbm(pVal, dVal) }.getOrNull()
+            if (lookupRes != null && lookupRes.cbm > 0.0) {
+                masterLookupCbm = lookupRes.cbm
+                cbmFromMasterTable = lookupRes.fromMasterTable
+            } else {
+                masterLookupCbm = null
+                cbmFromMasterTable = false
+            }
+        } else {
+            masterLookupCbm = null
+            cbmFromMasterTable = false
+        }
+    }
+
+    val previewCbm = (masterLookupCbm?.takeIf { it > 0.0 } ?: fallbackCbm).let { candidate ->
+        if (pVal > 0.0 && dVal > 0.0 && candidate <= 0.0) AppHelpers.calculateCbmLog(pVal, dVal) else candidate
+    }
 
     LaunchedEffect(previewCbm, unitHargaBeli, unitHargaJual, selectedTipe, kayu) {
         if (!manualRpBeliOverride) {
@@ -1459,10 +1490,23 @@ private fun AddLogDialog(
                         .testTag("add_log_diameter_input")
                 )
                 Text(
-                    text = "Estimasi CBM: ${AppHelpers.formatDecimalId(previewCbm, 3)} m³",
+                    text = "Estimasi CBM: ${AppHelpers.formatCbmId(previewCbm)} m³",
                     style = TabularNumberStyle.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("add_log_cbm_preview")
                 )
+                if (previewCbm > 0.0) {
+                    Text(
+                        text = if (cbmFromMasterTable) {
+                            "Sumber CBM: Master produksi.kayu_cbm (D=${AppHelpers.formatDecimalId(dVal, 2)}, P=${AppHelpers.formatDecimalId(pVal, 2)})"
+                        } else {
+                            "Sumber CBM: Rumus D × D × P / 200.000"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("add_log_cbm_source_info")
+                    )
+                }
                 if (unitHargaBeli > 0.0 || unitHargaJual > 0.0) {
                     Text(
                         text = "Master kayu_harga ($kayu • $selectedTipe): Beli ${AppHelpers.formatRupiahId(unitHargaBeli)}/m³ • Jual ${AppHelpers.formatRupiahId(unitHargaJual)}/m³",
@@ -1514,6 +1558,8 @@ private fun AddLogDialog(
                         errorText = "Kode Log wajib diisi."
                     } else if (p <= 0.0 || d <= 0.0) {
                         errorText = "Panjang dan Diameter wajib bernilai positif."
+                    } else if (previewCbm <= 0.0) {
+                        errorText = "Nilai CBM tidak valid (tidak boleh 0)."
                     } else {
                         onConfirm(cleanKode, selectedTipe, p, d, rpBeli, rpJual)
                     }

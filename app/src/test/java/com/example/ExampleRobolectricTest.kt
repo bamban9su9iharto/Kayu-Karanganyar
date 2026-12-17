@@ -30,6 +30,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.local.GalaranItemEntity
 import com.example.data.local.GalaranPaletEntity
+import com.example.data.local.KayuCbmEntity
 import com.example.data.local.KayuHargaEntity
 import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
@@ -2866,8 +2867,8 @@ class ExampleRobolectricTest {
         assertEquals(200.0, capturedPanjang ?: 0.0, 0.01)
         assertEquals(35.0, capturedDiameter ?: 0.0, 0.01)
         composeTestRule.onNode(hasScrollToNodeAction())
-            .performScrollToNode(hasText("P: 200,00 | D: 35,00 | CBM: 0,192"))
-        composeTestRule.onNodeWithText("P: 200,00 | D: 35,00 | CBM: 0,192").assertIsDisplayed()
+            .performScrollToNode(hasText("P: 200,00 | D: 35,00 | CBM: 1,225"))
+        composeTestRule.onNodeWithText("P: 200,00 | D: 35,00 | CBM: 1,225").assertIsDisplayed()
     }
 
     @Test
@@ -3086,9 +3087,10 @@ class ExampleRobolectricTest {
             assertEquals(2_000_000.0, rate.hargaBeli, 0.1)
             assertEquals(2_600_000.0, rate.hargaJual, 0.1)
 
-            val cbm = AppHelpers.calculateCbmLog(200.0, 35.0) // 0.192
-            assertEquals(384_000.0, AppHelpers.calculateHargaFromCbm(cbm, rate.hargaBeli), 0.1)
-            assertEquals(499_200.0, AppHelpers.calculateHargaFromCbm(cbm, rate.hargaJual), 0.1)
+            val cbm = AppHelpers.calculateCbmLog(200.0, 35.0) // 1.225 (35*35*200/200000)
+            assertEquals(1.225, cbm, 0.0001)
+            assertEquals(2_450_000.0, AppHelpers.calculateHargaFromCbm(cbm, rate.hargaBeli), 0.1)
+            assertEquals(3_185_000.0, AppHelpers.calculateHargaFromCbm(cbm, rate.hargaJual), 0.1)
 
             appDb.timberDao().upsertKayuHarga(
                 KayuHargaEntity(
@@ -3128,10 +3130,10 @@ class ExampleRobolectricTest {
             assertEquals(1, vm.uiState.value.logs.size)
             val log = vm.uiState.value.logs.first()
             assertEquals("J0101", log.kodeLog)
-            assertEquals(0.192, log.cbmLog, 0.001)
-            assertEquals(384_000.0, log.rpBeli, 0.1)
-            assertEquals(499_200.0, log.rpJual, 0.1)
-            assertEquals(384_000.0, vm.uiState.value.nota.totalRp, 0.1)
+            assertEquals(1.225, log.cbmLog, 0.0001)
+            assertEquals(2_450_000.0, log.rpBeli, 0.1)
+            assertEquals(3_185_000.0, log.rpJual, 0.1)
+            assertEquals(2_450_000.0, vm.uiState.value.nota.totalRp, 0.1)
 
             repo.clearCachedServerData(db)
             assertTrue(db.timberDao().getAllKayuHarga().isEmpty())
@@ -3217,26 +3219,261 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("add_log_button").performClick()
         composeTestRule.waitForIdle()
 
-        // Default: Jati A5, P=200.00, D=35.00 -> CBM = 0.192 -> rp_beli = 192000, rp_jual = 268800
-        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("192000")
-        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("268800")
+        // Default: Jati A5, P=200.00, D=35.00 -> CBM = 1.225 -> rp_beli = 1225000, rp_jual = 1715000
+        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("1225000")
+        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("1715000")
 
-        // Ganti Tipe Log ke A3 -> CBM 0.192 * 2_000_000 = 384000, 0.192 * 2_600_000 = 499200
+        // Ganti Tipe Log ke A3 -> CBM 1.225 * 2_000_000 = 2450000, 1.225 * 2_600_000 = 3185000
         composeTestRule.onNodeWithText("A3").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("384000")
-        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("499200")
+        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("2450000")
+        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("3185000")
 
-        // Ganti Panjang P ke 250.00 -> CBM = 0.241 -> 0.241 * 2_000_000 = 482000, 0.241 * 2_600_000 = 626600
+        // Ganti Panjang P ke 250.00 -> CBM = 1.5313 -> 1.5313 * 2_000_000 = 3062600, 1.5313 * 2_600_000 = 3981380
         composeTestRule.onNodeWithTag("add_log_panjang_input").performScrollTo().performTextReplacement("250.00")
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("482000")
-        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("626600")
+        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("3062600")
+        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("3981380")
 
         composeTestRule.onNodeWithTag("confirm_add_log_button").performClick()
         composeTestRule.waitForIdle()
-        assertEquals(482_000.0, capturedRpBeli ?: 0.0, 0.1)
-        assertEquals(626_600.0, capturedRpJual ?: 0.0, 0.1)
+        assertEquals(3_062_600.0, capturedRpBeli ?: 0.0, 0.1)
+        assertEquals(3_981_380.0, capturedRpJual ?: 0.0, 0.1)
+    }
+
+    @Test
+    fun appDatabase_migration13To14_createsKayuCbmTable() {
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(null)
+                .callback(object : SupportSQLiteOpenHelper.Callback(13) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE kayu_harga (
+                                kayu TEXT NOT NULL,
+                                tipe TEXT NOT NULL,
+                                hargaBeli REAL NOT NULL DEFAULT 0.0,
+                                hargaJual REAL NOT NULL DEFAULT 0.0,
+                                PRIMARY KEY(kayu, tipe)
+                            )
+                            """.trimIndent()
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        helper.use {
+            val sqlDb = it.writableDatabase
+            AppDatabase.MIGRATION_13_14.migrate(sqlDb)
+            sqlDb.execSQL("INSERT INTO kayu_cbm (d, p, cbm) VALUES (35.0, 200.0, 0.192)")
+            sqlDb.query("SELECT cbm FROM kayu_cbm WHERE d = 35.0 AND p = 200.0").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(0.192, cursor.getDouble(0), 0.0001)
+            }
+        }
+    }
+
+    @Test
+    fun kayuCbm_masterLookupOverridesFormulaAndFallsBackWhenMissing() = runBlocking {
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        val appDb = AppDatabase.getInstance(appContext)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            appDb.clearAllTables()
+        }
+        val offlineConfig = SessionAndConfigEntity(
+            useCustomServer = true,
+            customServerHost = "127.0.0.1",
+            customServerPort = 65432
+        )
+        db.sessionDao().upsertConfig(offlineConfig)
+        appDb.sessionDao().upsertConfig(offlineConfig)
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = true,
+            customHost = "127.0.0.1",
+            customPort = 65432
+        )
+        try {
+            val repo = AppRepository(
+                context = context,
+                sessionDao = db.sessionDao(),
+                supplierDao = db.supplierDao(),
+                timberDao = db.timberDao(),
+                penerimaanDao = db.penerimaanDao(),
+                penjualanDao = db.penjualanDao(),
+                galaranDao = db.galaranDao(),
+                papanDao = db.papanDao(),
+                mdfTebalDao = db.mdfTebalDao(),
+                ovenDao = db.ovenDao()
+            )
+            db.timberDao().upsertKayuCbm(KayuCbmEntity(d = 35.0, p = 200.0, cbm = 0.215))
+
+            // 1. Jika (d, p) ada di kayu_cbm -> ambil dari kayu_cbm
+            val masterHit = repo.lookupKayuCbm(panjang = 200.0, diameter = 35.0)
+            assertTrue(masterHit.fromMasterTable)
+            assertEquals(0.215, masterHit.cbm, 0.0001)
+
+            // 2. Jika (d, p) tidak ada di kayu_cbm -> fallback rumus d * d * p / 200000 (never 0)
+            val fallbackHit = repo.lookupKayuCbm(panjang = 210.0, diameter = 36.0)
+            assertFalse(fallbackHit.fromMasterTable)
+            assertEquals(1.3608, fallbackHit.cbm, 0.0001)
+
+            // 3. ViewModel addLogItem menggunakan cbm dari kayu_cbm untuk perkalian rp_beli & rp_jual
+            appDb.timberDao().upsertKayuCbm(KayuCbmEntity(d = 35.0, p = 200.0, cbm = 0.215))
+            appDb.timberDao().upsertKayuHarga(
+                KayuHargaEntity(
+                    kayu = "Jati",
+                    tipe = "A3",
+                    hargaBeli = 2_000_000.0,
+                    hargaJual = 2_500_000.0
+                )
+            )
+
+            val vm = TeliFormViewModel(ApplicationProvider.getApplicationContext())
+            vm.initializeForm(notaLocalId = 0L, initialKayu = "Jati", fallbackAdminName = "Fico")
+            var waited = 0L
+            while (vm.uiState.value.isLoading && waited < 5000L) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                delay(20)
+                waited += 20
+            }
+
+            vm.addLogItem(
+                kayu = "Jati",
+                tipeLog = "A3",
+                panjang = 200.0,
+                diameter = 35.0,
+                customRpBeli = null,
+                customKodeLog = "J0202",
+                customRpJual = null
+            )
+            waited = 0L
+            while (vm.uiState.value.logs.isEmpty() && waited < 5000L) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                delay(20)
+                waited += 20
+            }
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            assertEquals(1, vm.uiState.value.logs.size)
+            val savedLog = vm.uiState.value.logs.first()
+            assertEquals(0.215, savedLog.cbmLog, 0.0001)
+            assertEquals(430_000.0, savedLog.rpBeli, 0.1)
+            assertEquals(537_500.0, savedLog.rpJual, 0.1)
+
+            repo.clearCachedServerData(db)
+            assertTrue(db.timberDao().getAllKayuCbm().isEmpty())
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                appDb.clearAllTables()
+            }
+            DatabaseHelpers.updateActiveServerConfig(
+                useCustomServer = false,
+                customHost = DatabaseHelpers.DEFAULT_LOCAL_PC_HOST,
+                customPort = DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
+            )
+        }
+    }
+
+    @Test
+    fun addLogDialog_usesKayuCbmLookupForHargaCalculationAndFallbackWhenAbsent() {
+        var capturedRpBeli: Double? = null
+        var capturedRpJual: Double? = null
+
+        composeTestRule.setContent {
+            val uiState = TeliFormUiState(
+                kayuFilter = TimberKayuFilter.JATI,
+                selectedMasterKayu = "Jati",
+                defaultKayu = "Jati",
+                nota = KayuMasukEntity(
+                    kodeNota = "TJ26495-0245",
+                    tgl = "2026-12-16",
+                    weekNumber = 51,
+                    hariLabel = "16/12 Rabu",
+                    wulanLabel = "Desember 2026",
+                    idSup = 95L,
+                    namaSup = "Rizka 495",
+                    kodeSup3Digit = "495",
+                    lokasi = "KECAPI",
+                    gudang = "KECAPI",
+                    asal = "Jepara",
+                    adminTeli = "Fico"
+                )
+            )
+            KayuKaranganyarTheme {
+                TeliFormContent(
+                    uiState = uiState,
+                    session = ActiveUserSession(isLoggedIn = true, nama = "Fico", nik = "001", permPenerimaan = true),
+                    config = SessionAndConfigEntity(),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Lokal PC"
+                    ),
+                    onHomeClick = {},
+                    onLogoutClick = {},
+                    onOpenSupplierPicker = {},
+                    onSelectMasterKayu = {},
+                    onUpdateHeaderFields = { _, _, _, _ -> },
+                    onSaveLocal = {},
+                    onSyncOnline = {},
+                    onDeleteNota = {},
+                    onAddLogItem = { _, _, _, _, _ -> },
+                    onLookupNextKodeLog = { "J0001" },
+                    onLookupHargaRate = { _, _ ->
+                        AppRepository.KayuHargaRate(hargaBeli = 2_000_000.0, hargaJual = 3_000_000.0)
+                    },
+                    onLookupCbm = { p, d ->
+                        if (p == 200.0 && d == 35.0) {
+                            AppRepository.KayuCbmLookupResult(cbm = 0.250, fromMasterTable = true)
+                        } else {
+                            AppRepository.KayuCbmLookupResult(
+                                cbm = AppHelpers.calculateCbmLog(p, d),
+                                fromMasterTable = false
+                            )
+                        }
+                    },
+                    onAddLogItemFull = { _, _, _, _, _, rpBeli, rpJual ->
+                        capturedRpBeli = rpBeli
+                        capturedRpJual = rpJual
+                    },
+                    onRemoveLogItem = {},
+                    onLookupPrice = { _, _ -> 0.0 },
+                    onSearchSuppliers = {},
+                    onLoadMoreSuppliers = {},
+                    onRefreshSuppliers = {},
+                    onSelectSupplier = {},
+                    onClearMessage = {}
+                )
+            }
+        }
+
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("add_log_button"))
+        composeTestRule.onNodeWithTag("add_log_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Hit kayu_cbm (D=35, P=200) -> CBM 0,250 -> beli 500000, jual 750000
+        composeTestRule.onNodeWithTag("add_log_cbm_preview").performScrollTo().assertTextContains("0,250", substring = true)
+        composeTestRule.onNodeWithTag("add_log_cbm_source_info").performScrollTo().assertTextContains("Master produksi.kayu_cbm", substring = true)
+        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("500000")
+        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("750000")
+
+        // Miss di kayu_cbm (D=20, P=100) -> fallback (20*20*100)/200000 = 0,200 -> beli 400000, jual 600000
+        composeTestRule.onNodeWithTag("add_log_panjang_input").performScrollTo().performTextReplacement("100.00")
+        composeTestRule.onNodeWithTag("add_log_diameter_input").performScrollTo().performTextReplacement("20.00")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("add_log_cbm_preview").performScrollTo().assertTextContains("0,200", substring = true)
+        composeTestRule.onNodeWithTag("add_log_cbm_source_info").performScrollTo().assertTextContains("Rumus D × D × P / 200.000", substring = true)
+        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("400000")
+        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("600000")
+
+        composeTestRule.onNodeWithTag("confirm_add_log_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(400_000.0, capturedRpBeli ?: 0.0, 0.1)
+        assertEquals(600_000.0, capturedRpJual ?: 0.0, 0.1)
     }
 }
 

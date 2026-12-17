@@ -5,6 +5,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.GalaranDao
 import com.example.data.local.GalaranItemEntity
 import com.example.data.local.GalaranPaletEntity
+import com.example.data.local.KayuCbmEntity
 import com.example.data.local.KayuHargaEntity
 import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
@@ -724,6 +725,80 @@ class AppRepository(
             return KayuHargaRate(hargaBeli = cached.hargaBeli, hargaJual = cached.hargaJual)
         }
         return KayuHargaRate()
+    }
+
+    data class KayuCbmLookupResult(
+        val cbm: Double = 0.0,
+        val fromMasterTable: Boolean = false
+    )
+
+    /**
+     * Mengunduh tabel referensi kubikasi `produksi.kayu_cbm` ke SQLite lokal agar lookup
+     * `select cbm from produksi.kayu_cbm where d = ? and p = ?` tersedia offline maupun online.
+     */
+    suspend fun refreshKayuCbmFromServer(): Result<Int> {
+        val sql = """
+            select d, p, cbm
+            from produksi.kayu_cbm
+            where cbm > 0
+        """.trimIndent()
+        var res = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql)
+        if (res.isFailure && res.exceptionOrNull()?.message.orEmpty().contains("Unknown column", ignoreCase = true)) {
+            res = DatabaseHelpers.selQry(context, sessionDao, "produksi", "select * from produksi.kayu_cbm")
+        }
+        if (res.isFailure) {
+            return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Gagal memuat master kayu_cbm."))
+        }
+        val mapped = res.getOrDefault(emptyList()).mapNotNull { row ->
+            val dVal = (row["d"] ?: row["D"] ?: row["diameter"])?.toDoubleOrNull() ?: return@mapNotNull null
+            val pVal = (row["p"] ?: row["P"] ?: row["panjang"])?.toDoubleOrNull() ?: return@mapNotNull null
+            val cbmVal = (row["cbm"] ?: row["cbm_log"])?.toDoubleOrNull() ?: return@mapNotNull null
+            if (dVal <= 0.0 || pVal <= 0.0 || cbmVal <= 0.0) return@mapNotNull null
+            KayuCbmEntity(d = dVal, p = pVal, cbm = cbmVal)
+        }
+        timberDao.replaceAllKayuCbm(mapped)
+        return Result.success(mapped.size)
+    }
+
+    /**
+     * Mengambil nilai CBM dari `produksi.kayu_cbm` (`select cbm from produksi.kayu_cbm where d = ? and p = ? limit 1`)
+     * dengan fallback cache SQLite lokal dan rumus cadangan `(D * D * P) / 200000`.
+     * Menjamin nilai CBM > 0 bila P > 0 dan D > 0 agar perkalian harga selalu valid.
+     */
+    suspend fun lookupKayuCbm(panjang: Double, diameter: Double): KayuCbmLookupResult {
+        if (panjang <= 0.0 || diameter <= 0.0) {
+            return KayuCbmLookupResult(cbm = 0.0, fromMasterTable = false)
+        }
+
+        val sql = """
+            select cbm
+            from produksi.kayu_cbm
+            where d = ? and p = ?
+            limit 1
+        """.trimIndent()
+        val res = DatabaseHelpers.selQry(
+            context = context,
+            sessionDao = sessionDao,
+            databaseName = "produksi",
+            sql = sql,
+            params = listOf(diameter, panjang)
+        )
+        val remoteCbm = res.getOrNull()
+            ?.firstOrNull()
+            ?.let { row -> (row["cbm"] ?: row["cbm_log"] ?: row.values.firstOrNull())?.toDoubleOrNull() }
+            ?.takeIf { it > 0.0 }
+        if (remoteCbm != null) {
+            timberDao.upsertKayuCbm(KayuCbmEntity(d = diameter, p = panjang, cbm = remoteCbm))
+            return KayuCbmLookupResult(cbm = remoteCbm, fromMasterTable = true)
+        }
+
+        val cached = timberDao.getKayuCbm(d = diameter, p = panjang)?.cbm?.takeIf { it > 0.0 }
+        if (cached != null) {
+            return KayuCbmLookupResult(cbm = cached, fromMasterTable = true)
+        }
+
+        val fallbackCbm = AppHelpers.calculateCbmLog(panjangM = panjang, diameterCm = diameter)
+        return KayuCbmLookupResult(cbm = fallbackCbm, fromMasterTable = false)
     }
 
     /**
@@ -4481,6 +4556,7 @@ class AppRepository(
             timberDao.deleteAllSyncedLogs()
             timberDao.deleteAllSyncedNotas()
             timberDao.deleteAllKayuHarga()
+            timberDao.deleteAllKayuCbm()
             penerimaanDao.deleteAllSyncedDetails()
             penerimaanDao.deleteAllSyncedPenerimaan()
             penjualanDao.deleteAllSyncedPenjualan()
@@ -4526,6 +4602,7 @@ class AppRepository(
             mdfRes.exceptionOrNull()?.message?.let(errors::add)
         }
         runCatching { refreshKayuHargaFromServer() }
+        runCatching { refreshKayuCbmFromServer() }
 
         var timberCount = 0
         if (activePeriod != null) {

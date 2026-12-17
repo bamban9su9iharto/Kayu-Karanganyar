@@ -137,6 +137,7 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     refreshSuppliersList(keepQuery = true)
                     refreshAdminTeliOptions()
                     viewModelScope.launch { runCatching { repository.refreshKayuHargaFromServer() } }
+                    viewModelScope.launch { runCatching { repository.refreshKayuCbmFromServer() } }
                     return@launch
                 }
             }
@@ -179,6 +180,7 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
             refreshSuppliersList(keepQuery = true)
             refreshAdminTeliOptions()
             viewModelScope.launch { runCatching { repository.refreshKayuHargaFromServer() } }
+            viewModelScope.launch { runCatching { repository.refreshKayuCbmFromServer() } }
         }
     }
 
@@ -460,7 +462,14 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     val generatedSeq = generatedKode.drop(1).toIntOrNull() ?: 1
                     AppHelpers.buildKodeLog(kayu, maxOf(generatedSeq, inMemoryMaxSeq + 1))
                 }
-                val cbm = AppHelpers.calculateCbmLog(panjang, diameter)
+                val cbm = repository.lookupKayuCbm(panjang = panjang, diameter = diameter)
+                    .cbm
+                    .takeIf { it > 0.0 }
+                    ?: AppHelpers.calculateCbmLog(panjang, diameter)
+                if (cbm <= 0.0) {
+                    _uiState.update { it.copy(message = "Nilai CBM tidak valid (0). Periksa panjang dan diameter.") }
+                    return@withLock
+                }
                 val hargaRate = if (customRpBeli == null || customRpJual == null) {
                     repository.lookupKayuHarga(kayu = kayu, tipeLog = tipeLog)
                 } else {
@@ -528,6 +537,10 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
         return AppHelpers.buildKodeLog(kayu, maxOf(generatedSeq, inMemoryMaxSeq + 1))
     }
 
+    suspend fun previewKayuCbm(panjang: Double, diameter: Double): AppRepository.KayuCbmLookupResult {
+        return repository.lookupKayuCbm(panjang, diameter)
+    }
+
     suspend fun previewKayuHargaRate(kayu: String, tipeLog: String): AppRepository.KayuHargaRate {
         return repository.lookupKayuHarga(kayu, tipeLog)
     }
@@ -554,7 +567,14 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                 val old = current[index]
                 val effectiveId = old.serverId ?: old.localId.takeIf { it > 0L }
                 val updatedNomer = effectiveId?.let { AppHelpers.buildKayuLogNomer(it) } ?: old.nomerBarcode
-                val cbm = AppHelpers.calculateCbmLog(panjang, diameter)
+                val cbm = repository.lookupKayuCbm(panjang = panjang, diameter = diameter)
+                    .cbm
+                    .takeIf { it > 0.0 }
+                    ?: AppHelpers.calculateCbmLog(panjang, diameter)
+                if (cbm <= 0.0) {
+                    _uiState.update { it.copy(message = "Nilai CBM tidak valid (0). Periksa panjang dan diameter.") }
+                    return@withLock
+                }
                 val resolvedRpJual = rpJual ?: AppHelpers.calculateHargaFromCbm(
                     cbm,
                     repository.lookupKayuHarga(old.kayu, tipeLog).hargaJual

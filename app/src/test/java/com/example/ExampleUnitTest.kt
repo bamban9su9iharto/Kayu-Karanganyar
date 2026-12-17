@@ -15,10 +15,21 @@ import org.junit.Test
 class ExampleUnitTest {
 
     @Test
-    fun cbmCalculation_matchesPijarSukmaFormula() {
-        // D = 24 cm, P = 260 cm -> 0.7854 * 576 * 260 / 1_000_000 = 0.1176 -> 0.118
+    fun cbmCalculation_matchesFallbackFormulaAndNeverZeroForPositiveDimensions() {
+        // D = 24, P = 260 -> (24 * 24 * 260) / 200_000 = 0.7488
         val cbm = AppHelpers.calculateCbmLog(panjangM = 260.0, diameterCm = 24.0)
-        assertEquals(0.118, cbm, 0.0001)
+        assertEquals(0.7488, cbm, 0.0001)
+
+        // D = 35, P = 200 -> (35 * 35 * 200) / 200_000 = 1.225
+        val defaultCbm = AppHelpers.calculateCbmLog(panjangM = 200.0, diameterCm = 35.0)
+        assertEquals(1.225, defaultCbm, 0.0001)
+
+        // Dimensi kecil positif tidak boleh menghasilkan 0 agar perkalian harga selalu valid
+        val smallCbm = AppHelpers.calculateCbmLog(panjangM = 1.0, diameterCm = 1.0)
+        assertTrue(smallCbm > 0.0)
+
+        assertEquals(0.0, AppHelpers.calculateCbmLog(panjangM = 0.0, diameterCm = 35.0), 0.0001)
+        assertEquals(0.0, AppHelpers.calculateCbmLog(panjangM = 200.0, diameterCm = 0.0), 0.0001)
     }
 
     @Test

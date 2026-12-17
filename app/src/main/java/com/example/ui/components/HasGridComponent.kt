@@ -401,7 +401,7 @@ private fun HasLogZebraRow(
             color = MaterialTheme.colorScheme.onSurface
         )
         Text(
-            text = AppHelpers.formatDecimalId(log.cbmLog, 3),
+            text = AppHelpers.formatCbmId(log.cbmLog),
             modifier = Modifier.weight(0.8f),
             style = TabularNumberStyle.copy(
                 fontWeight = FontWeight.SemiBold,

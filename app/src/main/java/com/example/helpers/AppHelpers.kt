@@ -50,17 +50,25 @@ object AppHelpers {
     val GUDANG_OPTIONS: List<String> = listOf("KARANG ANYAR", "KECAPI")
 
     /**
-     * Rumus resmi volume log PT Pijar Sukma:
-     * cbm_log = round((0.7854 * pow(D, 2) * P) / 1000000, 3)
+     * Rumus cadangan volume log bila kombinasi (D, P) tidak ditemukan di `produksi.kayu_cbm`:
+     * cbm = (D * D * P) / 200000
+     * Menjamin nilai CBM tetap positif (> 0) untuk perkalian harga selama P > 0 dan D > 0.
      *
-     * @param panjangM Panjang kayu dalam satuan sesuai konfigurasi teli (P)
+     * @param panjangM Panjang kayu (P)
      * @param diameterCm Diameter kayu (D)
-     * @return Volume CBM dibulatkan 3 angka di belakang koma
+     * @return Volume CBM valid (> 0 untuk dimensi positif)
      */
     fun calculateCbmLog(panjangM: Double, diameterCm: Double): Double {
         if (panjangM <= 0.0 || diameterCm <= 0.0) return 0.0
-        val raw = (0.7854 * diameterCm.pow(2.0) * panjangM) / 1_000_000.0
-        return (raw * 1000.0).roundToLong() / 1000.0
+        val raw = (diameterCm * diameterCm * panjangM) / 200_000.0
+        val rounded4 = (raw * 10_000.0).roundToLong() / 10_000.0
+        return if (rounded4 > 0.0) rounded4 else raw.coerceAtLeast(0.0001)
+    }
+
+    fun formatCbmId(cbm: Double): String {
+        if (cbm <= 0.0) return formatDecimalId(0.0, 3)
+        val hasFourthDecimal = cbm < 0.001 || kotlin.math.abs((cbm * 1000.0) - (cbm * 1000.0).roundToLong()) > 0.0001
+        return formatDecimalId(cbm, if (hasFourthDecimal) 4 else 3)
     }
 
     /**

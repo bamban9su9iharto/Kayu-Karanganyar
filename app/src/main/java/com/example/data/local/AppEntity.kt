@@ -141,6 +141,19 @@ data class KayuHargaEntity(
 )
 
 /**
+ * Cache tabel master kubikasi kayu per diameter & panjang (produksi.kayu_cbm).
+ */
+@Entity(
+    tableName = "kayu_cbm",
+    primaryKeys = ["d", "p"]
+)
+data class KayuCbmEntity(
+    val d: Double,
+    val p: Double,
+    val cbm: Double
+)
+
+/**
  * Filter tipe kayu log pada layar Daftar Kayu Log (`PenerimaanListScreen`):
  * - `BAYUR`: `kayu = 'Bayur'`
  * - `JATI`: `kayu = 'Jati'`

@@ -228,6 +228,27 @@ interface TimberDao {
         if (items.isNotEmpty()) upsertKayuHargaList(items)
     }
 
+    @Query("SELECT * FROM kayu_cbm WHERE ABS(d - :d) < 0.0001 AND ABS(p - :p) < 0.0001 LIMIT 1")
+    suspend fun getKayuCbm(d: Double, p: Double): KayuCbmEntity?
+
+    @Query("SELECT * FROM kayu_cbm ORDER BY d ASC, p ASC")
+    suspend fun getAllKayuCbm(): List<KayuCbmEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertKayuCbm(item: KayuCbmEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertKayuCbmList(items: List<KayuCbmEntity>)
+
+    @Query("DELETE FROM kayu_cbm")
+    suspend fun deleteAllKayuCbm(): Int
+
+    @androidx.room.Transaction
+    suspend fun replaceAllKayuCbm(items: List<KayuCbmEntity>) {
+        deleteAllKayuCbm()
+        if (items.isNotEmpty()) upsertKayuCbmList(items)
+    }
+
     @Query("SELECT DISTINCT TRIM(adminTeli) FROM kayu_masuk WHERE TRIM(adminTeli) <> '' ORDER BY TRIM(adminTeli) ASC")
     suspend fun getDistinctAdminTeli(): List<String>
 }
@@ -685,6 +706,7 @@ interface OvenDao {
         KayuMasukEntity::class,
         KayuLogEntity::class,
         KayuHargaEntity::class,
+        KayuCbmEntity::class,
         PenerimaanEntity::class,
         PenerimaanDetailEntity::class,
         MdfTebalEntity::class,
@@ -696,7 +718,7 @@ interface OvenDao {
         OvenMasterEntity::class,
         OvenDetailEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 @TypeConverters(KayuTypeConverters::class)
@@ -722,6 +744,7 @@ abstract class AppDatabase : RoomDatabase() {
             timberDao().deleteAllSyncedLogs()
             timberDao().deleteAllSyncedNotas()
             timberDao().deleteAllKayuHarga()
+            timberDao().deleteAllKayuCbm()
             penerimaanDao().deleteAllSyncedDetails()
             penerimaanDao().deleteAllSyncedPenerimaan()
             penjualanDao().deleteAllSyncedPenjualan()
@@ -798,6 +821,21 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS kayu_cbm (
+                        d REAL NOT NULL,
+                        p REAL NOT NULL,
+                        cbm REAL NOT NULL DEFAULT 0.0,
+                        PRIMARY KEY(d, p)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -805,7 +843,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "kayu_karanganyar.db"
                 )
-                    .addMigrations(MIGRATION_11_12, MIGRATION_12_13)
+                    .addMigrations(MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
