@@ -54,6 +54,8 @@ import com.example.data.local.TimberKayuFilter
 import com.example.data.repository.ActiveUserSession
 import com.example.data.repository.AppRepository
 import com.example.data.repository.AuthAndSettingsRepository
+import com.example.data.repository.AvailableKayuLogOption
+import com.example.data.repository.FournisseurBuyerOption
 import com.example.data.repository.GalaranPaletWithItems
 import com.example.data.repository.NotaWithLogs
 import com.example.data.repository.OvenWithDetails
@@ -65,6 +67,7 @@ import com.example.helpers.DatabaseHelpers
 import com.example.ui.components.SepekanPeriodComboBox
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.GalaranListScreen
+import com.example.ui.screens.JualFormContent
 import com.example.ui.screens.OvenListScreen
 import com.example.ui.screens.PENERIMAAN_JENIS_KAYU_LOG
 import com.example.ui.screens.PapanListScreen
@@ -74,6 +77,7 @@ import com.example.ui.screens.TeliFormContent
 import com.example.ui.theme.KayuKaranganyarTheme
 import com.example.ui.viewmodel.ChangePasswordUiState
 import com.example.ui.viewmodel.ConnectionTestUiState
+import com.example.ui.viewmodel.JualFormUiState
 import com.example.ui.viewmodel.TeliFormUiState
 import com.example.ui.viewmodel.TeliFormViewModel
 import com.example.ui.viewmodel.TimberProofUiState
@@ -3967,6 +3971,358 @@ class ExampleRobolectricTest {
         assertEquals(1, delRes.getOrDefault(-1))
         assertNull(dao.getNotaById(draftId))
         assertEquals(0, dao.getLogsForNota(draftId).size)
+    }
+
+    @Test
+    fun penjualanDao_savePenjualanKayuLocalWithDetails_replacesDetailsWithoutOrphans() = runBlocking {
+        val dao = db.penjualanDao()
+        val master = PenjualanEntity(
+            localId = 0L,
+            serverId = null,
+            jenisPenjualan = PenjualanJenis.KAYU.key,
+            kodeDokumen = "BK-26-901",
+            tanggal = "2026-12-20",
+            pembeli = "Edy Purwanto 330",
+            idPeng = 330L,
+            gudang = "KECAPI",
+            tglGraji = "2026-12-20",
+            lokasiGraji = "Kecapi",
+            spesifikasi = "2 Log",
+            jumlah = 0.30,
+            satuan = "m³",
+            nilaiRp = 480_000.0,
+            catatan = "Uji simpan lokal",
+            operatorNama = "Frendy",
+            syncStatus = SyncStatus.READY_TO_SYNC
+        )
+        val initialLogs = listOf(
+            PenjualanKayuLogDetailEntity(
+                localId = 0L,
+                serverId = 9001L,
+                penjualanLocalId = 0L,
+                idJualServer = null,
+                kodeLog = "Z1940",
+                diameter = 33.0,
+                panjang = 150.0,
+                cbmLog = 0.13,
+                tipeLog = "A3",
+                kayu = "STANDART",
+                rpJual = 208_000.0
+            ),
+            PenjualanKayuLogDetailEntity(
+                localId = 0L,
+                serverId = 9002L,
+                penjualanLocalId = 0L,
+                idJualServer = null,
+                kodeLog = "Z1941",
+                diameter = 31.0,
+                panjang = 200.0,
+                cbmLog = 0.17,
+                tipeLog = "A3",
+                kayu = "STANDART",
+                rpJual = 272_000.0
+            )
+        )
+
+        val saved = dao.savePenjualanKayuLocalWithDetails(master, initialLogs)
+        assertTrue(saved.localId > 0L)
+        assertEquals(2, dao.getKayuLogDetailsForMaster(saved.localId).size)
+
+        val updatedSaved = dao.savePenjualanKayuLocalWithDetails(
+            master = saved.copy(jumlah = 0.13, nilaiRp = 208_000.0),
+            logs = listOf(initialLogs.first())
+        )
+        assertEquals(saved.localId, updatedSaved.localId)
+        val remainingLogs = dao.getKayuLogDetailsForMaster(saved.localId)
+        assertEquals(1, remainingLogs.size)
+        assertEquals("Z1940", remainingLogs.first().kodeLog)
+        assertEquals(9001L, remainingLogs.first().serverId)
+    }
+
+    @Test
+    fun jualFormScreen_rendersTopBarPicksBuyerAdminLogAndSyncs() {
+        val buyers = listOf(
+            FournisseurBuyerOption(
+                idPeng = 330L,
+                nama = "Edy Purwanto",
+                displayLabel = "330-Edy Purwanto",
+                usageCount = 5
+            ),
+            FournisseurBuyerOption(
+                idPeng = 410L,
+                nama = "Produksi Mentah",
+                displayLabel = "410-Produksi Mentah",
+                usageCount = 2
+            )
+        )
+        val availableLogs = listOf(
+            AvailableKayuLogOption(
+                id = 9001L,
+                kodeLog = "Z1940",
+                tipeLog = "A3",
+                idJual = 0L,
+                diameter = 33.0,
+                panjang = 150.0,
+                rpJual = 208_000.0,
+                kayu = "STANDART",
+                cbmLog = 0.13
+            )
+        )
+
+        var state by mutableStateOf(
+            JualFormUiState(
+                master = PenjualanEntity(
+                    jenisPenjualan = PenjualanJenis.KAYU.key,
+                    kodeDokumen = "BK-26-274",
+                    tanggal = "2026-12-20",
+                    pembeli = "",
+                    spesifikasi = "0 Log",
+                    jumlah = 0.0,
+                    satuan = "m³",
+                    nilaiRp = 0.0,
+                    tglGraji = "2026-12-20",
+                    gudang = "KARANG ANYAR",
+                    operatorNama = "Afid"
+                ),
+                allBuyers = buyers,
+                adminTeliOptions = listOf("Frendy", "Budi"),
+                availableLogs = availableLogs
+            )
+        )
+        var syncTriggered = false
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                JualFormContent(
+                    uiState = state,
+                    session = ActiveUserSession(
+                        isLoggedIn = true,
+                        nama = "Afid",
+                        nik = "001",
+                        permPenerimaan = true,
+                        permPenjualan = true
+                    ),
+                    config = SessionAndConfigEntity(alamatPerusahaan = "PT Pijar Sukma"),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.WAN_KNOCKED,
+                        detailMessage = "Terhubung"
+                    ),
+                    onHomeClick = {},
+                    onLogoutClick = {},
+                    onOpenBuyerPicker = {},
+                    onSearchBuyers = { q -> state = state.copy(buyerQuery = q) },
+                    onRefreshBuyers = {},
+                    onSelectBuyer = { opt ->
+                        state = state.copy(
+                            master = state.master.copy(idPeng = opt.idPeng, pembeli = opt.nama)
+                        )
+                    },
+                    onSelectFilterKayu = { kayu ->
+                        state = state.copy(selectedFilterKayu = kayu)
+                    },
+                    onUpdateHeaderFields = { kode, tgl, tglGraji, gudang, lokasi, cat ->
+                        state = state.copy(
+                            master = state.master.copy(
+                                kodeDokumen = kode ?: state.master.kodeDokumen,
+                                tanggal = tgl ?: state.master.tanggal,
+                                tglGraji = tglGraji ?: state.master.tglGraji,
+                                gudang = gudang ?: state.master.gudang,
+                                lokasiGraji = lokasi ?: state.master.lokasiGraji,
+                                catatan = cat ?: state.master.catatan
+                            )
+                        )
+                    },
+                    onUpdateAdminTeli = { adm ->
+                        state = state.copy(master = state.master.copy(operatorNama = adm))
+                    },
+                    onRefreshAdminTeli = {},
+                    onOpenAvailableLogPicker = {},
+                    onSearchAvailableLogs = { q -> state = state.copy(availableLogQuery = q) },
+                    onRefreshAvailableLogs = {},
+                    onAddLogOption = { opt ->
+                        state = state.copy(logs = state.logs + opt.toDetailEntity())
+                    },
+                    onRemoveLogItem = { idx ->
+                        val next = state.logs.toMutableList().apply { removeAt(idx) }
+                        state = state.copy(logs = next)
+                    },
+                    onSaveLocal = {},
+                    onSyncOnline = { syncTriggered = true },
+                    onDeleteNota = {},
+                    onClearMessage = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("jual_form_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Nota Baru : Penjualan Kayu Log").assertIsDisplayed()
+
+        // Default jenis kayu adalah BAYUR dan menggantikan Penerima / Gudang
+        assertEquals("BAYUR", state.selectedFilterKayu)
+        composeTestRule.onNodeWithTag("jual_filter_kayu_combobox").performScrollTo().assertTextContains("BAYUR")
+        composeTestRule.onNodeWithTag("jual_filter_kayu_combobox").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("jual_filter_kayu_option_standart").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("STANDART", state.selectedFilterKayu)
+
+        // Pilih pembeli dari akses.fournisseur (Ref-Nama -> id_peng)
+        composeTestRule.onNodeWithTag("jual_pick_buyer_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("jual_buyer_option_330").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        // Isi manual admin_teli
+        composeTestRule.onNodeWithTag("jual_admin_input").performScrollTo().performTextReplacement("Frendy")
+        composeTestRule.waitForIdle()
+
+        // Tambahkan detail log dari produksi.kayu_log where id_jual = 0 & kayu = STANDART
+        composeTestRule.onNodeWithTag("jual_form_scroll_list")
+            .performScrollToNode(hasTestTag("jual_add_log_button"))
+        composeTestRule.onNodeWithText("Tambah Kayu Log (STANDART)").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("jual_add_log_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Filter: id_jual = 0 & kayu = STANDART").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("jual_available_log_9001").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("jual_form_scroll_list")
+            .performScrollToNode(hasTestTag("jual_log_row_0"))
+        composeTestRule.onNodeWithTag("jual_log_row_0").assertIsDisplayed()
+
+        // Kirim & Kunci
+        composeTestRule.onNodeWithTag("jual_form_scroll_list")
+            .performScrollToNode(hasTestTag("jual_sync_lock_button"))
+        composeTestRule.onNodeWithTag("jual_sync_lock_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertTrue(syncTriggered)
+        assertEquals(330L, state.master.idPeng)
+        assertEquals("Edy Purwanto", state.master.pembeli)
+        assertEquals("Frendy", state.master.operatorNama)
+        assertEquals(1, state.logs.size)
+        assertEquals("Z1940", state.logs.first().kodeLog)
+        assertEquals(9001L, state.logs.first().serverId)
+        assertEquals(0.13, state.logs.first().cbmLog, 0.001)
+        assertEquals(208_000.0, state.logs.first().rpJual, 0.01)
+    }
+
+    @Test
+    fun penjualanListScreen_kayuLog_navigatesToJualFormScreenOnAddAndDraftClick() {
+        val period = SepekanPeriodEntity("Desember 2026", "2026-12-01", "2026-12-31", 0)
+        val draft = PenjualanEntity(
+            localId = 42L,
+            jenisPenjualan = PenjualanJenis.KAYU.key,
+            kodeDokumen = "BK-26-300",
+            tanggal = "2026-12-20",
+            pembeli = "Edy Purwanto",
+            idPeng = 330L,
+            gudang = "KECAPI",
+            spesifikasi = "1 Log",
+            jumlah = 0.13,
+            satuan = "m³",
+            nilaiRp = 208_000.0,
+            syncStatus = SyncStatus.LOCAL_DRAFT
+        )
+        var addTriggered = false
+        var openedLocalId = -1L
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                PenjualanListScreen(
+                    jenisPenjualan = PenjualanJenis.KAYU.key,
+                    moduleTitle = "Penjualan Kayu Log",
+                    session = ActiveUserSession(isLoggedIn = true, nama = "Afid", nik = "001", permPenjualan = true),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.WAN_KNOCKED,
+                        detailMessage = "Terhubung"
+                    ),
+                    periods = listOf(period),
+                    selectedPeriod = period,
+                    items = listOf(draft),
+                    isRefreshing = false,
+                    onSelectPeriod = {},
+                    onRefresh = {},
+                    onSyncAllReady = {},
+                    onSaveItem = {},
+                    onLockItem = {},
+                    onDeleteItem = {},
+                    onHomeClick = {},
+                    onLogoutClick = {},
+                    kayuDetailBundles = listOf(PenjualanWithKayuLogs(master = draft, logs = emptyList())),
+                    onAddKayuJual = { addTriggered = true },
+                    onOpenKayuJualForm = { openedLocalId = it }
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("penjualan_add_button").performClick()
+        assertTrue(addTriggered)
+
+        composeTestRule.onNodeWithTag("penjualan_kayu_card_42").performClick()
+        assertEquals(42L, openedLocalId)
+    }
+
+    @Test
+    fun penjualanKayu_codeGenerationUsesGkFor232BkOtherwiseAndLatestAdminTeli() = runBlocking {
+        val dao = db.penjualanDao()
+        dao.upsert(
+            PenjualanEntity(
+                localId = 0L,
+                serverId = 580L,
+                jenisPenjualan = PenjualanJenis.KAYU.key,
+                kodeDokumen = "BK-26-330",
+                tanggal = "2026-12-10",
+                pembeli = "Edy Purwanto",
+                idPeng = 330L,
+                spesifikasi = "1 Log",
+                jumlah = 0.13,
+                satuan = "m³",
+                nilaiRp = 208_000.0,
+                operatorNama = "Budi",
+                syncStatus = SyncStatus.SYNCED_LOCKED
+            )
+        )
+        dao.upsert(
+            PenjualanEntity(
+                localId = 0L,
+                serverId = 588L,
+                jenisPenjualan = PenjualanJenis.KAYU.key,
+                kodeDokumen = "GK-26-335",
+                tanggal = "2026-12-18",
+                pembeli = "Produksi Mentah",
+                idPeng = 232L,
+                spesifikasi = "2 Log",
+                jumlah = 0.30,
+                satuan = "m³",
+                nilaiRp = 480_000.0,
+                operatorNama = "Frendy",
+                syncStatus = SyncStatus.SYNCED_LOCKED
+            )
+        )
+
+        val repo = AppRepository(
+            context = context,
+            sessionDao = db.sessionDao(),
+            supplierDao = db.supplierDao(),
+            timberDao = db.timberDao(),
+            penerimaanDao = db.penerimaanDao(),
+            penjualanDao = dao,
+            galaranDao = db.galaranDao(),
+            papanDao = db.papanDao(),
+            mdfTebalDao = db.mdfTebalDao()
+        )
+
+        assertEquals("Frendy", dao.getLatestOperatorByJenis(PenjualanJenis.KAYU.key))
+        assertTrue(repo.fetchLatestPenjualanAdminTeli().isNotBlank())
+        val gkCode = repo.generateNextPenjualanKayuCode("2026-12-21", idPeng = 232L)
+        val bkCode = repo.generateNextPenjualanKayuCode("2026-12-21", idPeng = 330L)
+        assertTrue("Expected GK-26- prefix, got $gkCode", gkCode.startsWith("GK-26-"))
+        assertTrue("Expected BK-26- prefix, got $bkCode", bkCode.startsWith("BK-26-"))
+        assertEquals(gkCode.substringAfterLast('-'), bkCode.substringAfterLast('-'))
+        assertTrue((gkCode.substringAfterLast('-').toIntOrNull() ?: 0) >= 336)
     }
 }
 

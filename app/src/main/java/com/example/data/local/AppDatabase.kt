@@ -506,6 +506,37 @@ interface PenjualanDao {
             )
         }
     }
+
+    @Query("SELECT DISTINCT TRIM(operatorNama) FROM penjualan WHERE jenisPenjualan = :jenis AND TRIM(operatorNama) <> '' ORDER BY TRIM(operatorNama) ASC")
+    suspend fun getDistinctOperatorsByJenis(jenis: String): List<String>
+
+    @Query("SELECT TRIM(operatorNama) FROM penjualan WHERE jenisPenjualan = :jenis AND TRIM(operatorNama) <> '' ORDER BY COALESCE(serverId, 0) DESC, tanggal DESC, localId DESC LIMIT 1")
+    suspend fun getLatestOperatorByJenis(jenis: String): String?
+
+    @Query("SELECT kodeDokumen FROM penjualan WHERE jenisPenjualan = :jenis")
+    suspend fun getAllKodeDokumenByJenis(jenis: String): List<String>
+
+    @androidx.room.Transaction
+    suspend fun savePenjualanKayuLocalWithDetails(
+        master: PenjualanEntity,
+        logs: List<PenjualanKayuLogDetailEntity>
+    ): PenjualanEntity {
+        val insertedId = upsert(master)
+        val effectiveMasterId = if (master.localId > 0L) master.localId else insertedId
+        deleteKayuLogDetailsForMaster(effectiveMasterId)
+        if (logs.isNotEmpty()) {
+            insertKayuLogDetails(
+                logs.map { detail ->
+                    detail.copy(
+                        localId = 0L,
+                        penjualanLocalId = effectiveMasterId,
+                        idJualServer = master.serverId
+                    )
+                }
+            )
+        }
+        return getById(effectiveMasterId) ?: master.copy(localId = effectiveMasterId)
+    }
 }
 
 @Dao

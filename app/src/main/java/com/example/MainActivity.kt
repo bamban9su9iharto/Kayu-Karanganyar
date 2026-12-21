@@ -33,6 +33,7 @@ import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.AiImageStudioScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.GalaranListScreen
+import com.example.ui.screens.JualFormScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.OvenListScreen
 import com.example.ui.screens.PENERIMAAN_JENIS_KAYU_LOG
@@ -58,10 +59,12 @@ object AppRoutes {
     const val ROUTE_GALARAN_LIST = "galaran_list"
     const val ROUTE_TELI_FORM = "teli_form/{notaId}/{kayu}"
     const val ROUTE_PENJUALAN = "penjualan/{jenis}/{title}"
+    const val ROUTE_JUAL_FORM = "jual_form/{penjualanId}"
     const val ROUTE_AI_CHAT = "ai_chat"
     const val ROUTE_AI_IMAGE = "ai_image"
 
     fun teliFormRoute(notaId: Long, kayu: String): String = "teli_form/$notaId/${Uri.encode(kayu)}"
+    fun jualFormRoute(penjualanId: Long = 0L): String = "jual_form/$penjualanId"
     fun penerimaanRoute(
         jenis: String = PENERIMAAN_JENIS_KAYU_LOG,
         title: String = "Daftar Kayu Log"
@@ -456,7 +459,31 @@ class MainActivity : ComponentActivity() {
                                     kayuDetailBundles = penjualanKayuBundles,
                                     onLoadKayuDetails = mainVm::loadPenjualanKayuDetails,
                                     onDeleteKayuJual = mainVm::deletePenjualanKayu,
+                                    onAddKayuJual = {
+                                        navController.navigate(AppRoutes.jualFormRoute(0L))
+                                    },
+                                    onOpenKayuJualForm = { localId ->
+                                        navController.navigate(AppRoutes.jualFormRoute(localId))
+                                    },
                                     companyAddress = config.alamatPerusahaan
+                                )
+                            }
+
+                            composable(
+                                route = AppRoutes.ROUTE_JUAL_FORM,
+                                arguments = listOf(
+                                    navArgument("penjualanId") { type = NavType.LongType }
+                                )
+                            ) { backStack ->
+                                val penjualanId = backStack.arguments?.getLong("penjualanId") ?: 0L
+                                JualFormScreen(
+                                    penjualanLocalId = penjualanId,
+                                    session = session,
+                                    config = config,
+                                    connectionState = connectionState,
+                                    onHomeClick = navigateHome,
+                                    onLogoutClick = handleLogout,
+                                    onBackToList = { navController.popBackStack() }
                                 )
                             }
 

@@ -60,6 +60,49 @@ data class PenjualanWithKayuLogs(
 )
 
 /**
+ * Opsi pembeli / penerima (`akses.fournisseur`) untuk `id_peng` pada Penjualan Kayu Log.
+ */
+data class FournisseurBuyerOption(
+    val idPeng: Long,
+    val nama: String,
+    val displayLabel: String,
+    val usageCount: Int = 0
+)
+
+/**
+ * Opsi batang kayu log yang belum terjual (`produksi.kayu_log` dengan `id_jual = 0`)
+ * untuk dipilih ke dalam detail nota Penjualan Kayu Log.
+ */
+data class AvailableKayuLogOption(
+    val id: Long,
+    val kodeLog: String,
+    val tipeLog: String,
+    val idJual: Long,
+    val diameter: Double,
+    val panjang: Double,
+    val rpJual: Double,
+    val kayu: String,
+    val cbmLog: Double
+) {
+    fun toDetailEntity(
+        penjualanLocalId: Long = 0L,
+        idJualServer: Long? = null
+    ): PenjualanKayuLogDetailEntity = PenjualanKayuLogDetailEntity(
+        localId = 0L,
+        serverId = id,
+        penjualanLocalId = penjualanLocalId,
+        idJualServer = idJualServer,
+        kodeLog = kodeLog,
+        diameter = diameter,
+        panjang = panjang,
+        cbmLog = cbmLog,
+        tipeLog = tipeLog,
+        kayu = kayu,
+        rpJual = rpJual
+    )
+}
+
+/**
  * Model gabungan satu Palet Penerimaan Galaran beserta daftar detail papan galaran (`produksi.papan_graji`)
  * untuk tampilan HAS-Grid setara Penerimaan Kayu.
  */
@@ -3505,6 +3548,537 @@ class AppRepository(
             penjualanDao.deleteByIdAnyStatus(item.localId)
         }
         Result.success(txResult.getOrDefault(0))
+    }
+
+    /**
+     * Mengambil daftar pembeli (`id_peng`) aktif dari `akses.fournisseur` dengan format
+     * `concat(a.Ref_fournisseur,'-',a.Nom_fournisseur)` dan mengurutkan pembeli yang
+     * pernah dipakai di `produksi.kayu_jual` terlebih dahulu.
+     */
+    suspend fun fetchPenjualanBuyersFromFournisseur(): Result<List<FournisseurBuyerOption>> =
+        withContext(Dispatchers.IO) {
+            val localUsage = penjualanDao.getAllWithServerId(PenjualanJenis.KAYU.key)
+                .filter { it.idPeng > 0L }
+                .groupingBy { it.idPeng }
+                .eachCount()
+
+            val dbOpen = DatabaseHelpers.openDB(context, sessionDao, "produksi")
+            val conn = dbOpen.connection
+            if (conn == null) {
+                val fallback = penjualanDao.getAllWithServerId(PenjualanJenis.KAYU.key)
+                    .filter { it.idPeng > 0L }
+                    .groupBy { it.idPeng }
+                    .map { (idPeng, list) ->
+                        val nama = list.first().pembeli.ifBlank { "Pembeli #$idPeng" }
+                        FournisseurBuyerOption(
+                            idPeng = idPeng,
+                            nama = nama,
+                            displayLabel = "$idPeng-$nama",
+                            usageCount = list.size
+                        )
+                    }
+                    .sortedWith(compareByDescending<FournisseurBuyerOption> { it.usageCount }.thenBy { it.nama.lowercase() })
+                return@withContext if (fallback.isNotEmpty()) {
+                    Result.success(fallback)
+                } else {
+                    Result.failure(
+                        IllegalStateException(dbOpen.errorMessage ?: "Gagal memuat daftar pembeli dari server.")
+                    )
+                }
+            }
+
+            return@withContext try {
+                val list = conn.use { c ->
+                    val serverUsage = runCatching {
+                        val map = mutableMapOf<Long, Int>()
+                        c.prepareStatement(
+                            "select id_peng, count(*) jml from produksi.kayu_jual where id_peng > 0 group by id_peng"
+                        ).use { stmt ->
+                            stmt.executeQuery().use { rs ->
+                                while (rs.next()) {
+                                    val id = rs.getLong(1)
+                                    val cnt = rs.getInt(2)
+                                    if (id > 0L) map[id] = cnt
+                                }
+                            }
+                        }
+                        map
+                    }.getOrDefault(emptyMap())
+
+                    val sql = """
+                        select a.Ref_fournisseur id_peng,
+                               a.Nom_fournisseur nama,
+                               concat(a.Ref_fournisseur, '-', a.Nom_fournisseur) supplier
+                        from akses.fournisseur a
+                        where a.Arsip <> 1
+                        order by a.Nom_fournisseur
+                    """.trimIndent()
+                    val rows = mutableListOf<FournisseurBuyerOption>()
+                    c.prepareStatement(sql).use { stmt ->
+                        stmt.executeQuery().use { rs ->
+                            while (rs.next()) {
+                                val idPeng = rs.getLong(1)
+                                if (idPeng <= 0L) continue
+                                val nama = rs.getString(2)?.trim().orEmpty()
+                                val display = rs.getString(3)?.trim().orEmpty()
+                                    .ifBlank { "$idPeng-$nama" }
+                                val freq = serverUsage[idPeng] ?: localUsage[idPeng] ?: 0
+                                rows.add(
+                                    FournisseurBuyerOption(
+                                        idPeng = idPeng,
+                                        nama = nama.ifBlank { display },
+                                        displayLabel = display,
+                                        usageCount = freq
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    rows.sortedWith(
+                        compareByDescending<FournisseurBuyerOption> { it.usageCount > 0 }
+                            .thenByDescending { it.usageCount }
+                            .thenBy { it.nama.lowercase() }
+                    )
+                }
+                Result.success(list)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    /**
+     * Mengambil riwayat unik `admin_teli` dari `produksi.kayu_jual` digabung dengan cache lokal.
+     */
+    suspend fun fetchPenjualanAdminTeliSuggestions(): List<String> = withContext(Dispatchers.IO) {
+        val local = runCatching {
+            penjualanDao.getDistinctOperatorsByJenis(PenjualanJenis.KAYU.key)
+        }.getOrDefault(emptyList())
+
+        val server = runCatching {
+            val sql = "select distinct admin_teli admin_teli from produksi.kayu_jual order by admin_teli"
+            val res = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql)
+            if (res.isSuccess) {
+                res.getOrDefault(emptyList())
+                    .mapNotNull { row -> row["admin_teli"]?.trim()?.takeIf { it.isNotBlank() } }
+            } else {
+                emptyList()
+            }
+        }.getOrDefault(emptyList())
+
+        (server + local)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
+    }
+
+    /**
+     * Mengambil nilai `admin_teli` terakhir yang diinput pada `produksi.kayu_jual`
+     * (dengan fallback ke data lokal terbaru di Room).
+     */
+    suspend fun fetchLatestPenjualanAdminTeli(): String = withContext(Dispatchers.IO) {
+        val fromServer = runCatching {
+            val dbOpen = DatabaseHelpers.openDB(context, sessionDao, "produksi")
+            val conn = dbOpen.connection ?: return@runCatching ""
+            conn.use { c ->
+                val cols = runCatching { readColumnsFromTable(c, "produksi", "kayu_jual") }.getOrDefault(emptyList())
+                val adminCol = findRemoteColumn(cols, "admin_teli", "admin", "operator")?.name ?: return@use ""
+                val idCol = findRemoteColumn(cols, "id", "ID", "id_jual")?.name ?: "id"
+                val sql = """
+                    select trim(${safeSqlIdent(adminCol)})
+                    from produksi.kayu_jual
+                    where coalesce(trim(${safeSqlIdent(adminCol)}), '') <> ''
+                    order by ${safeSqlIdent(idCol)} desc
+                    limit 1
+                """.trimIndent()
+                c.prepareStatement(sql).use { stmt ->
+                    stmt.executeQuery().use { rs ->
+                        if (rs.next()) rs.getString(1)?.trim().orEmpty() else ""
+                    }
+                }
+            }
+        }.getOrDefault("")
+
+        if (fromServer.isNotBlank()) return@withContext fromServer
+        runCatching {
+            penjualanDao.getLatestOperatorByJenis(PenjualanJenis.KAYU.key)?.trim().orEmpty()
+        }.getOrDefault("")
+    }
+
+    /**
+     * Mengambil daftar kayu log yang belum terjual (`produksi.kayu_log` dengan `id_jual = 0`)
+     * untuk pemilihan detail pada input Penjualan Kayu Log.
+     */
+    suspend fun fetchAvailableKayuLogsForSale(
+        searchQuery: String = "",
+        kayuFilter: String = ""
+    ): Result<List<AvailableKayuLogOption>> =
+        withContext(Dispatchers.IO) {
+            val dbOpen = DatabaseHelpers.openDB(context, sessionDao, "produksi")
+            val conn = dbOpen.connection
+                ?: return@withContext Result.failure(
+                    IllegalStateException(dbOpen.errorMessage ?: "Gagal terhubung ke server untuk memuat kayu log.")
+                )
+
+            return@withContext try {
+                val logs = conn.use { c ->
+                    val cols = runCatching { readColumnsFromTable(c, "produksi", "kayu_log") }
+                        .getOrDefault(emptyList())
+                    val hasCbmCol = cols.any { it.name.equals("cbm_log", ignoreCase = true) }
+                    val cbmExpr = if (hasCbmCol) "coalesce(a.cbm_log, 0)" else "0"
+                    val q = searchQuery.trim()
+                    val kFilter = kayuFilter.trim().uppercase(java.util.Locale.ROOT)
+                    val whereClauses = mutableListOf("a.id_jual = 0")
+                    val params = mutableListOf<String>()
+                    if (kFilter.isNotBlank()) {
+                        whereClauses.add("upper(trim(coalesce(a.kayu, ''))) = ?")
+                        params.add(kFilter)
+                    }
+                    if (q.isNotBlank()) {
+                        whereClauses.add("(a.kode_log like ? or a.kayu like ? or a.tipe_log like ?)")
+                        val like = "%$q%"
+                        params.add(like)
+                        params.add(like)
+                        params.add(like)
+                    }
+                    val sql = """
+                        select a.id, a.kode_log, a.tipe_log, a.id_jual, a.D, a.P, a.rp_jual, a.kayu, $cbmExpr as cbm_log
+                        from produksi.kayu_log a
+                        where ${whereClauses.joinToString(" and ")}
+                        order by a.kode_log asc
+                        limit 500
+                    """.trimIndent()
+                    val items = mutableListOf<AvailableKayuLogOption>()
+                    c.prepareStatement(sql).use { stmt ->
+                        params.forEachIndexed { idx, value ->
+                            stmt.setString(idx + 1, value)
+                        }
+                        stmt.executeQuery().use { rs ->
+                            while (rs.next()) {
+                                val id = rs.getLong(1)
+                                if (id <= 0L) continue
+                                val kodeLog = rs.getString(2)?.trim().orEmpty()
+                                val tipeLog = rs.getString(3)?.trim().orEmpty()
+                                val idJual = rs.getLong(4)
+                                val d = rs.getDouble(5)
+                                val p = rs.getDouble(6)
+                                val rpJual = rs.getDouble(7)
+                                val kayu = rs.getString(8)?.trim().orEmpty()
+                                val rawCbm = rs.getDouble(9)
+                                val cbm = if (rawCbm > 0.0) rawCbm else AppHelpers.calculateCbmLog(p, d)
+                                items.add(
+                                    AvailableKayuLogOption(
+                                        id = id,
+                                        kodeLog = kodeLog,
+                                        tipeLog = tipeLog,
+                                        idJual = idJual,
+                                        diameter = d,
+                                        panjang = p,
+                                        rpJual = rpJual,
+                                        kayu = kayu,
+                                        cbmLog = cbm
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    items
+                }
+                Result.success(logs)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    /**
+     * Membuat nomor nota otomatis Penjualan Kayu Log:
+     * - Jika `id_peng == 232` (Produksi Mentah): `GK-YY-XXX`
+     * - Selain 232: `BK-YY-XXX`
+     * Nomor urut diambil dari:
+     * `select nomer+1 from (select left(substring_index(a.kode,'-',-1),3) nomer from produksi.kayu_jual a where year(a.tgl) = ? and kode like '%-%' and a.id_peng > 0 order by nomer desc) a limit 1`
+     */
+    suspend fun generateNextPenjualanKayuCode(
+        tglIso: String,
+        idPeng: Long = 0L
+    ): String {
+        val (fullYear, yy) = AppHelpers.extractYearFromIsoDate(tglIso)
+        val prefix = if (idPeng == 232L) "GK-$yy-" else "BK-$yy-"
+        val localMax = runCatching {
+            penjualanDao.getAllKodeDokumenByJenis(PenjualanJenis.KAYU.key)
+                .mapNotNull { code ->
+                    val trimmed = code.trim()
+                    if (!trimmed.contains("-$yy-", ignoreCase = true)) return@mapNotNull null
+                    trimmed.substringAfterLast('-', "").take(3).toIntOrNull()
+                }
+                .maxOrNull() ?: 0
+        }.getOrDefault(0)
+        val serverNext = runCatching {
+            val dbOpen = DatabaseHelpers.openDB(context, sessionDao, "produksi")
+            val conn = dbOpen.connection ?: return@runCatching 0
+            conn.use { c ->
+                val cols = runCatching { readColumnsFromTable(c, "produksi", "kayu_jual") }.getOrDefault(emptyList())
+                val codeCol = findRemoteColumn(cols, "kode", "kode_nota", "no_nota", "nota", "kode_jual", "nomer")?.name
+                    ?: return@use 0
+                val tglCol = findRemoteColumn(cols, "tgl", "tanggal", "tgl_nota")?.name
+                    ?: return@use 0
+                val idPengCol = findRemoteColumn(cols, "id_peng", "id_sup")?.name
+                    ?: return@use 0
+                val safeCode = safeSqlIdent(codeCol)
+                val safeTgl = safeSqlIdent(tglCol)
+                val safeIdPeng = safeSqlIdent(idPengCol)
+                val qSql = """
+                    select nomer + 1 from (
+                        select left(substring_index(a.$safeCode, '-', -1), 3) nomer
+                        from produksi.kayu_jual a
+                        where year(a.$safeTgl) = ? and a.$safeCode like '%-%' and a.$safeIdPeng > 0
+                        order by nomer desc
+                    ) a limit 1
+                """.trimIndent()
+                c.prepareStatement(qSql).use { stmt ->
+                    stmt.setInt(1, fullYear)
+                    stmt.executeQuery().use { rs ->
+                        if (rs.next()) rs.getDouble(1).toInt() else 0
+                    }
+                }
+            }
+        }.getOrDefault(0)
+        val next = maxOf(localMax + 1, if (serverNext > 0) serverNext else 1)
+        return "$prefix${next.toString().padStart(3, '0')}"
+    }
+
+    /**
+     * Menyimpan draf master + detail Penjualan Kayu Log ke SQLite lokal.
+     */
+    suspend fun savePenjualanKayuLocal(
+        master: PenjualanEntity,
+        logs: List<PenjualanKayuLogDetailEntity>
+    ): Result<PenjualanEntity> {
+        val totalCbm = (logs.sumOf { it.cbmLog } * 1000.0).roundToLong() / 1000.0
+        val totalRp = logs.sumOf { it.rpJual }
+        val spec = logs.map { it.kayu.trim() }.filter { it.isNotBlank() }.distinct().joinToString(", ")
+            .ifBlank { master.spesifikasi.ifBlank { "Kayu Log" } }
+        val ready = master.idPeng > 0L && master.pembeli.isNotBlank() && master.tanggal.isNotBlank() && logs.isNotEmpty()
+        val preparedMaster = master.copy(
+            jenisPenjualan = PenjualanJenis.KAYU.key,
+            spesifikasi = spec,
+            jumlah = totalCbm,
+            satuan = PenjualanJenis.KAYU.defaultUnit,
+            nilaiRp = totalRp,
+            syncStatus = if (master.syncStatus == SyncStatus.SYNCED_LOCKED) {
+                SyncStatus.SYNCED_LOCKED
+            } else if (ready) {
+                SyncStatus.READY_TO_SYNC
+            } else {
+                SyncStatus.LOCAL_DRAFT
+            },
+            lastSyncError = null,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        return Result.success(penjualanDao.savePenjualanKayuLocalWithDetails(preparedMaster, logs))
+    }
+
+    /**
+     * Menyimpan master ke `produksi.kayu_jual` lalu langsung memperbarui `id_jual = <id master>`
+     * pada seluruh `produksi.kayu_log` yang dipilih dalam satu transaksi MySQL atomik.
+     * Jika mengedit nota lama, log yang dihapus dari daftar akan dikembalikan (`id_jual = 0`).
+     */
+    suspend fun saveAndSyncPenjualanKayuToMySql(
+        master: PenjualanEntity,
+        logs: List<PenjualanKayuLogDetailEntity>,
+        removedServerLogIds: List<Long> = emptyList()
+    ): Result<PenjualanEntity> = withContext(Dispatchers.IO) {
+        if (master.idPeng <= 0L || master.pembeli.isBlank()) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Pilih Pembeli / Supplier (`id_peng`) dari daftar yang tersedia.")
+            )
+        }
+        if (master.tanggal.isBlank()) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Tanggal nota wajib diisi.")
+            )
+        }
+        if (logs.isEmpty()) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Pilih minimal 1 batang kayu log pada detail.")
+            )
+        }
+
+        val totalCbm = (logs.sumOf { it.cbmLog } * 1000.0).roundToLong() / 1000.0
+        val totalRp = logs.sumOf { it.rpJual }
+        val spec = logs.map { it.kayu.trim() }.filter { it.isNotBlank() }.distinct().joinToString(", ")
+            .ifBlank { "Kayu Log" }
+        val localDraft = savePenjualanKayuLocal(
+            master.copy(spesifikasi = spec, jumlah = totalCbm, nilaiRp = totalRp),
+            logs
+        ).getOrElse { return@withContext Result.failure(it) }
+
+        val txResult = DatabaseHelpers.execTransaction(context, sessionDao, "produksi") { conn ->
+            val masterCols = runCatching { readColumnsFromTable(conn, "produksi", "kayu_jual") }
+                .getOrDefault(emptyList())
+            val logCols = runCatching { readColumnsFromTable(conn, "produksi", "kayu_log") }
+                .getOrDefault(emptyList())
+            val idColMeta = findRemoteColumn(masterCols, "ID", "id", "id_jual")
+                ?: masterCols.firstOrNull { it.isAutoIncrement }
+            val masterIdColName = idColMeta?.name ?: "ID"
+            val logIdColName = findRemoteColumn(logCols, "ID", "id", "id_log")?.name ?: "id"
+
+            val fieldPairs = linkedMapOf<String, Any?>()
+            val tglGrajiValue = master.tglGraji.ifBlank { master.tanggal }
+            val gudangValue = master.gudang.ifBlank { AppHelpers.GUDANG_OPTIONS.first() }
+            if (masterCols.isNotEmpty()) {
+                for (col in masterCols) {
+                    if (col.isAutoIncrement || col.isGenerated || col.isBlobType()) continue
+                    val lc = col.name.lowercase()
+                    val matchedValue: Any? = when (lc) {
+                        "kode", "kode_nota", "no_nota", "nota", "kode_jual", "nomer" -> master.kodeDokumen
+                        "tgl", "tgl_jual", "tanggal" -> master.tanggal
+                        "tgl_graji", "tanggal_graji" -> tglGrajiValue
+                        "lokasi_graji", "lokasi", "tempat_graji" -> master.lokasiGraji
+                        "gudang", "cabang", "lokasi_simpan" -> gudangValue
+                        "id_peng", "id_pembeli", "id_cust" -> master.idPeng
+                        "admin_teli", "admin", "admin_jual", "operator" -> master.operatorNama
+                        "jml", "pcs", "qty" -> logs.size
+                        "cbm", "total_cbm", "cbm_log", "jml_cbm", "volume" -> totalCbm
+                        "tot_rp", "total_rp", "rp_jual", "nilai_rp", "total", "grand_total" -> totalRp
+                        "ket", "keterangan", "catatan", "note" -> master.catatan
+                        else -> null
+                    }
+                    val isKnownCol = lc in setOf(
+                        "kode", "kode_nota", "no_nota", "nota", "kode_jual", "nomer",
+                        "tgl", "tgl_jual", "tanggal", "tgl_graji", "tanggal_graji",
+                        "lokasi_graji", "lokasi", "tempat_graji", "gudang", "cabang", "lokasi_simpan",
+                        "id_peng", "id_pembeli", "id_cust", "admin_teli", "admin", "admin_jual", "operator",
+                        "jml", "pcs", "qty", "cbm", "total_cbm", "cbm_log", "jml_cbm", "volume",
+                        "tot_rp", "total_rp", "rp_jual", "nilai_rp", "total", "grand_total",
+                        "ket", "keterangan", "catatan", "note"
+                    )
+                    if (isKnownCol) {
+                        fieldPairs[col.name] = matchedValue
+                    } else if ((master.serverId == null || master.serverId <= 0L) && !col.isNullable && !col.hasDefault) {
+                        fieldPairs[col.name] = defaultFallbackValueForColumn(col, master.tanggal)
+                    }
+                }
+            }
+
+            val existingServerId = master.serverId?.takeIf { it > 0L }
+            val resolvedMasterId = if (existingServerId != null) {
+                if (fieldPairs.isNotEmpty()) {
+                    val setSql = fieldPairs.keys.joinToString(", ") { "${safeSqlIdent(it)} = ?" }
+                    conn.prepareStatement(
+                        "UPDATE produksi.kayu_jual SET $setSql WHERE ${safeSqlIdent(masterIdColName)} = ?"
+                    ).use { stmt ->
+                        DatabaseHelpers.bindParameters(stmt, fieldPairs.values.toList() + existingServerId)
+                        stmt.executeUpdate()
+                    }
+                }
+                existingServerId
+            } else {
+                var manualId: Long? = null
+                if (idColMeta != null && !idColMeta.isAutoIncrement) {
+                    val nextId = conn.prepareStatement(
+                        "SELECT COALESCE(MAX(${safeSqlIdent(masterIdColName)}), 0) + 1 FROM produksi.kayu_jual"
+                    ).use { stmt ->
+                        stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 1L }
+                    }
+                    fieldPairs[masterIdColName] = nextId
+                    manualId = nextId
+                }
+                if (fieldPairs.isEmpty()) {
+                    throw IllegalStateException("Struktur kolom produksi.kayu_jual tidak terbaca.")
+                }
+                val colsSql = fieldPairs.keys.joinToString(", ") { safeSqlIdent(it) }
+                val placeholders = fieldPairs.keys.joinToString(", ") { "?" }
+                val generatedId = conn.prepareStatement(
+                    "INSERT INTO produksi.kayu_jual ($colsSql) VALUES ($placeholders)",
+                    java.sql.Statement.RETURN_GENERATED_KEYS
+                ).use { stmt ->
+                    DatabaseHelpers.bindParameters(stmt, fieldPairs.values.toList())
+                    stmt.executeUpdate()
+                    stmt.generatedKeys.use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+                }
+                val idOut = manualId ?: generatedId
+                if (idOut <= 0L) {
+                    throw IllegalStateException("Server tidak mengembalikan ID master produksi.kayu_jual.")
+                }
+                idOut
+            }
+
+            // Kembalikan log yang dilepas dari nota (bila mode edit nota lama)
+            if (existingServerId != null && removedServerLogIds.isNotEmpty()) {
+                val resetSql = "UPDATE produksi.kayu_log SET id_jual = 0 WHERE ${safeSqlIdent(logIdColName)} = ? AND id_jual = ?"
+                conn.prepareStatement(resetSql).use { stmt ->
+                    removedServerLogIds.distinct().forEach { logId ->
+                        stmt.setLong(1, logId)
+                        stmt.setLong(2, existingServerId)
+                        stmt.executeUpdate()
+                    }
+                }
+            }
+
+            // Langsung update produksi.kayu_log.id_jual = id master kayu_jual
+            val updateLogSql = "UPDATE produksi.kayu_log SET id_jual = ? WHERE ${safeSqlIdent(logIdColName)} = ?"
+            conn.prepareStatement(updateLogSql).use { stmt ->
+                logs.mapNotNull { it.serverId?.takeIf { id -> id > 0L } }.distinct().forEach { logId ->
+                    stmt.setLong(1, resolvedMasterId)
+                    stmt.setLong(2, logId)
+                    stmt.executeUpdate()
+                }
+            }
+
+            resolvedMasterId
+        }
+
+        if (txResult.isFailure) {
+            val err = txResult.exceptionOrNull()?.localizedMessage
+                ?: "Gagal menyimpan Penjualan Kayu Log ke server."
+            penjualanDao.upsert(localDraft.copy(lastSyncError = err))
+            return@withContext Result.failure(IllegalStateException(err))
+        }
+
+        val serverId = txResult.getOrThrow()
+        val lockedMaster = localDraft.copy(
+            serverId = serverId,
+            tglGraji = master.tglGraji.ifBlank { master.tanggal },
+            gudang = master.gudang.ifBlank { AppHelpers.GUDANG_OPTIONS.first() },
+            syncStatus = SyncStatus.SYNCED_LOCKED,
+            lastSyncError = null,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        val savedLocked = penjualanDao.savePenjualanKayuLocalWithDetails(
+            master = lockedMaster,
+            logs = logs.map { it.copy(idJualServer = serverId) }
+        )
+        Result.success(savedLocked)
+    }
+
+    /**
+     * Memperbarui langsung `produksi.kayu_log.id_jual = idJualServer` untuk 1 batang log
+     * saat user memilih detail pada nota Penjualan Kayu Log yang sudah memiliki ID master di server.
+     */
+    suspend fun assignKayuLogToPenjualanOnServer(
+        idJualServer: Long,
+        kayuLogServerId: Long
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (idJualServer <= 0L || kayuLogServerId <= 0L) {
+            return@withContext Result.failure(IllegalArgumentException("ID master atau ID log tidak valid."))
+        }
+        val tx = DatabaseHelpers.execTransaction(context, sessionDao, "produksi") { conn ->
+            val logCols = runCatching { readColumnsFromTable(conn, "produksi", "kayu_log") }.getOrDefault(emptyList())
+            val logIdColName = findRemoteColumn(logCols, "ID", "id", "id_log")?.name ?: "id"
+            conn.prepareStatement(
+                "UPDATE produksi.kayu_log SET id_jual = ? WHERE ${safeSqlIdent(logIdColName)} = ?"
+            ).use { stmt ->
+                stmt.setLong(1, idJualServer)
+                stmt.setLong(2, kayuLogServerId)
+                stmt.executeUpdate()
+            }
+        }
+        if (tx.isSuccess) Result.success(Unit)
+        else Result.failure(tx.exceptionOrNull() ?: IllegalStateException("Gagal memperbarui id_jual log."))
     }
 
     private fun scoreTableForPenjualan(

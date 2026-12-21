@@ -94,6 +94,8 @@ fun PenjualanListScreen(
     kayuDetailBundles: List<PenjualanWithKayuLogs> = emptyList(),
     onLoadKayuDetails: suspend (PenjualanEntity) -> List<PenjualanKayuLogDetailEntity> = { emptyList() },
     onDeleteKayuJual: (PenjualanEntity) -> Unit = { onDeleteItem(it.localId) },
+    onAddKayuJual: () -> Unit = {},
+    onOpenKayuJualForm: (Long) -> Unit = {},
     companyAddress: String = "PT Pijar Sukma — Karanganyar"
 ) {
     BackHandler { onHomeClick() }
@@ -118,6 +120,8 @@ fun PenjualanListScreen(
         kayuDetailBundles = kayuDetailBundles,
         onLoadKayuDetails = onLoadKayuDetails,
         onDeleteKayuJual = onDeleteKayuJual,
+        onAddKayuJual = onAddKayuJual,
+        onOpenKayuJualForm = onOpenKayuJualForm,
         companyAddress = companyAddress
     )
 }
@@ -143,6 +147,8 @@ private fun PenjualanListContent(
     kayuDetailBundles: List<PenjualanWithKayuLogs>,
     onLoadKayuDetails: suspend (PenjualanEntity) -> List<PenjualanKayuLogDetailEntity>,
     onDeleteKayuJual: (PenjualanEntity) -> Unit,
+    onAddKayuJual: () -> Unit,
+    onOpenKayuJualForm: (Long) -> Unit,
     companyAddress: String
 ) {
     var periodMenuExpanded by remember { mutableStateOf(false) }
@@ -223,8 +229,12 @@ private fun PenjualanListContent(
                         }
                         Button(
                             onClick = {
-                                activeEditingItem = null
-                                showFormDialog = true
+                                if (isKayuModule) {
+                                    onAddKayuJual()
+                                } else {
+                                    activeEditingItem = null
+                                    showFormDialog = true
+                                }
                             },
                             modifier = Modifier
                                 .height(48.dp)
@@ -276,8 +286,12 @@ private fun PenjualanListContent(
                             }
                             Button(
                                 onClick = {
-                                    activeEditingItem = null
-                                    showFormDialog = true
+                                    if (isKayuModule) {
+                                        onAddKayuJual()
+                                    } else {
+                                        activeEditingItem = null
+                                        showFormDialog = true
+                                    }
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -332,7 +346,13 @@ private fun PenjualanListContent(
                         monthTitle = monthLabel,
                         moduleTitle = moduleTitle,
                         bundles = scopedKayuBundles,
-                        onBundleClick = { activeKayuDetailBundle = it },
+                        onBundleClick = { bundle ->
+                            if (bundle.master.syncStatus != SyncStatus.SYNCED_LOCKED) {
+                                onOpenKayuJualForm(bundle.master.localId)
+                            } else {
+                                activeKayuDetailBundle = bundle
+                            }
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 } else {
@@ -417,7 +437,7 @@ private fun PenjualanListContent(
         )
     }
 
-    if (showFormDialog) {
+    if (showFormDialog && !isKayuModule) {
         PenjualanFormDialog(
             jenisPenjualan = jenisPenjualan,
             moduleTitle = moduleTitle,
