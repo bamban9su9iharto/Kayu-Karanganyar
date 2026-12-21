@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
 import com.example.data.local.GalaranItemEntity
 import com.example.data.local.GalaranPaletEntity
+import com.example.data.local.KayuMasukEntity
 import com.example.data.local.MdfTebalEntity
 import com.example.data.local.PapanItemEntity
 import com.example.data.local.PapanPaletEntity
@@ -191,6 +192,16 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         Triple(jenis, period?.tglAwal.orEmpty(), period?.tglAkhir.orEmpty())
     }.flatMapLatest { (jenis, tglAwal, tglAkhir) ->
         appRepository.observePenjualan(jenis, tglAwal, tglAkhir)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val penjualanWithKayuLogsState: StateFlow<List<com.example.data.repository.PenjualanWithKayuLogs>> = combine(
+        _activePenjualanJenis,
+        _selectedPeriod
+    ) { jenis, period ->
+        Triple(jenis, period?.tglAwal.orEmpty(), period?.tglAkhir.orEmpty())
+    }.flatMapLatest { (jenis, tglAwal, tglAkhir) ->
+        appRepository.observePenjualanWithKayuLogs(jenis, tglAwal, tglAkhir)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -622,6 +633,38 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun deleteLocalNota(localId: Long) {
+        viewModelScope.launch {
+            val res = appRepository.deleteLocalNota(localId)
+            _statusBanner.value = if (res.isSuccess) {
+                "Nota penerimaan lokal berhasil dihapus."
+            } else {
+                res.exceptionOrNull()?.message ?: "Gagal menghapus nota penerimaan."
+            }
+        }
+    }
+
+    fun deletePenerimaanKayu(nota: KayuMasukEntity) {
+        viewModelScope.launch {
+            _isRefreshingList.value = true
+            try {
+                val res = appRepository.deletePenerimaanKayu(nota)
+                _statusBanner.value = if (res.isSuccess) {
+                    val deletedLogs = res.getOrDefault(0)
+                    if (nota.serverId != null && nota.serverId > 0L) {
+                        "Penerimaan ${nota.kodeNota} dihapus dari server beserta $deletedLogs batang kayu log."
+                    } else {
+                        "Nota penerimaan lokal ${nota.kodeNota} berhasil dihapus."
+                    }
+                } else {
+                    res.exceptionOrNull()?.message ?: "Gagal menghapus penerimaan ${nota.kodeNota}."
+                }
+            } finally {
+                _isRefreshingList.value = false
+            }
+        }
+    }
+
     // --- Penerimaan MDF & Aktivitas Rebusan (Entitas & Query Terpisah: `PenerimaanEntity`) ---
 
     fun openPenerimaanModule(jenisPenerimaan: String) {
@@ -872,6 +915,33 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 "Catatan penjualan lokal berhasil dihapus."
             } else {
                 res.exceptionOrNull()?.message
+            }
+        }
+    }
+
+    suspend fun loadPenjualanKayuDetails(
+        master: PenjualanEntity
+    ): List<com.example.data.local.PenjualanKayuLogDetailEntity> {
+        return appRepository.fetchPenjualanKayuDetails(master).getOrDefault(emptyList())
+    }
+
+    fun deletePenjualanKayu(item: PenjualanEntity) {
+        viewModelScope.launch {
+            _isRefreshingPenjualan.value = true
+            try {
+                val res = appRepository.deletePenjualanKayu(item)
+                _statusBanner.value = if (res.isSuccess) {
+                    val resetCount = res.getOrDefault(0)
+                    if (resetCount > 0) {
+                        "Penjualan ${item.kodeDokumen} dihapus & $resetCount kayu log dikembalikan (id_jual = 0)."
+                    } else {
+                        "Penjualan ${item.kodeDokumen} berhasil dihapus."
+                    }
+                } else {
+                    res.exceptionOrNull()?.message ?: "Gagal menghapus penjualan ${item.kodeDokumen}."
+                }
+            } finally {
+                _isRefreshingPenjualan.value = false
             }
         }
     }

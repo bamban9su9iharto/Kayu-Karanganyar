@@ -16,6 +16,8 @@ import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
 import com.example.data.local.PenerimaanDetailEntity
 import com.example.data.local.PenerimaanEntity
+import com.example.data.local.PenjualanEntity
+import com.example.data.local.PenjualanKayuLogDetailEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.DecimalFormat
@@ -514,6 +516,173 @@ object AppHelpers {
         triggerHtmlPrintJob(
             context = context,
             jobName = "Arsip_A4_${nota.kodeNota}",
+            htmlContent = html,
+            mediaSize = PrintAttributes.MediaSize.ISO_A4
+        )
+    }
+
+    /**
+     * Mengubah tanggal ISO (`yyyy-MM-dd`) menjadi tampilan `dd/MM/yyyy`.
+     */
+    fun formatDateSlashId(isoDate: String): String {
+        val trimmed = isoDate.trim()
+        if (trimmed.length >= 10 && trimmed[4] == '-' && trimmed[7] == '-') {
+            val yyyy = trimmed.substring(0, 4)
+            val mm = trimmed.substring(5, 7)
+            val dd = trimmed.substring(8, 10)
+            return "$dd/$mm/$yyyy"
+        }
+        return trimmed.ifBlank { "-" }
+    }
+
+    /**
+     * Menyusun ringkasan volume penjualan kayu log per `tipe_log`,
+     * contoh: `16 A3 2,88 m³ | 3 A4 1,02 m³ | 2 A5 0,85 m³ | 1 A6 0,64 m³`.
+     */
+    fun buildPenjualanKayuTipeSummary(logs: List<PenjualanKayuLogDetailEntity>): String {
+        if (logs.isEmpty()) return "-"
+        return logs
+            .groupBy { it.tipeLog.trim().uppercase(Locale.ROOT).ifBlank { "-" } }
+            .entries
+            .sortedBy { (tipe, _) ->
+                tipe.filter(Char::isDigit).toIntOrNull() ?: Int.MAX_VALUE
+            }
+            .joinToString(" | ") { (tipe, groupLogs) ->
+                val sumCbm = groupLogs.sumOf { it.cbmLog }
+                "${groupLogs.size} $tipe ${formatDecimalId(sumCbm, 2)} m³"
+            }
+    }
+
+    /**
+     * Menyusun ringkasan volume penerimaan kayu log per `tipe_log`,
+     * contoh: `4 A2 0,55 m³ | 16 A3 3,86 m³ | 3 A4 1,08 m³`.
+     */
+    fun buildKayuMasukTipeSummary(logs: List<KayuLogEntity>): String {
+        if (logs.isEmpty()) return "-"
+        return logs
+            .groupBy { it.tipeLog.trim().uppercase(Locale.ROOT).ifBlank { "-" } }
+            .entries
+            .sortedBy { (tipe, _) ->
+                tipe.filter(Char::isDigit).toIntOrNull() ?: Int.MAX_VALUE
+            }
+            .joinToString(" | ") { (tipe, groupLogs) ->
+                val sumCbm = groupLogs.sumOf { it.cbmLog }
+                "${groupLogs.size} $tipe ${formatDecimalId(sumCbm, 2)} m³"
+            }
+    }
+
+    /**
+     * Mencetak dokumen Penjualan Kayu Log format A4 (PDF via Android PrintManager).
+     */
+    fun printA4PenjualanKayuDocument(
+        context: Context,
+        master: PenjualanEntity,
+        logs: List<PenjualanKayuLogDetailEntity>,
+        companyAddress: String
+    ) {
+        val totalCbm = if (logs.isNotEmpty()) logs.sumOf { it.cbmLog } else master.jumlah
+        val totalRp = if (logs.isNotEmpty()) logs.sumOf { it.rpJual } else master.nilaiRp
+        val tipeSummary = buildPenjualanKayuTipeSummary(logs)
+        val tglNotaSlash = formatDateSlashId(master.tanggal)
+        val tglGrajiSlash = if (master.tglGraji.isNotBlank()) formatDateSlashId(master.tglGraji) else "-"
+        val gudangLabel = master.gudang.ifBlank { "KARANG ANYAR" }.uppercase(Locale.ROOT)
+        val pembeliUpper = master.pembeli.ifBlank { "-" }.uppercase(Locale.ROOT)
+        val safeLokasi = master.lokasiGraji.ifBlank { "-" }
+        val safeAdmin = master.operatorNama.ifBlank { "-" }
+
+        fun esc(text: String): String = text
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+
+        val htmlRows = logs.mapIndexed { idx, log ->
+            val bg = if (idx % 2 == 0) "#e9efe9" else "#f4eedb"
+            """
+            <tr style="background:$bg;">
+              <td>${esc(log.kodeLog)}</td>
+              <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.diameter, 0)}</td>
+              <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.panjang, 0)}</td>
+              <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.cbmLog, 2)}</td>
+              <td style="text-align:center;">${esc(log.tipeLog)}</td>
+              <td>${esc(log.kayu)}</td>
+              <td style="text-align:right;font-family:monospace;">${formatIntId(log.rpJual.roundToLong().toInt())}</td>
+            </tr>
+            """.trimIndent()
+        }.joinToString("\n")
+
+        val html = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta charset="utf-8"/>
+              <style>
+                body { font-family: sans-serif; color: #1c1c1e; padding: 18px; font-size: 11px; }
+                .banner { background: #193B2A; color: #fff; padding: 8px 12px; display: flex; justify-content: space-between; font-weight: bold; }
+                .sub { color: #555; font-size: 10px; margin: 6px 0 10px 0; }
+                .meta { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+                .meta td { padding: 4px 8px; vertical-align: top; }
+                .label { color: #666; font-size: 10px; width: 95px; }
+                .val { font-size: 13px; font-weight: bold; }
+                .kode { font-size: 16px; font-weight: bold; text-align: right; }
+                .summary-row { padding: 6px 8px; margin-bottom: 6px; border-top: 1px solid #d1d1d6; border-bottom: 1px solid #d1d1d6; font-weight: bold; }
+                .admin-row { text-align: right; color: #555; font-size: 10px; margin-bottom: 4px; }
+                table.logs { width: 100%; border-collapse: collapse; }
+                table.logs th { background: #4a5560; color: #fff; padding: 6px; text-align: left; font-size: 10px; }
+                table.logs td { padding: 5px 6px; border-bottom: 1px solid #d8d8d8; }
+              </style>
+            </head>
+            <body>
+              <div class="banner">
+                <span>KAYU LOG - ${esc(gudangLabel)}</span>
+                <span>PENJUALAN KAYU LOG KEPADA ${esc(pembeliUpper)} TGL ${esc(tglNotaSlash)}</span>
+              </div>
+              <div class="sub">${esc(companyAddress)}</div>
+              <table class="meta">
+                <tr>
+                  <td class="label">Tanggal Nota</td>
+                  <td class="val">${esc(tglNotaSlash)}</td>
+                  <td class="label">Pembeli</td>
+                  <td class="val">${esc(master.pembeli)}</td>
+                  <td class="kode">${esc(master.kodeDokumen)}</td>
+                </tr>
+                <tr>
+                  <td class="label">Tanggal Graji</td>
+                  <td class="val">${esc(tglGrajiSlash)}</td>
+                  <td class="label">Total Log</td>
+                  <td class="val">${formatDecimalId(totalCbm, 2)} m³ &nbsp; ${formatRupiahId(totalRp)}</td>
+                  <td></td>
+                </tr>
+                <tr>
+                  <td class="label">Lokasi Graji</td>
+                  <td class="val">${esc(safeLokasi)}</td>
+                  <td class="label">Jumlah</td>
+                  <td class="val">${logs.size} Batang</td>
+                  <td></td>
+                </tr>
+              </table>
+              <div class="summary-row">Kayu Log: ${esc(tipeSummary)}</div>
+              <div class="admin-row">Admin Teli: ${esc(safeAdmin)}</div>
+              <table class="logs">
+                <thead>
+                  <tr>
+                    <th>KODE</th>
+                    <th style="text-align:right;">D</th>
+                    <th style="text-align:right;">P</th>
+                    <th style="text-align:right;">CBM</th>
+                    <th style="text-align:center;">TIPE LOG</th>
+                    <th>JENIS KAYU</th>
+                    <th style="text-align:right;">HARGA</th>
+                  </tr>
+                </thead>
+                <tbody>$htmlRows</tbody>
+              </table>
+            </body>
+            </html>
+        """.trimIndent()
+
+        triggerHtmlPrintJob(
+            context = context,
+            jobName = "Penjualan_Kayu_Log_${master.kodeDokumen}",
             htmlContent = html,
             mediaSize = PrintAttributes.MediaSize.ISO_A4
         )

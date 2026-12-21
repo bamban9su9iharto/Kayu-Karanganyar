@@ -91,6 +91,7 @@ import com.example.ui.components.AppleSectionCard
 import com.example.ui.components.HasTimberGrid
 import com.example.ui.components.KayuTopBar
 import com.example.ui.components.NotaSyncBadge
+import com.example.ui.components.PenerimaanKayuDetailDialog
 import com.example.ui.components.SepekanPeriodComboBox
 import com.example.ui.theme.LocalKayuColors
 import com.example.ui.theme.TabularNumberStyle
@@ -129,6 +130,8 @@ fun PenerimaanListScreen(
     onSaveItem: (PenerimaanEntity, List<PenerimaanDetailEntity>) -> Unit = { _, _ -> },
     onLockItem: (PenerimaanEntity, List<PenerimaanDetailEntity>) -> Unit = { _, _ -> },
     onDeleteItem: (Long) -> Unit = {},
+    onDeleteNota: (Long) -> Unit = {},
+    onDeleteKayuMasuk: (KayuMasukEntity) -> Unit = { onDeleteNota(it.localId) },
     onHomeClick: () -> Unit,
     onLogoutClick: () -> Unit
 ) {
@@ -139,6 +142,7 @@ fun PenerimaanListScreen(
     var periodMenuExpanded by remember { mutableStateOf(false) }
     var showFormDialog by remember { mutableStateOf(false) }
     var activeEditingBundle by remember { mutableStateOf<PenerimaanWithDetails?>(null) }
+    var activeKayuNotaDetail by remember { mutableStateOf<NotaWithLogs?>(null) }
     val ext = LocalKayuColors.current
     val jenisMeta = remember(jenisPenerimaan) { PenerimaanJenis.fromKey(jenisPenerimaan) }
     val currentYy = remember { AppHelpers.currentTwoDigitYear() }
@@ -286,7 +290,15 @@ fun PenerimaanListScreen(
                         monthTitle = selectedPeriod?.wulan ?: "Periode Aktif",
                         kayuTypeLabel = selectedKayuType.label,
                         notasWithLogs = filteredNotasWithLogs,
-                        onNotaClick = onOpenNota,
+                        onNotaClick = { localId ->
+                            val found = filteredNotasWithLogs.firstOrNull { it.nota.localId == localId }
+                                ?: notasWithLogs.firstOrNull { it.nota.localId == localId }
+                            if (found != null) {
+                                activeKayuNotaDetail = found
+                            } else {
+                                onOpenNota(localId)
+                            }
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 } else {
@@ -377,6 +389,24 @@ fun PenerimaanListScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (isKayuLog) {
+        activeKayuNotaDetail?.let { selectedBundle ->
+            PenerimaanKayuDetailDialog(
+                bundle = selectedBundle,
+                companyAddress = companyAddress,
+                onEditClick = { localId ->
+                    activeKayuNotaDetail = null
+                    onOpenNota(localId)
+                },
+                onConfirmDelete = { nota ->
+                    activeKayuNotaDetail = null
+                    onDeleteKayuMasuk(nota)
+                },
+                onDismiss = { activeKayuNotaDetail = null }
+            )
         }
     }
 

@@ -274,6 +274,9 @@ class MainActivity : ComponentActivity() {
                                                 AppRoutes.teliFormRoute(localId, selectedTimberKayuType.key)
                                             )
                                         },
+                                        companyAddress = config.alamatPerusahaan,
+                                        onDeleteNota = mainVm::deleteLocalNota,
+                                        onDeleteKayuMasuk = mainVm::deletePenerimaanKayu,
                                         onHomeClick = navigateHome,
                                         onLogoutClick = handleLogout
                                     )
@@ -426,6 +429,7 @@ class MainActivity : ComponentActivity() {
                                 val encTitle = backStack.arguments?.getString("title") ?: "Penjualan"
                                 val title = runCatching { Uri.decode(encTitle) }.getOrDefault(encTitle)
                                 val penjualanItems by mainVm.penjualanListState.collectAsStateWithLifecycle()
+                                val penjualanKayuBundles by mainVm.penjualanWithKayuLogsState.collectAsStateWithLifecycle()
                                 val isRefreshingPenjualan by mainVm.isRefreshingPenjualan.collectAsStateWithLifecycle()
 
                                 LaunchedEffect(jenis) {
@@ -448,7 +452,11 @@ class MainActivity : ComponentActivity() {
                                     onLockItem = mainVm::lockPenjualanOnline,
                                     onDeleteItem = mainVm::deletePenjualan,
                                     onHomeClick = navigateHome,
-                                    onLogoutClick = handleLogout
+                                    onLogoutClick = handleLogout,
+                                    kayuDetailBundles = penjualanKayuBundles,
+                                    onLoadKayuDetails = mainVm::loadPenjualanKayuDetails,
+                                    onDeleteKayuJual = mainVm::deletePenjualanKayu,
+                                    companyAddress = config.alamatPerusahaan
                                 )
                             }
 

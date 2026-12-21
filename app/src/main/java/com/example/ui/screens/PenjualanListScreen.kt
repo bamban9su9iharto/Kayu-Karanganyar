@@ -53,14 +53,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.PenjualanEntity
 import com.example.data.local.PenjualanJenis
+import com.example.data.local.PenjualanKayuLogDetailEntity
 import com.example.data.local.SepekanPeriodEntity
 import com.example.data.local.SyncStatus
 import com.example.data.repository.ActiveUserSession
+import com.example.data.repository.PenjualanWithKayuLogs
 import com.example.helpers.AppHelpers
 import com.example.helpers.DatabaseHelpers
 import com.example.ui.components.AppleSectionCard
+import com.example.ui.components.HasPenjualanKayuGrid
 import com.example.ui.components.KayuTopBar
 import com.example.ui.components.NotaSyncBadge
+import com.example.ui.components.PenjualanKayuDetailDialog
 import com.example.ui.components.SepekanPeriodComboBox
 import com.example.ui.theme.LocalKayuColors
 import com.example.ui.theme.TabularNumberStyle
@@ -86,7 +90,11 @@ fun PenjualanListScreen(
     onLockItem: (PenjualanEntity) -> Unit,
     onDeleteItem: (Long) -> Unit,
     onHomeClick: () -> Unit,
-    onLogoutClick: () -> Unit
+    onLogoutClick: () -> Unit,
+    kayuDetailBundles: List<PenjualanWithKayuLogs> = emptyList(),
+    onLoadKayuDetails: suspend (PenjualanEntity) -> List<PenjualanKayuLogDetailEntity> = { emptyList() },
+    onDeleteKayuJual: (PenjualanEntity) -> Unit = { onDeleteItem(it.localId) },
+    companyAddress: String = "PT Pijar Sukma — Karanganyar"
 ) {
     BackHandler { onHomeClick() }
 
@@ -106,7 +114,11 @@ fun PenjualanListScreen(
         onLockItem = onLockItem,
         onDeleteItem = onDeleteItem,
         onHomeClick = onHomeClick,
-        onLogoutClick = onLogoutClick
+        onLogoutClick = onLogoutClick,
+        kayuDetailBundles = kayuDetailBundles,
+        onLoadKayuDetails = onLoadKayuDetails,
+        onDeleteKayuJual = onDeleteKayuJual,
+        companyAddress = companyAddress
     )
 }
 
@@ -127,13 +139,19 @@ private fun PenjualanListContent(
     onLockItem: (PenjualanEntity) -> Unit,
     onDeleteItem: (Long) -> Unit,
     onHomeClick: () -> Unit,
-    onLogoutClick: () -> Unit
+    onLogoutClick: () -> Unit,
+    kayuDetailBundles: List<PenjualanWithKayuLogs>,
+    onLoadKayuDetails: suspend (PenjualanEntity) -> List<PenjualanKayuLogDetailEntity>,
+    onDeleteKayuJual: (PenjualanEntity) -> Unit,
+    companyAddress: String
 ) {
     var periodMenuExpanded by remember { mutableStateOf(false) }
     var showFormDialog by remember { mutableStateOf(false) }
     var activeEditingItem by remember { mutableStateOf<PenjualanEntity?>(null) }
+    var activeKayuDetailBundle by remember { mutableStateOf<PenjualanWithKayuLogs?>(null) }
     val ext = LocalKayuColors.current
     val jenisMeta = remember(jenisPenjualan) { PenjualanJenis.fromKey(jenisPenjualan) }
+    val isKayuModule = jenisPenjualan == PenjualanJenis.KAYU.key
 
     Column(
         modifier = Modifier
@@ -279,76 +297,124 @@ private fun PenjualanListContent(
                 val scopedItems = remember(items, jenisPenjualan) {
                     items.filter { it.jenisPenjualan == jenisPenjualan }
                 }
-
-                val totalQty = remember(scopedItems) { scopedItems.sumOf { it.jumlah } }
-                val totalRp = remember(scopedItems) { scopedItems.sumOf { it.nilaiRp } }
-                val monthLabel = selectedPeriod?.wulan ?: "Periode Aktif"
-
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                    ) {
-                        Text(
-                            text = "${moduleTitle.uppercase()} BULAN ${monthLabel.uppercase()}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${scopedItems.size} Catatan • ${AppHelpers.formatDecimalId(totalQty, 2)} ${jenisMeta.defaultUnit} • ${AppHelpers.formatRupiahId(totalRp)}",
-                            style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                        )
+                val scopedKayuBundles = remember(kayuDetailBundles, scopedItems, isKayuModule) {
+                    if (!isKayuModule) {
+                        emptyList()
+                    } else if (kayuDetailBundles.isNotEmpty()) {
+                        kayuDetailBundles.filter { it.master.jenisPenjualan == jenisPenjualan }
+                    } else {
+                        scopedItems.map { PenjualanWithKayuLogs(master = it, logs = emptyList()) }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                if (scopedItems.isEmpty()) {
-                    AppleSectionCard {
-                        Text(
-                            text = "Belum ada catatan $moduleTitle pada periode $monthLabel. Tekan tombol Muat Ulang untuk menyinkronkan dari server atau Tambah untuk membuat catatan penjualan baru.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = ext.textSecondary
-                        )
+                val totalQty = remember(scopedItems, scopedKayuBundles, isKayuModule) {
+                    if (isKayuModule && scopedKayuBundles.isNotEmpty()) {
+                        scopedKayuBundles.sumOf { b ->
+                            if (b.logs.isNotEmpty()) b.logs.sumOf { it.cbmLog } else b.master.jumlah
+                        }
+                    } else {
+                        scopedItems.sumOf { it.jumlah }
                     }
+                }
+                val totalRp = remember(scopedItems, scopedKayuBundles, isKayuModule) {
+                    if (isKayuModule && scopedKayuBundles.isNotEmpty()) {
+                        scopedKayuBundles.sumOf { b ->
+                            if (b.logs.isNotEmpty()) b.logs.sumOf { it.rpJual } else b.master.nilaiRp
+                        }
+                    } else {
+                        scopedItems.sumOf { it.nilaiRp }
+                    }
+                }
+                val monthLabel = selectedPeriod?.wulan ?: "Periode Aktif"
+
+                if (isKayuModule) {
+                    HasPenjualanKayuGrid(
+                        monthTitle = monthLabel,
+                        moduleTitle = moduleTitle,
+                        bundles = scopedKayuBundles,
+                        onBundleClick = { activeKayuDetailBundle = it },
+                        modifier = Modifier.weight(1f)
+                    )
                 } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .testTag("penjualan_list"),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        itemsIndexed(
-                            items = scopedItems,
-                            key = { index, item ->
-                                if (item.localId > 0L) "penjualan_${item.localId}"
-                                else "mem_${index}_${item.jenisPenjualan}_${item.kodeDokumen}_${item.tanggal}"
-                            }
-                        ) { _, item ->
-                            PenjualanCard(
-                                item = item,
-                                onClick = {
-                                    activeEditingItem = item
-                                    showFormDialog = true
-                                },
-                                onLockClick = { onLockItem(item) },
-                                onDeleteClick = { onDeleteItem(item.localId) }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Text(
+                                text = "${moduleTitle.uppercase()} BULAN ${monthLabel.uppercase()}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            Text(
+                                text = "${scopedItems.size} Nota • ${AppHelpers.formatDecimalId(totalQty, 2)} ${jenisMeta.defaultUnit} • ${AppHelpers.formatRupiahId(totalRp)}",
+                                style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    if (scopedItems.isEmpty()) {
+                        AppleSectionCard {
+                            Text(
+                                text = "Belum ada catatan $moduleTitle pada periode $monthLabel. Tekan tombol Muat Ulang untuk menyinkronkan dari server atau Tambah untuk membuat catatan penjualan baru.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ext.textSecondary
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .testTag("penjualan_list"),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            itemsIndexed(
+                                items = scopedItems,
+                                key = { index, item ->
+                                    if (item.localId > 0L) "penjualan_${item.localId}"
+                                    else "mem_${index}_${item.jenisPenjualan}_${item.kodeDokumen}_${item.tanggal}"
+                                }
+                            ) { _, item ->
+                                PenjualanCard(
+                                    item = item,
+                                    onClick = {
+                                        activeEditingItem = item
+                                        showFormDialog = true
+                                    },
+                                    onLockClick = { onLockItem(item) },
+                                    onDeleteClick = { onDeleteItem(item.localId) }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    activeKayuDetailBundle?.let { selectedBundle ->
+        PenjualanKayuDetailDialog(
+            initialBundle = selectedBundle,
+            companyAddress = companyAddress,
+            onLoadDetails = onLoadKayuDetails,
+            onConfirmDelete = { master ->
+                onDeleteKayuJual(master)
+                activeKayuDetailBundle = null
+            },
+            onDismiss = { activeKayuDetailBundle = null }
+        )
     }
 
     if (showFormDialog) {

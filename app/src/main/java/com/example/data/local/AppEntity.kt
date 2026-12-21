@@ -360,7 +360,44 @@ data class PenjualanEntity(
     val operatorNama: String = "",
     val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT,
     val lastSyncError: String? = null,
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val tglGraji: String = "",
+    val lokasiGraji: String = "",
+    val gudang: String = "",
+    val idPeng: Long = 0L
+)
+
+/**
+ * Tabel detail batang kayu log terjual (`produksi.kayu_log` dengan `id_jual = master.ID`)
+ * yang terhubung ke master `PenjualanEntity` untuk tampilan master-detail & cetak nota.
+ */
+@Entity(
+    tableName = "penjualan_kayu_log",
+    foreignKeys = [
+        ForeignKey(
+            entity = PenjualanEntity::class,
+            parentColumns = ["localId"],
+            childColumns = ["penjualanLocalId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["penjualanLocalId"]),
+        Index(value = ["idJualServer"])
+    ]
+)
+data class PenjualanKayuLogDetailEntity(
+    @PrimaryKey(autoGenerate = true) val localId: Long = 0L,
+    val serverId: Long? = null,
+    val penjualanLocalId: Long,
+    val idJualServer: Long? = null,
+    val kodeLog: String = "",
+    val diameter: Double = 0.0,
+    val panjang: Double = 0.0,
+    val cbmLog: Double = 0.0,
+    val tipeLog: String = "",
+    val kayu: String = "",
+    val rpJual: Double = 0.0
 )
 
 /**

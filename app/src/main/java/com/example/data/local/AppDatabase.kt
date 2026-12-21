@@ -195,6 +195,9 @@ interface TimberDao {
     @Query("DELETE FROM kayu_masuk WHERE localId = :localId AND syncStatus = 'SYNCED_LOCKED'")
     suspend fun deleteSyncedNotaById(localId: Long): Int
 
+    @Query("DELETE FROM kayu_masuk WHERE localId = :localId")
+    suspend fun deleteNotaByIdAnyStatus(localId: Long): Int
+
     @Query("DELETE FROM kayu_log WHERE syncStatus = 'SYNCED_LOCKED'")
     suspend fun deleteAllSyncedLogs(): Int
 
@@ -407,8 +410,26 @@ interface PenjualanDao {
     @Query("DELETE FROM penjualan WHERE localId = :localId AND syncStatus != 'SYNCED_LOCKED'")
     suspend fun deleteUnlocked(localId: Long): Int
 
+    @Query("DELETE FROM penjualan WHERE localId = :localId")
+    suspend fun deleteByIdAnyStatus(localId: Long): Int
+
     @Query("DELETE FROM penjualan WHERE syncStatus = 'SYNCED_LOCKED'")
     suspend fun deleteAllSyncedPenjualan(): Int
+
+    @Query("SELECT * FROM penjualan_kayu_log ORDER BY tipeLog ASC, kodeLog ASC, localId ASC")
+    fun observeAllKayuLogDetails(): Flow<List<PenjualanKayuLogDetailEntity>>
+
+    @Query("SELECT * FROM penjualan_kayu_log WHERE penjualanLocalId = :penjualanLocalId ORDER BY tipeLog ASC, kodeLog ASC, localId ASC")
+    suspend fun getKayuLogDetailsForMaster(penjualanLocalId: Long): List<PenjualanKayuLogDetailEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertKayuLogDetails(items: List<PenjualanKayuLogDetailEntity>)
+
+    @Query("DELETE FROM penjualan_kayu_log WHERE penjualanLocalId = :penjualanLocalId")
+    suspend fun deleteKayuLogDetailsForMaster(penjualanLocalId: Long): Int
+
+    @Query("DELETE FROM penjualan_kayu_log WHERE penjualanLocalId IN (SELECT localId FROM penjualan WHERE syncStatus = 'SYNCED_LOCKED')")
+    suspend fun deleteAllSyncedKayuLogDetails(): Int
 
     @Query(
         """
@@ -435,6 +456,54 @@ interface PenjualanDao {
         deleteSyncedInRange(jenisPenjualan, tglAwal, tglAkhir)
         if (items.isNotEmpty()) {
             upsertAll(items.map { it.copy(localId = 0L, jenisPenjualan = jenisPenjualan) })
+        }
+    }
+
+    @androidx.room.Transaction
+    suspend fun replacePenjualanKayuInRange(
+        tglAwal: String,
+        tglAkhir: String,
+        bundles: List<Pair<PenjualanEntity, List<PenjualanKayuLogDetailEntity>>>
+    ) {
+        deleteSyncedInRange(PenjualanJenis.KAYU.key, tglAwal, tglAkhir)
+        bundles.forEach { (master, logs) ->
+            val insertedMasterId = upsert(
+                master.copy(
+                    localId = 0L,
+                    jenisPenjualan = PenjualanJenis.KAYU.key
+                )
+            )
+            if (logs.isNotEmpty()) {
+                insertKayuLogDetails(
+                    logs.map { detail ->
+                        detail.copy(
+                            localId = 0L,
+                            penjualanLocalId = insertedMasterId,
+                            idJualServer = master.serverId
+                        )
+                    }
+                )
+            }
+        }
+    }
+
+    @androidx.room.Transaction
+    suspend fun replaceKayuLogDetailsForMaster(
+        penjualanLocalId: Long,
+        idJualServer: Long?,
+        logs: List<PenjualanKayuLogDetailEntity>
+    ) {
+        deleteKayuLogDetailsForMaster(penjualanLocalId)
+        if (logs.isNotEmpty()) {
+            insertKayuLogDetails(
+                logs.map { detail ->
+                    detail.copy(
+                        localId = 0L,
+                        penjualanLocalId = penjualanLocalId,
+                        idJualServer = idJualServer
+                    )
+                }
+            )
         }
     }
 }
@@ -711,6 +780,7 @@ interface OvenDao {
         PenerimaanDetailEntity::class,
         MdfTebalEntity::class,
         PenjualanEntity::class,
+        PenjualanKayuLogDetailEntity::class,
         GalaranPaletEntity::class,
         GalaranItemEntity::class,
         PapanPaletEntity::class,
@@ -718,7 +788,7 @@ interface OvenDao {
         OvenMasterEntity::class,
         OvenDetailEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = false
 )
 @TypeConverters(KayuTypeConverters::class)
@@ -747,6 +817,7 @@ abstract class AppDatabase : RoomDatabase() {
             timberDao().deleteAllKayuCbm()
             penerimaanDao().deleteAllSyncedDetails()
             penerimaanDao().deleteAllSyncedPenerimaan()
+            penjualanDao().deleteAllSyncedKayuLogDetails()
             penjualanDao().deleteAllSyncedPenjualan()
             galaranDao().deleteAllSyncedItems()
             galaranDao().deleteAllSyncedPalets()
@@ -836,6 +907,35 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE penjualan ADD COLUMN tglGraji TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE penjualan ADD COLUMN lokasiGraji TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE penjualan ADD COLUMN gudang TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE penjualan ADD COLUMN idPeng INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS penjualan_kayu_log (
+                        localId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        serverId INTEGER,
+                        penjualanLocalId INTEGER NOT NULL,
+                        idJualServer INTEGER,
+                        kodeLog TEXT NOT NULL,
+                        diameter REAL NOT NULL,
+                        panjang REAL NOT NULL,
+                        cbmLog REAL NOT NULL,
+                        tipeLog TEXT NOT NULL,
+                        kayu TEXT NOT NULL,
+                        rpJual REAL NOT NULL,
+                        FOREIGN KEY(penjualanLocalId) REFERENCES penjualan(localId) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_penjualan_kayu_log_penjualanLocalId ON penjualan_kayu_log(penjualanLocalId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_penjualan_kayu_log_idJualServer ON penjualan_kayu_log(idJualServer)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -843,7 +943,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "kayu_karanganyar.db"
                 )
-                    .addMigrations(MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+                    .addMigrations(MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

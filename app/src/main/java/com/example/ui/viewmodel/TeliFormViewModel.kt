@@ -116,10 +116,19 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     val normalizedWood = existingFilter.selectableKayuOptions.firstOrNull {
                         it.equals(existingWood, ignoreCase = true)
                     } ?: existingWood
-                    val effectiveNota = if (existing.nota.adminTeli.isBlank() && adminTeliDefault.isNotBlank()) {
+                    val baseNota = if (existing.nota.adminTeli.isBlank() && adminTeliDefault.isNotBlank()) {
                         existing.nota.copy(adminTeli = adminTeliDefault)
                     } else {
                         existing.nota
+                    }
+                    val effectiveNota = if (existing.logs.isNotEmpty()) {
+                        baseNota.copy(
+                            jmlPcs = existing.logs.size,
+                            totalCbm = existing.logs.sumOf { it.cbmLog },
+                            totalRp = existing.logs.sumOf { it.rpBeli }
+                        )
+                    } else {
+                        baseNota
                     }
                     _uiState.update {
                         it.copy(

@@ -45,6 +45,7 @@ import com.example.data.local.PenerimaanEntity
 import com.example.data.local.PenerimaanJenis
 import com.example.data.local.PenjualanEntity
 import com.example.data.local.PenjualanJenis
+import com.example.data.local.PenjualanKayuLogDetailEntity
 import com.example.data.local.SepekanPeriodEntity
 import com.example.data.local.SessionAndConfigEntity
 import com.example.data.local.SupplierEntity
@@ -58,6 +59,7 @@ import com.example.data.repository.NotaWithLogs
 import com.example.data.repository.OvenWithDetails
 import com.example.data.repository.PapanPaletWithItems
 import com.example.data.repository.PenerimaanWithDetails
+import com.example.data.repository.PenjualanWithKayuLogs
 import com.example.helpers.AppHelpers
 import com.example.helpers.DatabaseHelpers
 import com.example.ui.components.SepekanPeriodComboBox
@@ -83,6 +85,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -691,7 +695,20 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("DAFTAR KAYU BAYUR BULAN DESEMBER 2026").assertIsDisplayed()
         composeTestRule.onNodeWithTag("has_timber_grid")
             .performScrollToNode(hasTestTag("nota_card_1"))
-        composeTestRule.onNodeWithText("Y0001").assertIsDisplayed()
+        // List hanya menampilkan master + summary (detail Y0001 belum tampil di list)
+        composeTestRule.onNodeWithText("Y0001").assertDoesNotExist()
+        // Ketuk nota -> dialog detail terbuka dengan tombol X, Print, Hapus, Tambah Kayu, & baris Y0001
+        composeTestRule.onNodeWithTag("nota_card_1").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("penerimaan_kayu_detail_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_detail_close_icon").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_detail_print_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_detail_edit_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_detail_delete_button").assertIsDisplayed()
+        val y0001Bounds = composeTestRule.onNodeWithText("Y0001").performScrollTo().assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("Kolom detail Y0001 tidak boleh menyusut", (y0001Bounds.right - y0001Bounds.left).value > 20f)
+        composeTestRule.onNodeWithTag("penerimaan_detail_close_icon").performClick()
+        composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("kayu_filter_jati").performClick()
         composeTestRule.waitForIdle()
@@ -701,7 +718,12 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("DAFTAR KAYU JATI BULAN DESEMBER 2026").assertIsDisplayed()
         composeTestRule.onNodeWithTag("has_timber_grid")
             .performScrollToNode(hasTestTag("nota_card_1"))
-        composeTestRule.onNodeWithText("J0001").assertIsDisplayed()
+        composeTestRule.onNodeWithText("J0001").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("nota_card_1").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("J0001").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_detail_close_icon").performClick()
+        composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("kayu_filter_lain").performClick()
         composeTestRule.waitForIdle()
@@ -711,7 +733,12 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("DAFTAR KAYU LAIN - LAIN BULAN DESEMBER 2026").assertIsDisplayed()
         composeTestRule.onNodeWithTag("has_timber_grid")
             .performScrollToNode(hasTestTag("nota_card_1"))
-        composeTestRule.onNodeWithText("N930").assertIsDisplayed()
+        composeTestRule.onNodeWithText("N930").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("nota_card_1").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("N930").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_detail_close_icon").performClick()
+        composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("add_penerimaan_button").assertIsDisplayed().performClick()
         assertTrue(addClicked)
@@ -3474,6 +3501,472 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         assertEquals(400_000.0, capturedRpBeli ?: 0.0, 0.1)
         assertEquals(600_000.0, capturedRpJual ?: 0.0, 0.1)
+    }
+
+    @Test
+    fun migration14To15_addsPenjualanMasterFieldsAndKayuLogDetailTable() {
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name("migration_14_15_test.db")
+                .callback(object : SupportSQLiteOpenHelper.Callback(14) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE penjualan (
+                                localId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                                serverId INTEGER,
+                                jenisPenjualan TEXT NOT NULL,
+                                kodeDokumen TEXT NOT NULL,
+                                tanggal TEXT NOT NULL,
+                                pembeli TEXT NOT NULL,
+                                spesifikasi TEXT NOT NULL,
+                                jumlah REAL NOT NULL,
+                                satuan TEXT NOT NULL,
+                                nilaiRp REAL NOT NULL,
+                                catatan TEXT NOT NULL,
+                                operatorNama TEXT NOT NULL,
+                                syncStatus TEXT NOT NULL,
+                                lastSyncError TEXT,
+                                updatedAtMs INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        helper.use {
+            val sqlDb = it.writableDatabase
+            AppDatabase.MIGRATION_14_15.migrate(sqlDb)
+            sqlDb.execSQL(
+                """
+                INSERT INTO penjualan (
+                    serverId, jenisPenjualan, kodeDokumen, tanggal, pembeli, spesifikasi,
+                    jumlah, satuan, nilaiRp, catatan, operatorNama, syncStatus, lastSyncError,
+                    updatedAtMs, tglGraji, lokasiGraji, gudang, idPeng
+                ) VALUES (
+                    588, 'PENJUALAN_KAYU', 'BK-26-273', '2026-12-12', 'Edy Purwanto 330', 'STANDART',
+                    5.39, 'm³', 7905750.0, '', 'Fico', 'SYNCED_LOCKED', NULL,
+                    123456, '2026-12-12', 'Kecapi', 'KECAPI', 330
+                )
+                """.trimIndent()
+            )
+            sqlDb.execSQL(
+                """
+                INSERT INTO penjualan_kayu_log (
+                    serverId, penjualanLocalId, idJualServer, kodeLog, diameter, panjang, cbmLog, tipeLog, kayu, rpJual
+                ) VALUES (
+                    10, 1, 588, 'Z1940', 33.0, 150.0, 0.13, 'A3', 'STANDART', 208000.0
+                )
+                """.trimIndent()
+            )
+            sqlDb.query("SELECT tglGraji, gudang, idPeng FROM penjualan WHERE serverId = 588").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("2026-12-12", cursor.getString(0))
+                assertEquals("KECAPI", cursor.getString(1))
+                assertEquals(330L, cursor.getLong(2))
+            }
+            sqlDb.query("SELECT kodeLog, rpJual FROM penjualan_kayu_log WHERE idJualServer = 588").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("Z1940", cursor.getString(0))
+                assertEquals(208000.0, cursor.getDouble(1), 0.1)
+            }
+        }
+    }
+
+    @Test
+    fun penjualanKayu_daoPersistsMasterDetailAndCascadeDeletes() = runBlocking {
+        val master = PenjualanEntity(
+            serverId = 588L,
+            jenisPenjualan = PenjualanJenis.KAYU.key,
+            kodeDokumen = "BK-26-273",
+            tanggal = "2026-12-12",
+            pembeli = "Edy Purwanto 330",
+            spesifikasi = "STANDART",
+            jumlah = 0.40,
+            satuan = "m³",
+            nilaiRp = 667_000.0,
+            operatorNama = "Fico",
+            syncStatus = SyncStatus.SYNCED_LOCKED,
+            tglGraji = "2026-12-12",
+            lokasiGraji = "Kecapi",
+            gudang = "KECAPI",
+            idPeng = 330L
+        )
+        val details = listOf(
+            PenjualanKayuLogDetailEntity(
+                serverId = 1001L,
+                penjualanLocalId = 0L,
+                idJualServer = 588L,
+                kodeLog = "Z1940",
+                diameter = 33.0,
+                panjang = 150.0,
+                cbmLog = 0.13,
+                tipeLog = "A3",
+                kayu = "STANDART",
+                rpJual = 208_000.0
+            ),
+            PenjualanKayuLogDetailEntity(
+                serverId = 1002L,
+                penjualanLocalId = 0L,
+                idJualServer = 588L,
+                kodeLog = "Z2062",
+                diameter = 40.0,
+                panjang = 200.0,
+                cbmLog = 0.27,
+                tipeLog = "A4",
+                kayu = "STANDART",
+                rpJual = 459_000.0
+            )
+        )
+
+        db.penjualanDao().replacePenjualanKayuInRange(
+            tglAwal = "2026-12-01",
+            tglAkhir = "2026-12-31",
+            bundles = listOf(master to details)
+        )
+
+        val repo = AppRepository(
+            context = context,
+            sessionDao = db.sessionDao(),
+            supplierDao = db.supplierDao(),
+            timberDao = db.timberDao(),
+            penerimaanDao = db.penerimaanDao(),
+            penjualanDao = db.penjualanDao(),
+            galaranDao = db.galaranDao(),
+            papanDao = db.papanDao(),
+            mdfTebalDao = db.mdfTebalDao(),
+            ovenDao = db.ovenDao()
+        )
+        val observed = repo.observePenjualanWithKayuLogs(
+            jenisPenjualan = PenjualanJenis.KAYU.key,
+            tglAwal = "2026-12-01",
+            tglAkhir = "2026-12-31"
+        ).first()
+        assertEquals(1, observed.size)
+        assertEquals("BK-26-273", observed.first().master.kodeDokumen)
+        assertEquals(2, observed.first().logs.size)
+        assertEquals("Z1940", observed.first().logs.first().kodeLog)
+
+        val masterLocalId = observed.first().master.localId
+        val deletedCount = db.penjualanDao().deleteByIdAnyStatus(masterLocalId)
+        assertEquals(1, deletedCount)
+        assertTrue(db.penjualanDao().getKayuLogDetailsForMaster(masterLocalId).isEmpty())
+    }
+
+    @Test
+    fun penjualanKayu_summaryHelperGroupsAndSortsTipeLog() {
+        val logs = listOf(
+            PenjualanKayuLogDetailEntity(penjualanLocalId = 1L, kodeLog = "Z2066", tipeLog = "A6", cbmLog = 0.64),
+            PenjualanKayuLogDetailEntity(penjualanLocalId = 1L, kodeLog = "Z1940", tipeLog = "A3", cbmLog = 0.13),
+            PenjualanKayuLogDetailEntity(penjualanLocalId = 1L, kodeLog = "Z1941", tipeLog = "A3", cbmLog = 0.17),
+            PenjualanKayuLogDetailEntity(penjualanLocalId = 1L, kodeLog = "Z2061", tipeLog = "A4", cbmLog = 0.41)
+        )
+        val summary = AppHelpers.buildPenjualanKayuTipeSummary(logs)
+        assertEquals("2 A3 0,30 m³ | 1 A4 0,41 m³ | 1 A6 0,64 m³", summary)
+        assertEquals("12/12/2026", AppHelpers.formatDateSlashId("2026-12-12"))
+    }
+
+    @Test
+    fun penjualanKayuListScreen_rendersMasterDetailAndOpensDialogWithPrintAndDeleteConfirm() {
+        val period = SepekanPeriodEntity(
+            wulan = "Desember 2026",
+            tglAwal = "2026-12-01",
+            tglAkhir = "2026-12-31",
+            sortOrder = 0
+        )
+        val master = PenjualanEntity(
+            localId = 10L,
+            serverId = 588L,
+            jenisPenjualan = PenjualanJenis.KAYU.key,
+            kodeDokumen = "BK-26-273",
+            tanggal = "2026-12-12",
+            pembeli = "Edy Purwanto 330",
+            spesifikasi = "STANDART",
+            jumlah = 0.40,
+            satuan = "m³",
+            nilaiRp = 667_000.0,
+            operatorNama = "Fico",
+            syncStatus = SyncStatus.SYNCED_LOCKED,
+            tglGraji = "2026-12-12",
+            lokasiGraji = "Kecapi",
+            gudang = "KECAPI",
+            idPeng = 330L
+        )
+        val logs = listOf(
+            PenjualanKayuLogDetailEntity(
+                localId = 1L,
+                serverId = 1001L,
+                penjualanLocalId = 10L,
+                idJualServer = 588L,
+                kodeLog = "Z1940",
+                diameter = 33.0,
+                panjang = 150.0,
+                cbmLog = 0.13,
+                tipeLog = "A3",
+                kayu = "STANDART",
+                rpJual = 208_000.0
+            ),
+            PenjualanKayuLogDetailEntity(
+                localId = 2L,
+                serverId = 1002L,
+                penjualanLocalId = 10L,
+                idJualServer = 588L,
+                kodeLog = "Z2062",
+                diameter = 40.0,
+                panjang = 200.0,
+                cbmLog = 0.27,
+                tipeLog = "A4",
+                kayu = "STANDART",
+                rpJual = 459_000.0
+            )
+        )
+        var deletedMaster: PenjualanEntity? = null
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                PenjualanListScreen(
+                    jenisPenjualan = PenjualanJenis.KAYU.key,
+                    moduleTitle = "Penjualan Kayu Log",
+                    session = ActiveUserSession(
+                        isLoggedIn = true,
+                        nama = "Fico",
+                        nik = "001",
+                        permPenerimaan = true,
+                        permPenjualan = true
+                    ),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Jaringan Kantor"
+                    ),
+                    periods = listOf(period),
+                    selectedPeriod = period,
+                    items = listOf(master),
+                    isRefreshing = false,
+                    onSelectPeriod = {},
+                    onRefresh = {},
+                    onSyncAllReady = {},
+                    onSaveItem = {},
+                    onLockItem = {},
+                    onDeleteItem = {},
+                    onHomeClick = {},
+                    onLogoutClick = {},
+                    kayuDetailBundles = listOf(PenjualanWithKayuLogs(master, logs)),
+                    onLoadKayuDetails = { logs },
+                    onDeleteKayuJual = { deletedMaster = it }
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // List menampilkan ringkasan master + total & tipe log saja (detail belum ditampilkan di list)
+        composeTestRule.onNodeWithText("BK-26-273").assertIsDisplayed()
+        composeTestRule.onNodeWithText("2 Pcs • 0,40 m³").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Z1940").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Z2062").assertDoesNotExist()
+
+        // Tap kartu -> dialog master-detail terbuka dengan detail lengkap (lebar > 20dp), Print & Hapus
+        composeTestRule.onNodeWithTag("penjualan_kayu_card_10").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("penjualan_kayu_detail_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penjualan_detail_print_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penjualan_detail_delete_button").assertIsDisplayed()
+
+        // Pastikan tabel detail ter-render penuh (kolom kiri Z1940 & kolom kanan 208.000 tidak menyusut)
+        val z1940Bounds = composeTestRule.onNodeWithText("Z1940").performScrollTo().assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("Kolom detail Z1940 tidak boleh menyusut/kosong", (z1940Bounds.right - z1940Bounds.left).value > 20f)
+        val hargaBounds = composeTestRule.onNodeWithText("208.000").performScrollTo().assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("Kolom harga 208.000 tidak boleh menyusut/kosong", (hargaBounds.right - hargaBounds.left).value > 20f)
+        composeTestRule.onNodeWithText("Z2062").performScrollTo().assertIsDisplayed()
+
+        // Klik Hapus -> konfirmasi hapus memanggil onDeleteKayuJual
+        composeTestRule.onNodeWithTag("penjualan_detail_delete_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("penjualan_delete_confirm_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(588L, deletedMaster?.serverId)
+    }
+
+    @Test
+    fun penerimaanKayuDetailDialog_draftNotaShowsPrintHapusTambahKayuAndXClose() {
+        val period = SepekanPeriodEntity(
+            wulan = "Desember 2026",
+            tglAwal = "2026-12-01",
+            tglAkhir = "2026-12-31",
+            sortOrder = 0
+        )
+        val draftNota = KayuMasukEntity(
+            localId = 7L,
+            kodeNota = "TB26095-0007",
+            tgl = "2026-12-14",
+            weekNumber = 51,
+            hariLabel = "14/12 Senin",
+            wulanLabel = "Desember 2026",
+            idSup = 95L,
+            namaSup = "Barokah 095",
+            kodeSup3Digit = "095",
+            lokasi = "KECAPI",
+            gudang = "KARANG ANYAR",
+            asal = "Jepara",
+            adminTeli = "Frendy",
+            jmlPcs = 1,
+            totalCbm = 0.250,
+            totalRp = 400_000.0,
+            syncStatus = SyncStatus.LOCAL_DRAFT
+        )
+        val draftLog = KayuLogEntity(
+            localId = 70L,
+            notaLocalId = 7L,
+            kodeLog = "Y7001",
+            nomerBarcode = "2500000000700",
+            kayu = "Bayur",
+            tipeLog = "A3",
+            panjang = 200.0,
+            diameter = 35.0,
+            cbmLog = 0.250,
+            rpBeli = 400_000.0,
+            syncStatus = SyncStatus.LOCAL_DRAFT
+        )
+        var openedEditorId: Long? = null
+        var deletedMaster: KayuMasukEntity? = null
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                PenerimaanListScreen(
+                    jenisPenerimaan = PENERIMAAN_JENIS_KAYU_LOG,
+                    moduleTitle = "Daftar Kayu Log",
+                    session = ActiveUserSession(isLoggedIn = true, nama = "Frendy", nik = "01", permPenerimaan = true),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Jaringan Kantor"
+                    ),
+                    periods = listOf(period),
+                    selectedPeriod = period,
+                    selectedKayuType = TimberKayuFilter.BAYUR,
+                    notasWithLogs = listOf(NotaWithLogs(draftNota, listOf(draftLog))),
+                    isRefreshing = false,
+                    onSelectPeriod = {},
+                    onRefresh = {},
+                    onSyncAllReady = {},
+                    onOpenNota = { openedEditorId = it },
+                    onDeleteKayuMasuk = { deletedMaster = it },
+                    onHomeClick = {},
+                    onLogoutClick = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Y7001").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("has_timber_grid")
+            .performScrollToNode(hasTestTag("nota_card_7"))
+        composeTestRule.onNodeWithTag("nota_card_7").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("penerimaan_kayu_detail_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_detail_close_icon").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_detail_print_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_detail_edit_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_detail_delete_button").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Y7001").performScrollTo().assertIsDisplayed()
+
+        // Tap Edit -> membuka editor TeliFormScreen dengan nota yang sama
+        composeTestRule.onNodeWithTag("penerimaan_detail_edit_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(7L, openedEditorId)
+
+        // Buka lagi dan uji konfirmasi Hapus
+        composeTestRule.onNodeWithTag("nota_card_7").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("penerimaan_detail_delete_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("penerimaan_delete_confirm_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(7L, deletedMaster?.localId)
+    }
+
+    @Test
+    fun penerimaanKayu_deleteSyncedNota_removesMasterAndDetailsLocallyWhenNoServerIdOrViaDao() = runBlocking {
+        val dao = db.timberDao()
+        val masterId = dao.insertNota(
+            KayuMasukEntity(
+                serverId = 244L,
+                kodeNota = "TB26495-0244",
+                tgl = "2026-12-10",
+                weekNumber = 50,
+                hariLabel = "10/12 Kamis",
+                wulanLabel = "Desember 2026",
+                idSup = 495L,
+                namaSup = "Rizka KECAPI",
+                kodeSup3Digit = "495",
+                lokasi = "KECAPI",
+                gudang = "KECAPI",
+                asal = "Pacitan",
+                adminTeli = "Frendy",
+                jmlPcs = 2,
+                totalCbm = 0.25,
+                totalRp = 362_500.0,
+                syncStatus = SyncStatus.SYNCED_LOCKED
+            )
+        )
+        dao.insertLogs(
+            listOf(
+                KayuLogEntity(0L, 1001L, masterId, 244L, "Y7991", "1", "Bayur", "A2", 200.0, 25.0, 0.11, 159_500.0, SyncStatus.SYNCED_LOCKED),
+                KayuLogEntity(0L, 1002L, masterId, 244L, "Y7997", "2", "Bayur", "A2", 200.0, 28.0, 0.14, 203_000.0, SyncStatus.SYNCED_LOCKED)
+            )
+        )
+
+        assertEquals(2, dao.getLogsForNota(masterId).size)
+        assertNotNull(dao.getNotaById(masterId))
+
+        assertEquals(2, dao.deleteAllLogsForNota(masterId))
+        assertEquals(1, dao.deleteNotaByIdAnyStatus(masterId))
+        assertEquals(0, dao.getLogsForNota(masterId).size)
+        assertNull(dao.getNotaById(masterId))
+
+        val draftId = dao.insertNota(
+            KayuMasukEntity(
+                serverId = null,
+                kodeNota = "TB26495-0245",
+                tgl = "2026-12-11",
+                weekNumber = 50,
+                hariLabel = "11/12 Jumat",
+                wulanLabel = "Desember 2026",
+                idSup = 495L,
+                namaSup = "Rizka KECAPI",
+                kodeSup3Digit = "495",
+                lokasi = "KECAPI",
+                gudang = "KECAPI",
+                asal = "Pacitan",
+                adminTeli = "Frendy",
+                jmlPcs = 1,
+                totalCbm = 0.11,
+                totalRp = 159_500.0,
+                syncStatus = SyncStatus.LOCAL_DRAFT
+            )
+        )
+        dao.insertLog(
+            KayuLogEntity(0L, null, draftId, null, "Y7999", "3", "Bayur", "A2", 200.0, 25.0, 0.11, 159_500.0, SyncStatus.LOCAL_DRAFT)
+        )
+        val repo = AppRepository(
+            context = context,
+            sessionDao = db.sessionDao(),
+            supplierDao = db.supplierDao(),
+            timberDao = dao,
+            penerimaanDao = db.penerimaanDao(),
+            penjualanDao = db.penjualanDao(),
+            galaranDao = db.galaranDao(),
+            papanDao = db.papanDao(),
+            mdfTebalDao = db.mdfTebalDao()
+        )
+        val draftEntity = dao.getNotaById(draftId)!!
+        val delRes = repo.deletePenerimaanKayu(draftEntity)
+        assertTrue(delRes.isSuccess)
+        assertEquals(1, delRes.getOrDefault(-1))
+        assertNull(dao.getNotaById(draftId))
+        assertEquals(0, dao.getLogsForNota(draftId).size)
     }
 }
 

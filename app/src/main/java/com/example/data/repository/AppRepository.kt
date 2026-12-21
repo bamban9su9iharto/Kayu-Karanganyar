@@ -25,6 +25,7 @@ import com.example.data.local.PenerimaanJenis
 import com.example.data.local.PenjualanDao
 import com.example.data.local.PenjualanEntity
 import com.example.data.local.PenjualanJenis
+import com.example.data.local.PenjualanKayuLogDetailEntity
 import com.example.data.local.SepekanPeriodEntity
 import com.example.data.local.SessionDao
 import com.example.data.local.SupplierDao
@@ -47,6 +48,15 @@ import kotlin.math.roundToLong
 data class NotaWithLogs(
     val nota: KayuMasukEntity,
     val logs: List<KayuLogEntity>
+)
+
+/**
+ * Model gabungan satu nota Penjualan Kayu Log (`produksi.kayu_jual`) beserta daftar batang
+ * detailnya (`produksi.kayu_log` dengan `id_jual = master.ID`).
+ */
+data class PenjualanWithKayuLogs(
+    val master: PenjualanEntity,
+    val logs: List<PenjualanKayuLogDetailEntity>
 )
 
 /**
@@ -906,6 +916,59 @@ class AppRepository(
         timberDao.deleteUnlockedLogsForNota(localId)
         timberDao.deleteUnlockedNota(localId)
         return Result.success(Unit)
+    }
+
+    /**
+     * Menghapus nota Penerimaan Kayu Log dari `produksi.kayu_masuk` beserta seluruh detail
+     * di `produksi.kayu_log` (`id_masuk = <id master>`) dalam satu transaksi MySQL atomik,
+     * lalu menghapus master & detail dari SQLite lokal. Untuk draf lokal (`serverId == null`),
+     * penghapusan dilakukan langsung di SQLite lokal.
+     */
+    suspend fun deletePenerimaanKayu(nota: KayuMasukEntity): Result<Int> = withContext(Dispatchers.IO) {
+        val serverId = nota.serverId
+        if (serverId == null || serverId <= 0L) {
+            val localLogs = if (nota.localId > 0L) {
+                timberDao.deleteAllLogsForNota(nota.localId)
+            } else 0
+            if (nota.localId > 0L) {
+                timberDao.deleteNotaByIdAnyStatus(nota.localId)
+            }
+            return@withContext Result.success(localLogs)
+        }
+
+        val txResult = DatabaseHelpers.execTransaction(context, sessionDao, "produksi") { conn ->
+            val cols = runCatching { readColumnsFromTable(conn, "produksi", "kayu_masuk") }
+                .getOrDefault(emptyList())
+            val idColName = findRemoteColumn(cols, "ID", "id", "id_masuk")?.name ?: "ID"
+
+            val deletedLogs = conn.prepareStatement(
+                "DELETE FROM produksi.kayu_log WHERE id_masuk = ?"
+            ).use { stmt ->
+                stmt.setLong(1, serverId)
+                stmt.executeUpdate()
+            }
+
+            conn.prepareStatement(
+                "DELETE FROM produksi.kayu_masuk WHERE ${safeSqlIdent(idColName)} = ?"
+            ).use { stmt ->
+                stmt.setLong(1, serverId)
+                stmt.executeUpdate()
+            }
+
+            deletedLogs
+        }
+
+        if (txResult.isFailure) {
+            val err = txResult.exceptionOrNull()?.localizedMessage
+                ?: "Gagal menghapus data penerimaan di server. Pastikan koneksi aktif."
+            return@withContext Result.failure(IllegalStateException(err))
+        }
+
+        if (nota.localId > 0L) {
+            timberDao.deleteAllLogsForNota(nota.localId)
+            timberDao.deleteNotaByIdAnyStatus(nota.localId)
+        }
+        Result.success(txResult.getOrDefault(0))
     }
 
     /**
@@ -3090,6 +3153,360 @@ class AppRepository(
         }
     }
 
+    fun observePenjualanWithKayuLogs(
+        jenisPenjualan: String,
+        tglAwal: String = "",
+        tglAkhir: String = ""
+    ): Flow<List<PenjualanWithKayuLogs>> {
+        return combine(
+            observePenjualan(jenisPenjualan, tglAwal, tglAkhir),
+            penjualanDao.observeAllKayuLogDetails()
+        ) { masters, allLogs ->
+            val grouped = allLogs.groupBy { it.penjualanLocalId }
+            masters.map { master ->
+                val logsForMaster = grouped[master.localId].orEmpty().sortedWith(
+                    compareBy<PenjualanKayuLogDetailEntity> { detail ->
+                        val num = detail.tipeLog.filter(Char::isDigit).toIntOrNull() ?: Int.MAX_VALUE
+                        num
+                    }.thenBy { it.tipeLog }.thenBy { it.kodeLog }.thenBy { it.localId }
+                )
+                PenjualanWithKayuLogs(master = master, logs = logsForMaster)
+            }
+        }
+    }
+
+    private fun extractFirstNonBlank(map: Map<String, String>, vararg keys: String): String {
+        for (key in keys) {
+            val found = map[key.lowercase()]?.trim().orEmpty()
+            if (found.isNotBlank()) return found
+        }
+        return ""
+    }
+
+    private fun extractFirstDouble(map: Map<String, String>, vararg keys: String): Double? {
+        for (key in keys) {
+            val raw = map[key.lowercase()]?.trim()?.replace(",", ".").orEmpty()
+            if (raw.isNotBlank()) {
+                val parsed = raw.toDoubleOrNull()
+                if (parsed != null) return parsed
+            }
+        }
+        return null
+    }
+
+    private fun extractFirstLong(map: Map<String, String>, vararg keys: String): Long? {
+        for (key in keys) {
+            val raw = map[key.lowercase()]?.trim().orEmpty()
+            if (raw.isNotBlank()) {
+                val parsed = raw.toLongOrNull()
+                if (parsed != null) return parsed
+            }
+        }
+        return null
+    }
+
+    private fun normalizeIsoDate(raw: String, fallback: String = ""): String {
+        val trimmed = raw.trim()
+        return if (trimmed.length >= 10 && trimmed[4] == '-' && trimmed[7] == '-') {
+            trimmed.substring(0, 10)
+        } else {
+            trimmed.ifBlank { fallback }
+        }
+    }
+
+    private fun queryKayuLogDetailsByIdJualList(
+        conn: java.sql.Connection,
+        idJualList: List<Long>
+    ): Map<Long, List<PenjualanKayuLogDetailEntity>> {
+        if (idJualList.isEmpty()) return emptyMap()
+        val result = linkedMapOf<Long, MutableList<PenjualanKayuLogDetailEntity>>()
+        idJualList.distinct().chunked(200).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql = """
+                select a.kode_log, a.D, a.P, a.cbm_log, a.tipe_log, a.kayu, a.rp_jual, a.*
+                from produksi.kayu_log a
+                where a.id_jual in ($placeholders)
+                order by a.id_jual asc, a.tipe_log asc, a.kode_log asc
+            """.trimIndent()
+            conn.prepareStatement(sql).use { stmt ->
+                chunk.forEachIndexed { idx, idJual -> stmt.setLong(idx + 1, idJual) }
+                stmt.executeQuery().use { rs ->
+                    val meta = rs.metaData
+                    val colCount = meta.columnCount
+                    var idColIdx = -1
+                    var idJualColIdx = -1
+                    for (i in 8..colCount) {
+                        val label = meta.getColumnLabel(i).orEmpty().trim().lowercase()
+                        if (idColIdx == -1 && (label == "id" || label == "id_log")) idColIdx = i
+                        if (idJualColIdx == -1 && label == "id_jual") idJualColIdx = i
+                    }
+                    while (rs.next()) {
+                        val kodeLog = rs.getString(1)?.trim().orEmpty()
+                        val d = rs.getDouble(2)
+                        val p = rs.getDouble(3)
+                        val cbmLog = rs.getDouble(4)
+                        val tipeLog = rs.getString(5)?.trim().orEmpty()
+                        val kayu = rs.getString(6)?.trim().orEmpty()
+                        val rpJual = rs.getDouble(7)
+                        val detailServerId = if (idColIdx in 1..colCount) {
+                            rs.getLong(idColIdx).takeIf { !rs.wasNull() && it > 0L }
+                        } else null
+                        val idJualVal = if (idJualColIdx in 1..colCount) {
+                            rs.getLong(idJualColIdx)
+                        } else {
+                            if (chunk.size == 1) chunk.first() else 0L
+                        }
+                        if (idJualVal <= 0L) continue
+                        val list = result.getOrPut(idJualVal) { mutableListOf() }
+                        list.add(
+                            PenjualanKayuLogDetailEntity(
+                                serverId = detailServerId,
+                                penjualanLocalId = 0L,
+                                idJualServer = idJualVal,
+                                kodeLog = kodeLog,
+                                diameter = d,
+                                panjang = p,
+                                cbmLog = cbmLog,
+                                tipeLog = tipeLog,
+                                kayu = kayu,
+                                rpJual = rpJual
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private suspend fun refreshPenjualanKayuFromServer(
+        tglAwal: String,
+        tglAkhir: String
+    ): Result<RemoteTableSyncResult> = withContext(Dispatchers.IO) {
+        val dbOpen = DatabaseHelpers.openDB(context, sessionDao, "produksi")
+        val conn = dbOpen.connection
+            ?: return@withContext Result.failure(
+                IllegalStateException(dbOpen.errorMessage ?: "Gagal terhubung ke server perusahaan.")
+            )
+
+        return@withContext try {
+            val bundles = conn.use { c ->
+                val hasDateRange = tglAwal.isNotBlank() && tglAkhir.isNotBlank()
+                val whereClause = if (hasDateRange) "where a.tgl between ? and ?" else ""
+                val sql = """
+                    select a.*, b.Nom_fournisseur
+                    from produksi.kayu_jual a
+                    left outer join akses.fournisseur b on b.Ref_fournisseur = a.id_peng
+                    $whereClause
+                    order by a.tgl desc
+                """.trimIndent()
+
+                val masterRows = mutableListOf<Map<String, String>>()
+                c.prepareStatement(sql).use { stmt ->
+                    if (hasDateRange) {
+                        stmt.setString(1, tglAwal)
+                        stmt.setString(2, tglAkhir)
+                    }
+                    stmt.executeQuery().use { rs ->
+                        val meta = rs.metaData
+                        val colCount = meta.columnCount
+                        while (rs.next()) {
+                            val row = linkedMapOf<String, String>()
+                            for (i in 1..colCount) {
+                                val label = meta.getColumnLabel(i)?.trim().orEmpty().lowercase()
+                                if (label.isBlank()) continue
+                                val value = rs.getString(i)?.trim().orEmpty()
+                                if (!row.containsKey(label) || value.isNotBlank()) {
+                                    row[label] = value
+                                }
+                            }
+                            masterRows.add(row)
+                        }
+                    }
+                }
+
+                val idJualList = masterRows.mapNotNull { row ->
+                    extractFirstLong(row, "id", "id_jual")
+                }.filter { it > 0L }
+                val detailsByIdJual = queryKayuLogDetailsByIdJualList(c, idJualList)
+                val now = System.currentTimeMillis()
+
+                masterRows.mapNotNull { row ->
+                    val serverId = extractFirstLong(row, "id", "id_jual") ?: return@mapNotNull null
+                    val logs = detailsByIdJual[serverId].orEmpty()
+                    val tgl = normalizeIsoDate(
+                        extractFirstNonBlank(row, "tgl", "tgl_jual", "tanggal"),
+                        AppHelpers.todayIsoDate()
+                    )
+                    val tglGraji = normalizeIsoDate(
+                        extractFirstNonBlank(row, "tgl_graji", "tanggal_graji")
+                    )
+                    val lokasiGraji = extractFirstNonBlank(row, "lokasi_graji", "lokasi", "tempat_graji")
+                    val gudang = extractFirstNonBlank(row, "gudang", "cabang", "lokasi_simpan")
+                    val idPeng = extractFirstLong(row, "id_peng", "id_pembeli", "id_cust") ?: 0L
+                    val pembeli = extractFirstNonBlank(
+                        row,
+                        "nom_fournisseur",
+                        "pembeli",
+                        "nama_pembeli",
+                        "nama_buyer",
+                        "nama_cust"
+                    ).ifBlank { if (idPeng > 0L) "Pembeli #$idPeng" else "-" }
+                    val kodeNota = extractFirstNonBlank(
+                        row,
+                        "kode_nota",
+                        "kode",
+                        "no_nota",
+                        "nota",
+                        "kode_jual",
+                        "nomer"
+                    ).ifBlank { "BK-$serverId" }
+                    val adminTeli = extractFirstNonBlank(
+                        row,
+                        "admin_teli",
+                        "admin",
+                        "admin_jual",
+                        "operator",
+                        "user_name",
+                        "user"
+                    )
+                    val catatan = extractFirstNonBlank(row, "keterangan", "ket", "catatan", "note")
+                    val masterCbm = extractFirstDouble(row, "cbm", "total_cbm", "cbm_log", "jml_cbm", "volume")
+                    val detailCbmSum = logs.sumOf { it.cbmLog }
+                    val totalCbm = if (masterCbm != null && masterCbm > 0.0) masterCbm else detailCbmSum
+
+                    val masterRp = extractFirstDouble(row, "tot_rp", "total_rp", "rp_jual", "nilai_rp", "total", "grand_total")
+                    val detailRpSum = logs.sumOf { it.rpJual }
+                    val totalRp = if (masterRp != null && masterRp > 0.0) masterRp else detailRpSum
+
+                    val spesifikasi = extractFirstNonBlank(row, "kayu", "jenis_kayu", "spesifikasi")
+                        .ifBlank {
+                            logs.map { it.kayu.trim() }.filter { it.isNotBlank() }.distinct().joinToString(", ")
+                                .ifBlank { "Kayu Log" }
+                        }
+
+                    val masterEntity = PenjualanEntity(
+                        localId = 0L,
+                        serverId = serverId,
+                        jenisPenjualan = PenjualanJenis.KAYU.key,
+                        kodeDokumen = kodeNota,
+                        tanggal = tgl,
+                        pembeli = pembeli,
+                        spesifikasi = spesifikasi,
+                        jumlah = totalCbm,
+                        satuan = PenjualanJenis.KAYU.defaultUnit,
+                        nilaiRp = totalRp,
+                        catatan = catatan,
+                        operatorNama = adminTeli,
+                        syncStatus = SyncStatus.SYNCED_LOCKED,
+                        lastSyncError = null,
+                        updatedAtMs = now,
+                        tglGraji = tglGraji,
+                        lokasiGraji = lokasiGraji,
+                        gudang = gudang,
+                        idPeng = idPeng
+                    )
+                    masterEntity to logs
+                }
+            }
+
+            penjualanDao.replacePenjualanKayuInRange(
+                tglAwal = tglAwal,
+                tglAkhir = tglAkhir,
+                bundles = bundles
+            )
+
+            Result.success(
+                RemoteTableSyncResult(
+                    tableMatched = true,
+                    matchedTableName = "produksi.kayu_jual",
+                    syncedCount = bundles.size
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchPenjualanKayuDetails(
+        master: PenjualanEntity
+    ): Result<List<PenjualanKayuLogDetailEntity>> = withContext(Dispatchers.IO) {
+        val serverId = master.serverId
+        if (serverId == null || serverId <= 0L) {
+            return@withContext Result.success(penjualanDao.getKayuLogDetailsForMaster(master.localId))
+        }
+        val dbOpen = DatabaseHelpers.openDB(context, sessionDao, "produksi")
+        val conn = dbOpen.connection
+            ?: return@withContext Result.success(penjualanDao.getKayuLogDetailsForMaster(master.localId))
+
+        return@withContext try {
+            val details = conn.use { c ->
+                queryKayuLogDetailsByIdJualList(c, listOf(serverId))[serverId].orEmpty()
+            }
+            if (master.localId > 0L) {
+                penjualanDao.replaceKayuLogDetailsForMaster(
+                    penjualanLocalId = master.localId,
+                    idJualServer = serverId,
+                    logs = details
+                )
+            }
+            Result.success(details)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.success(penjualanDao.getKayuLogDetailsForMaster(master.localId))
+        }
+    }
+
+    /**
+     * Menghapus nota Penjualan Kayu Log dari `produksi.kayu_jual` sekaligus mengembalikan seluruh
+     * batang log terkait di `produksi.kayu_log` (`id_jual = 0`) dalam satu transaksi MySQL atomik,
+     * lalu menghapus master & detail dari SQLite lokal.
+     */
+    suspend fun deletePenjualanKayu(item: PenjualanEntity): Result<Int> = withContext(Dispatchers.IO) {
+        val serverId = item.serverId
+        if (serverId == null || serverId <= 0L) {
+            if (item.localId > 0L) {
+                penjualanDao.deleteByIdAnyStatus(item.localId)
+            }
+            return@withContext Result.success(0)
+        }
+
+        val txResult = DatabaseHelpers.execTransaction(context, sessionDao, "produksi") { conn ->
+            val cols = runCatching { readColumnsFromTable(conn, "produksi", "kayu_jual") }.getOrDefault(emptyList())
+            val idColName = findRemoteColumn(cols, "id", "id_jual")?.name ?: "ID"
+
+            val resetCount = conn.prepareStatement(
+                "UPDATE produksi.kayu_log SET id_jual = 0 WHERE id_jual = ?"
+            ).use { stmt ->
+                stmt.setLong(1, serverId)
+                stmt.executeUpdate()
+            }
+
+            conn.prepareStatement(
+                "DELETE FROM produksi.kayu_jual WHERE ${safeSqlIdent(idColName)} = ?"
+            ).use { stmt ->
+                stmt.setLong(1, serverId)
+                stmt.executeUpdate()
+            }
+
+            resetCount
+        }
+
+        if (txResult.isFailure) {
+            val err = txResult.exceptionOrNull()?.localizedMessage
+                ?: "Gagal menghapus data penjualan di server. Pastikan koneksi aktif."
+            return@withContext Result.failure(IllegalStateException(err))
+        }
+
+        if (item.localId > 0L) {
+            penjualanDao.deleteByIdAnyStatus(item.localId)
+        }
+        Result.success(txResult.getOrDefault(0))
+    }
+
     private fun scoreTableForPenjualan(
         jenisPenjualan: String,
         schema: String,
@@ -3214,6 +3631,9 @@ class AppRepository(
         tglAwal: String,
         tglAkhir: String
     ): Result<RemoteTableSyncResult> = withContext(Dispatchers.IO) {
+        if (jenisPenjualan == PenjualanJenis.KAYU.key) {
+            return@withContext refreshPenjualanKayuFromServer(tglAwal, tglAkhir)
+        }
         val dbOpen = DatabaseHelpers.openDB(context, sessionDao, "produksi")
         val conn = dbOpen.connection
             ?: return@withContext Result.failure(
@@ -4559,6 +4979,7 @@ class AppRepository(
             timberDao.deleteAllKayuCbm()
             penerimaanDao.deleteAllSyncedDetails()
             penerimaanDao.deleteAllSyncedPenerimaan()
+            penjualanDao.deleteAllSyncedKayuLogDetails()
             penjualanDao.deleteAllSyncedPenjualan()
             galaranDao.deleteAllSyncedItems()
             galaranDao.deleteAllSyncedPalets()
