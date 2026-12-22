@@ -87,9 +87,11 @@ fun HasPenjualanKayuGrid(
     }
 
     val totalCbm = remember(bundles) {
-        bundles.sumOf { b ->
-            if (b.logs.isNotEmpty()) b.logs.sumOf { it.cbmLog } else b.master.jumlah
-        }
+        AppHelpers.sumCbmRoundUp2(
+            bundles.map { b ->
+                if (b.logs.isNotEmpty()) AppHelpers.sumCbmRoundUp2(b.logs.map { it.cbmLog }) else b.master.jumlah
+            }
+        )
     }
     val totalRp = remember(bundles) {
         bundles.sumOf { b ->
@@ -109,7 +111,7 @@ fun HasPenjualanKayuGrid(
             item(key = "penjualan_grid_title") {
                 HasGridTitleBanner(
                     title = "${moduleTitle.uppercase()} BULAN ${monthTitle.uppercase()}",
-                    subtitle = "${bundles.size} Nota • ${AppHelpers.formatDecimalId(totalCbm, 2)} m³ • ${AppHelpers.formatRupiahId(totalRp)}"
+                    subtitle = "${bundles.size} Nota • ${AppHelpers.formatCbmId(totalCbm)} m³ • ${AppHelpers.formatRupiahId(totalRp)}"
                 )
             }
 
@@ -123,13 +125,15 @@ fun HasPenjualanKayuGrid(
             } else {
                 groupedByWeek.forEach { (weekNum, bundlesInWeek) ->
                     val weekPcs = bundlesInWeek.sumOf { it.logs.size }
-                    val weekCbm = bundlesInWeek.sumOf { b ->
-                        if (b.logs.isNotEmpty()) b.logs.sumOf { it.cbmLog } else b.master.jumlah
-                    }
+                    val weekCbm = AppHelpers.sumCbmRoundUp2(
+                        bundlesInWeek.map { b ->
+                            if (b.logs.isNotEmpty()) AppHelpers.sumCbmRoundUp2(b.logs.map { it.cbmLog }) else b.master.jumlah
+                        }
+                    )
                     item(key = "penjualan_week_$weekNum") {
                         HasGridWeekHeader(
                             weekNumber = weekNum,
-                            rightSummary = "${AppHelpers.formatIntId(weekPcs)} Pcs  |  ${AppHelpers.formatDecimalId(weekCbm, 2)} m³"
+                            rightSummary = "${AppHelpers.formatIntId(weekPcs)} Pcs  |  ${AppHelpers.formatCbmId(weekCbm)} m³"
                         )
                     }
 
@@ -250,7 +254,7 @@ fun PenjualanKayuMasterCard(
     val master = bundle.master
     val logs = bundle.logs
     val totalCbm = remember(logs, master.jumlah) {
-        if (logs.isNotEmpty()) logs.sumOf { it.cbmLog } else master.jumlah
+        if (logs.isNotEmpty()) AppHelpers.sumCbmRoundUp2(logs.map { it.cbmLog }) else AppHelpers.roundUpCbm2(master.jumlah)
     }
     val totalRp = remember(logs, master.nilaiRp) {
         if (logs.isNotEmpty()) logs.sumOf { it.rpJual } else master.nilaiRp
@@ -306,7 +310,7 @@ fun PenjualanKayuMasterCard(
             Spacer(modifier = Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = "${AppHelpers.formatIntId(logs.size)} Pcs • ${AppHelpers.formatDecimalId(totalCbm, 2)} m³",
+                    text = "${AppHelpers.formatIntId(logs.size)} Pcs • ${AppHelpers.formatCbmId(totalCbm)} m³",
                     style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelLarge.fontSize),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1
@@ -389,7 +393,7 @@ fun PenjualanKayuDetailDialog(
     }
 
     val totalCbm = remember(loadedLogs, master.jumlah) {
-        if (loadedLogs.isNotEmpty()) loadedLogs.sumOf { it.cbmLog } else master.jumlah
+        if (loadedLogs.isNotEmpty()) AppHelpers.sumCbmRoundUp2(loadedLogs.map { it.cbmLog }) else AppHelpers.roundUpCbm2(master.jumlah)
     }
     val totalRp = remember(loadedLogs, master.nilaiRp) {
         if (loadedLogs.isNotEmpty()) loadedLogs.sumOf { it.rpJual } else master.nilaiRp
@@ -523,7 +527,7 @@ fun PenjualanKayuDetailDialog(
                             PenjualanDetailMetaRow(label = "Pembeli", value = master.pembeli.ifBlank { "-" })
                             PenjualanDetailMetaRow(
                                 label = "Total Log",
-                                value = "${AppHelpers.formatDecimalId(totalCbm, 2)} m³  •  ${AppHelpers.formatRupiahId(totalRp)}",
+                                value = "${AppHelpers.formatCbmId(totalCbm)} m³  •  ${AppHelpers.formatRupiahId(totalRp)}",
                                 highlight = true
                             )
                         }
@@ -782,7 +786,7 @@ private fun PenjualanKayuDetailTableRow(
             maxLines = 1
         )
         Text(
-            text = AppHelpers.formatDecimalId(log.cbmLog, 2),
+            text = AppHelpers.formatCbmId(log.cbmLog),
             modifier = Modifier.weight(0.75f),
             style = style.copy(fontWeight = FontWeight.SemiBold),
             textAlign = TextAlign.End,

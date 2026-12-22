@@ -275,7 +275,7 @@ fun PenerimaanListScreen(
                                     bundle.copy(
                                         nota = nota.copy(
                                             jmlPcs = matching.size,
-                                            totalCbm = matching.sumOf { it.cbmLog },
+                                            totalCbm = AppHelpers.sumCbmRoundUp2(matching.map { it.cbmLog }),
                                             totalRp = matching.sumOf { it.rpBeli }
                                         ),
                                         logs = matching

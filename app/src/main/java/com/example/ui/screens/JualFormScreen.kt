@@ -997,7 +997,7 @@ private fun JualLogRowCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = "D: ${AppHelpers.formatDecimalId(log.diameter, 0)} | P: ${AppHelpers.formatDecimalId(log.panjang, 0)} | CBM: ${AppHelpers.formatDecimalId(log.cbmLog, 2)}",
+                text = "D: ${AppHelpers.formatDecimalId(log.diameter, 0)} | P: ${AppHelpers.formatDecimalId(log.panjang, 0)} | CBM: ${AppHelpers.formatCbmId(log.cbmLog)}",
                 style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
                 color = MaterialTheme.colorScheme.primary
             )
@@ -1048,7 +1048,7 @@ private fun JualSummaryAndActions(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Total Volume", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
                 Text(
-                    text = "${AppHelpers.formatDecimalId(uiState.totalCbm, 2)} m³",
+                    text = "${AppHelpers.formatCbmId(uiState.totalCbm)} m³",
                     style = TabularNumberStyle.copy(
                         fontWeight = FontWeight.Bold,
                         fontSize = MaterialTheme.typography.titleMedium.fontSize
@@ -1428,7 +1428,7 @@ private fun AvailableKayuLogPickerDialog(
                                                 color = if (alreadyPicked) ext.textSecondary else MaterialTheme.colorScheme.onSurface
                                             )
                                             Text(
-                                                text = "D: ${AppHelpers.formatDecimalId(item.diameter, 0)} | P: ${AppHelpers.formatDecimalId(item.panjang, 0)} | CBM: ${AppHelpers.formatDecimalId(item.cbmLog, 2)}",
+                                                text = "D: ${AppHelpers.formatDecimalId(item.diameter, 0)} | P: ${AppHelpers.formatDecimalId(item.panjang, 0)} | CBM: ${AppHelpers.formatCbmId(item.cbmLog)}",
                                                 style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                                                 color = if (alreadyPicked) ext.textSecondary else MaterialTheme.colorScheme.primary
                                             )

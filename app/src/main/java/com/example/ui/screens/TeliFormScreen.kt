@@ -1078,7 +1078,7 @@ private fun TeliSummaryAndActions(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Total Volume", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
                 Text(
-                    text = "${AppHelpers.formatDecimalId(nota.totalCbm, 3)} m³",
+                    text = "${AppHelpers.formatCbmId(nota.totalCbm)} m³",
                     style = TabularNumberStyle.copy(fontWeight = FontWeight.Bold, fontSize = MaterialTheme.typography.titleMedium.fontSize),
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -1378,9 +1378,10 @@ private fun AddLogDialog(
         }
     }
 
-    val previewCbm = (masterLookupCbm?.takeIf { it > 0.0 } ?: fallbackCbm).let { candidate ->
+    val rawPreviewCbm = (masterLookupCbm?.takeIf { it > 0.0 } ?: fallbackCbm).let { candidate ->
         if (pVal > 0.0 && dVal > 0.0 && candidate <= 0.0) AppHelpers.calculateCbmLog(pVal, dVal) else candidate
     }
+    val previewCbm = AppHelpers.roundUpCbm2(rawPreviewCbm)
 
     LaunchedEffect(previewCbm, unitHargaBeli, unitHargaJual, selectedTipe, kayu) {
         if (!manualRpBeliOverride) {

@@ -70,7 +70,7 @@ data class JualFormUiState(
     val isEditExistingServer: Boolean get() = master.serverId != null && master.serverId > 0L
 
     val totalPcs: Int get() = logs.size
-    val totalCbm: Double get() = logs.sumOf { it.cbmLog }
+    val totalCbm: Double get() = AppHelpers.sumCbmRoundUp2(logs.map { it.cbmLog })
     val totalRp: Double get() = logs.sumOf { it.rpJual }
     val tipeSummary: String get() = AppHelpers.buildPenjualanKayuTipeSummary(logs)
 
@@ -168,7 +168,7 @@ class JualFormViewModel(application: Application) : AndroidViewModel(application
                         operatorNama = existing.operatorNama.ifBlank { adminDefault },
                         gudang = existing.gudang.ifBlank { "KARANG ANYAR" },
                         tglGraji = existing.tglGraji.ifBlank { existing.tanggal },
-                        jumlah = if (logs.isNotEmpty()) logs.sumOf { it.cbmLog } else existing.jumlah,
+                        jumlah = if (logs.isNotEmpty()) AppHelpers.sumCbmRoundUp2(logs.map { it.cbmLog }) else AppHelpers.roundUpCbm2(existing.jumlah),
                         nilaiRp = if (logs.isNotEmpty()) logs.sumOf { it.rpJual } else existing.nilaiRp,
                         spesifikasi = AppHelpers.buildPenjualanKayuTipeSummary(logs).ifBlank {
                             existing.spesifikasi.ifBlank { "${logs.size} Log" }
@@ -671,7 +671,7 @@ class JualFormViewModel(application: Application) : AndroidViewModel(application
         return master.copy(
             jenisPenjualan = PenjualanJenis.KAYU.key,
             spesifikasi = summary,
-            jumlah = logs.sumOf { it.cbmLog },
+            jumlah = AppHelpers.sumCbmRoundUp2(logs.map { it.cbmLog }),
             satuan = "m³",
             nilaiRp = logs.sumOf { it.rpJual }
         )

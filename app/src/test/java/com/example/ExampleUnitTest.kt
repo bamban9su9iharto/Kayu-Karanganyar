@@ -33,6 +33,35 @@ class ExampleUnitTest {
     }
 
     @Test
+    fun cbmRoundUp2_formatAndHargaCalculation_areExactAndAvoidFloatDrift() {
+        assertEquals(0.0, AppHelpers.roundUpCbm2(0.0), 0.0001)
+        assertEquals(0.14, AppHelpers.roundUpCbm2(0.14), 0.0001)
+        assertEquals(0.15, AppHelpers.roundUpCbm2(0.1401), 0.0001)
+        assertEquals(0.12, AppHelpers.roundUpCbm2(0.118), 0.0001)
+        assertEquals(0.22, AppHelpers.roundUpCbm2(0.215), 0.0001)
+        assertEquals(1.23, AppHelpers.roundUpCbm2(1.225), 0.0001)
+        assertEquals(0.01, AppHelpers.roundUpCbm2(0.0001), 0.0001)
+
+        assertEquals("0,00", AppHelpers.formatCbmId(0.0))
+        assertEquals("0,14", AppHelpers.formatCbmId(0.14))
+        assertEquals("0,15", AppHelpers.formatCbmId(0.1401))
+        assertEquals("0,12", AppHelpers.formatCbmId(0.118))
+        assertEquals("1,23", AppHelpers.formatCbmId(1.225))
+
+        // Penjumlahan bebas drift floating-point (0.1 + 0.2 tidak menjadi 0.31)
+        assertEquals(0.30, AppHelpers.sumCbmRoundUp2(listOf(0.1, 0.2)), 0.0001)
+        // Tiap log dibulatkan ke atas 2 desimal dulu (0.111 -> 0.12, 0.111 -> 0.12 => 0.24)
+        assertEquals(0.24, AppHelpers.sumCbmRoundUp2(listOf(0.111, 0.111)), 0.0001)
+
+        // Harga dihitung dari CBM yang sudah dibulatkan ke atas 2 desimal terlebih dahulu
+        assertEquals(2_460_000.0, AppHelpers.calculateHargaFromCbm(1.225, 2_000_000.0), 0.01)
+        assertEquals(440_000.0, AppHelpers.calculateHargaFromCbm(0.215, 2_000_000.0), 0.01)
+        assertEquals(140_000.0, AppHelpers.calculateHargaFromCbm(0.14, 1_000_000.0), 0.01)
+        assertEquals(150_000.0, AppHelpers.calculateHargaFromCbm(0.1401, 1_000_000.0), 0.01)
+        assertEquals(0.0, AppHelpers.calculateHargaFromCbm(0.0, 2_000_000.0), 0.01)
+    }
+
+    @Test
     fun notaAndKodeLogFormatting_areCorrect() {
         assertEquals("TK26015-0007", AppHelpers.buildNotaCode("26", "15", 7))
         assertEquals("Y0042", AppHelpers.buildKodeLog("Bayur", 42))

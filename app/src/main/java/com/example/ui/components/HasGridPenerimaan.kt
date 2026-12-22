@@ -100,10 +100,14 @@ fun HasTimberGrid(
                     else -> "DAFTAR KAYU ${kayuTypeLabel.trim().uppercase()}"
                 }
                 val totalPcs = notasWithLogs.sumOf { it.nota.jmlPcs }
-                val totalCbm = notasWithLogs.sumOf { it.nota.totalCbm }
+                val totalCbm = AppHelpers.sumCbmRoundUp2(
+                    notasWithLogs.map {
+                        if (it.logs.isNotEmpty()) AppHelpers.sumCbmRoundUp2(it.logs.map { l -> l.cbmLog }) else it.nota.totalCbm
+                    }
+                )
                 HasGridTitleBanner(
                     title = "$titlePrefix BULAN ${monthTitle.uppercase()}",
-                    subtitle = "${notasWithLogs.size} Nota • ${AppHelpers.formatIntId(totalPcs)} Pcs • ${AppHelpers.formatDecimalId(totalCbm, 3)} m³"
+                    subtitle = "${notasWithLogs.size} Nota • ${AppHelpers.formatIntId(totalPcs)} Pcs • ${AppHelpers.formatCbmId(totalCbm)} m³"
                 )
             }
 
@@ -117,12 +121,16 @@ fun HasTimberGrid(
             } else {
                 groupedByWeek.forEach { (weekNum, notasInWeek) ->
                     val weekPcs = notasInWeek.sumOf { it.nota.jmlPcs }
-                    val weekCbm = notasInWeek.sumOf { it.nota.totalCbm }
+                    val weekCbm = AppHelpers.sumCbmRoundUp2(
+                        notasInWeek.map {
+                            if (it.logs.isNotEmpty()) AppHelpers.sumCbmRoundUp2(it.logs.map { l -> l.cbmLog }) else it.nota.totalCbm
+                        }
+                    )
 
                     item(key = "week_$weekNum") {
                         HasGridWeekHeader(
                             weekNumber = weekNum,
-                            rightSummary = "${AppHelpers.formatIntId(weekPcs)} Pcs  |  ${AppHelpers.formatDecimalId(weekCbm, 3)} m³"
+                            rightSummary = "${AppHelpers.formatIntId(weekPcs)} Pcs  |  ${AppHelpers.formatCbmId(weekCbm)} m³"
                         )
                     }
 
@@ -231,6 +239,9 @@ private fun HasNotaBlock(
     val ext = LocalKayuColors.current
     val nota = item.nota
     val logs = item.logs
+    val displayCbm = remember(logs, nota.totalCbm) {
+        if (logs.isNotEmpty()) AppHelpers.sumCbmRoundUp2(logs.map { it.cbmLog }) else AppHelpers.roundUpCbm2(nota.totalCbm)
+    }
     val tipeSummary = remember(logs) { AppHelpers.buildKayuMasukTipeSummary(logs) }
 
     Column(
@@ -280,7 +291,7 @@ private fun HasNotaBlock(
             Spacer(modifier = Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = "${AppHelpers.formatIntId(nota.jmlPcs)} Pcs • ${AppHelpers.formatDecimalId(nota.totalCbm, 3)} m³",
+                    text = "${AppHelpers.formatIntId(nota.jmlPcs)} Pcs • ${AppHelpers.formatCbmId(displayCbm)} m³",
                     style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelLarge.fontSize),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1
@@ -353,7 +364,7 @@ fun PenerimaanKayuDetailDialog(
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val totalCbm = remember(logs, nota.totalCbm) {
-        if (logs.isNotEmpty()) logs.sumOf { it.cbmLog } else nota.totalCbm
+        if (logs.isNotEmpty()) AppHelpers.sumCbmRoundUp2(logs.map { it.cbmLog }) else AppHelpers.roundUpCbm2(nota.totalCbm)
     }
     val totalRp = remember(logs, nota.totalRp) {
         if (logs.isNotEmpty()) logs.sumOf { it.rpBeli } else nota.totalRp
@@ -483,7 +494,7 @@ fun PenerimaanKayuDetailDialog(
                             PenerimaanDetailMetaRow(label = "Asal Kayu", value = nota.asal.ifBlank { "-" })
                             PenerimaanDetailMetaRow(
                                 label = "Total Log",
-                                value = "${AppHelpers.formatDecimalId(totalCbm, 3)} m³  •  ${AppHelpers.formatRupiahId(totalRp)}",
+                                value = "${AppHelpers.formatCbmId(totalCbm)} m³  •  ${AppHelpers.formatRupiahId(totalRp)}",
                                 highlight = true
                             )
                             NotaSyncBadge(status = nota.syncStatus)
@@ -851,7 +862,7 @@ private fun PenerimaanKayuDetailTableRow(
             maxLines = 1
         )
         Text(
-            text = AppHelpers.formatDecimalId(log.cbmLog, 2),
+            text = AppHelpers.formatCbmId(log.cbmLog),
             modifier = Modifier.weight(0.75f),
             style = style.copy(fontWeight = FontWeight.SemiBold),
             textAlign = TextAlign.End,

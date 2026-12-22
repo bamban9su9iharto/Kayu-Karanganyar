@@ -20,6 +20,8 @@ import com.example.data.local.PenjualanEntity
 import com.example.data.local.PenjualanKayuLogDetailEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.text.SimpleDateFormat
@@ -67,18 +69,47 @@ object AppHelpers {
         return if (rounded4 > 0.0) rounded4 else raw.coerceAtLeast(0.0001)
     }
 
-    fun formatCbmId(cbm: Double): String {
-        if (cbm <= 0.0) return formatDecimalId(0.0, 3)
-        val hasFourthDecimal = cbm < 0.001 || kotlin.math.abs((cbm * 1000.0) - (cbm * 1000.0).roundToLong()) > 0.0001
-        return formatDecimalId(cbm, if (hasFourthDecimal) 4 else 3)
+    /**
+     * Membulatkan nilai CBM ke atas (round up / ceiling) menjadi 2 digit di belakang koma.
+     * Menggunakan `BigDecimal.valueOf` agar bebas bias floating-point IEEE-754
+     * (contoh: `0.14` tetap `0.14`, `0.1401` menjadi `0.15`, `0.118` menjadi `0.12`).
+     */
+    fun roundUpCbm2(cbm: Double): Double {
+        if (!cbm.isFinite() || cbm <= 0.0) return 0.0
+        return BigDecimal.valueOf(cbm)
+            .setScale(2, RoundingMode.CEILING)
+            .toDouble()
     }
 
     /**
-     * Menghitung total harga beli / harga jual dari `cbm_log * harga_master_per_m3` (`produksi.kayu_harga`).
+     * Menjumlahkan daftar nilai CBM dengan pembulatan ke atas 2 desimal per item
+     * menggunakan `BigDecimal` agar bebas drift floating-point (mis. 0.1 + 0.2 = 0.30).
+     */
+    fun sumCbmRoundUp2(values: Iterable<Double>): Double {
+        var total = BigDecimal.ZERO
+        for (v in values) {
+            if (v.isFinite() && v > 0.0) {
+                total = total.add(BigDecimal.valueOf(v).setScale(2, RoundingMode.CEILING))
+            }
+        }
+        return total.setScale(2, RoundingMode.CEILING).toDouble()
+    }
+
+    fun formatCbmId(cbm: Double): String {
+        return formatDecimalId(roundUpCbm2(cbm), 2)
+    }
+
+    /**
+     * Menghitung total harga beli / harga jual dari `cbm_log` (dibulatkan ke atas 2 desimal terlebih dahulu)
+     * dikalikan `harga_master_per_m3` (`produksi.kayu_harga`).
      */
     fun calculateHargaFromCbm(cbmLog: Double, hargaPerM3: Double): Double {
-        if (cbmLog <= 0.0 || hargaPerM3 <= 0.0) return 0.0
-        return (cbmLog * hargaPerM3 * 100.0).roundToLong() / 100.0
+        if (!cbmLog.isFinite() || !hargaPerM3.isFinite() || cbmLog <= 0.0 || hargaPerM3 <= 0.0) return 0.0
+        val roundedCbm = BigDecimal.valueOf(cbmLog).setScale(2, RoundingMode.CEILING)
+        return roundedCbm
+            .multiply(BigDecimal.valueOf(hargaPerM3))
+            .setScale(2, RoundingMode.HALF_UP)
+            .toDouble()
     }
 
     /**
@@ -420,13 +451,14 @@ object AppHelpers {
             appendLine("KODE  TIPE   P x D     CBM")
             logs.forEach { item ->
                 val dim = "${formatDecimalId(item.panjang, 1)}x${formatDecimalId(item.diameter, 1)}"
-                val cbm = formatDecimalId(item.cbmLog, 3)
+                val cbm = formatCbmId(item.cbmLog)
                 appendLine("${item.kodeLog.padEnd(5)} ${item.tipeLog.padEnd(4)} ${dim.padEnd(9)} $cbm")
                 appendLine("  BC: ${item.nomerBarcode}")
             }
             appendLine(line)
+            val totalCbmDisplay = if (logs.isNotEmpty()) sumCbmRoundUp2(logs.map { it.cbmLog }) else nota.totalCbm
             appendLine("TOTAL PCS : ${formatIntId(nota.jmlPcs)} btg")
-            appendLine("TOTAL CBM : ${formatDecimalId(nota.totalCbm, 3)} m3")
+            appendLine("TOTAL CBM : ${formatCbmId(totalCbmDisplay)} m3")
             appendLine("TOTAL RP  : ${formatRupiahId(nota.totalRp)}")
             appendLine(line)
             appendLine("Status: ${statusLabel(nota.syncStatus)}")
@@ -453,7 +485,7 @@ object AppHelpers {
               <td style="text-align:center;">${log.tipeLog}</td>
               <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.panjang, 2)}</td>
               <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.diameter, 2)}</td>
-              <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.cbmLog, 3)}</td>
+              <td style="text-align:right;font-family:monospace;">${formatCbmId(log.cbmLog)}</td>
               <td style="text-align:right;font-family:monospace;">${formatRupiahId(log.rpBeli)}</td>
             </tr>
             """.trimIndent()
@@ -506,7 +538,7 @@ object AppHelpers {
               </table>
               <div class="summary">
                 <b>Total Batang:</b> ${formatIntId(nota.jmlPcs)} pcs &nbsp;|&nbsp;
-                <b>Total Volume:</b> ${formatDecimalId(nota.totalCbm, 3)} m³ &nbsp;|&nbsp;
+                <b>Total Volume:</b> ${formatCbmId(if (logs.isNotEmpty()) sumCbmRoundUp2(logs.map { it.cbmLog }) else nota.totalCbm)} m³ &nbsp;|&nbsp;
                 <b>Total Nilai:</b> ${formatRupiahId(nota.totalRp)}
               </div>
             </body>
@@ -548,8 +580,8 @@ object AppHelpers {
                 tipe.filter(Char::isDigit).toIntOrNull() ?: Int.MAX_VALUE
             }
             .joinToString(" | ") { (tipe, groupLogs) ->
-                val sumCbm = groupLogs.sumOf { it.cbmLog }
-                "${groupLogs.size} $tipe ${formatDecimalId(sumCbm, 2)} m³"
+                val sumCbm = sumCbmRoundUp2(groupLogs.map { it.cbmLog })
+                "${groupLogs.size} $tipe ${formatCbmId(sumCbm)} m³"
             }
     }
 
@@ -566,8 +598,8 @@ object AppHelpers {
                 tipe.filter(Char::isDigit).toIntOrNull() ?: Int.MAX_VALUE
             }
             .joinToString(" | ") { (tipe, groupLogs) ->
-                val sumCbm = groupLogs.sumOf { it.cbmLog }
-                "${groupLogs.size} $tipe ${formatDecimalId(sumCbm, 2)} m³"
+                val sumCbm = sumCbmRoundUp2(groupLogs.map { it.cbmLog })
+                "${groupLogs.size} $tipe ${formatCbmId(sumCbm)} m³"
             }
     }
 
@@ -580,7 +612,7 @@ object AppHelpers {
         logs: List<PenjualanKayuLogDetailEntity>,
         companyAddress: String
     ) {
-        val totalCbm = if (logs.isNotEmpty()) logs.sumOf { it.cbmLog } else master.jumlah
+        val totalCbm = if (logs.isNotEmpty()) sumCbmRoundUp2(logs.map { it.cbmLog }) else roundUpCbm2(master.jumlah)
         val totalRp = if (logs.isNotEmpty()) logs.sumOf { it.rpJual } else master.nilaiRp
         val tipeSummary = buildPenjualanKayuTipeSummary(logs)
         val tglNotaSlash = formatDateSlashId(master.tanggal)
@@ -602,7 +634,7 @@ object AppHelpers {
               <td>${esc(log.kodeLog)}</td>
               <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.diameter, 0)}</td>
               <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.panjang, 0)}</td>
-              <td style="text-align:right;font-family:monospace;">${formatDecimalId(log.cbmLog, 2)}</td>
+              <td style="text-align:right;font-family:monospace;">${formatCbmId(log.cbmLog)}</td>
               <td style="text-align:center;">${esc(log.tipeLog)}</td>
               <td>${esc(log.kayu)}</td>
               <td style="text-align:right;font-family:monospace;">${formatIntId(log.rpJual.roundToLong().toInt())}</td>
@@ -649,7 +681,7 @@ object AppHelpers {
                   <td class="label">Tanggal Graji</td>
                   <td class="val">${esc(tglGrajiSlash)}</td>
                   <td class="label">Total Log</td>
-                  <td class="val">${formatDecimalId(totalCbm, 2)} m³ &nbsp; ${formatRupiahId(totalRp)}</td>
+                  <td class="val">${formatCbmId(totalCbm)} m³ &nbsp; ${formatRupiahId(totalRp)}</td>
                   <td></td>
                 </tr>
                 <tr>

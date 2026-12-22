@@ -3120,8 +3120,9 @@ class ExampleRobolectricTest {
 
             val cbm = AppHelpers.calculateCbmLog(200.0, 35.0) // 1.225 (35*35*200/200000)
             assertEquals(1.225, cbm, 0.0001)
-            assertEquals(2_450_000.0, AppHelpers.calculateHargaFromCbm(cbm, rate.hargaBeli), 0.1)
-            assertEquals(3_185_000.0, AppHelpers.calculateHargaFromCbm(cbm, rate.hargaJual), 0.1)
+            // Harga dihitung dari CBM dibulatkan ke atas 2 desimal (1.225 -> 1.23)
+            assertEquals(2_460_000.0, AppHelpers.calculateHargaFromCbm(cbm, rate.hargaBeli), 0.1)
+            assertEquals(3_198_000.0, AppHelpers.calculateHargaFromCbm(cbm, rate.hargaJual), 0.1)
 
             appDb.timberDao().upsertKayuHarga(
                 KayuHargaEntity(
@@ -3161,10 +3162,10 @@ class ExampleRobolectricTest {
             assertEquals(1, vm.uiState.value.logs.size)
             val log = vm.uiState.value.logs.first()
             assertEquals("J0101", log.kodeLog)
-            assertEquals(1.225, log.cbmLog, 0.0001)
-            assertEquals(2_450_000.0, log.rpBeli, 0.1)
-            assertEquals(3_185_000.0, log.rpJual, 0.1)
-            assertEquals(2_450_000.0, vm.uiState.value.nota.totalRp, 0.1)
+            assertEquals(1.23, log.cbmLog, 0.0001)
+            assertEquals(2_460_000.0, log.rpBeli, 0.1)
+            assertEquals(3_198_000.0, log.rpJual, 0.1)
+            assertEquals(2_460_000.0, vm.uiState.value.nota.totalRp, 0.1)
 
             repo.clearCachedServerData(db)
             assertTrue(db.timberDao().getAllKayuHarga().isEmpty())
@@ -3390,9 +3391,9 @@ class ExampleRobolectricTest {
 
             assertEquals(1, vm.uiState.value.logs.size)
             val savedLog = vm.uiState.value.logs.first()
-            assertEquals(0.215, savedLog.cbmLog, 0.0001)
-            assertEquals(430_000.0, savedLog.rpBeli, 0.1)
-            assertEquals(537_500.0, savedLog.rpJual, 0.1)
+            assertEquals(0.22, savedLog.cbmLog, 0.0001)
+            assertEquals(440_000.0, savedLog.rpBeli, 0.1)
+            assertEquals(550_000.0, savedLog.rpJual, 0.1)
 
             repo.clearCachedServerData(db)
             assertTrue(db.timberDao().getAllKayuCbm().isEmpty())
@@ -3485,18 +3486,18 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("add_log_button").performClick()
         composeTestRule.waitForIdle()
 
-        // Hit kayu_cbm (D=35, P=200) -> CBM 0,250 -> beli 500000, jual 750000
-        composeTestRule.onNodeWithTag("add_log_cbm_preview").performScrollTo().assertTextContains("0,250", substring = true)
+        // Hit kayu_cbm (D=35, P=200) -> CBM 0,25 -> beli 500000, jual 750000
+        composeTestRule.onNodeWithTag("add_log_cbm_preview").performScrollTo().assertTextContains("0,25 m³", substring = true)
         composeTestRule.onNodeWithTag("add_log_cbm_source_info").performScrollTo().assertTextContains("Master produksi.kayu_cbm", substring = true)
         composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("500000")
         composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("750000")
 
-        // Miss di kayu_cbm (D=20, P=100) -> fallback (20*20*100)/200000 = 0,200 -> beli 400000, jual 600000
+        // Miss di kayu_cbm (D=20, P=100) -> fallback (20*20*100)/200000 = 0,20 -> beli 400000, jual 600000
         composeTestRule.onNodeWithTag("add_log_panjang_input").performScrollTo().performTextReplacement("100.00")
         composeTestRule.onNodeWithTag("add_log_diameter_input").performScrollTo().performTextReplacement("20.00")
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("add_log_cbm_preview").performScrollTo().assertTextContains("0,200", substring = true)
+        composeTestRule.onNodeWithTag("add_log_cbm_preview").performScrollTo().assertTextContains("0,20 m³", substring = true)
         composeTestRule.onNodeWithTag("add_log_cbm_source_info").performScrollTo().assertTextContains("Rumus D × D × P / 200.000", substring = true)
         composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("400000")
         composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("600000")

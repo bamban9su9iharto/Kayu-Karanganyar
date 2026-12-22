@@ -124,7 +124,7 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     val effectiveNota = if (existing.logs.isNotEmpty()) {
                         baseNota.copy(
                             jmlPcs = existing.logs.size,
-                            totalCbm = existing.logs.sumOf { it.cbmLog },
+                            totalCbm = AppHelpers.sumCbmRoundUp2(existing.logs.map { it.cbmLog }),
                             totalRp = existing.logs.sumOf { it.rpBeli }
                         )
                     } else {
@@ -471,10 +471,11 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     val generatedSeq = generatedKode.drop(1).toIntOrNull() ?: 1
                     AppHelpers.buildKodeLog(kayu, maxOf(generatedSeq, inMemoryMaxSeq + 1))
                 }
-                val cbm = repository.lookupKayuCbm(panjang = panjang, diameter = diameter)
+                val rawCbm = repository.lookupKayuCbm(panjang = panjang, diameter = diameter)
                     .cbm
                     .takeIf { it > 0.0 }
                     ?: AppHelpers.calculateCbmLog(panjang, diameter)
+                val cbm = AppHelpers.roundUpCbm2(rawCbm)
                 if (cbm <= 0.0) {
                     _uiState.update { it.copy(message = "Nilai CBM tidak valid (0). Periksa panjang dan diameter.") }
                     return@withLock
@@ -576,10 +577,11 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                 val old = current[index]
                 val effectiveId = old.serverId ?: old.localId.takeIf { it > 0L }
                 val updatedNomer = effectiveId?.let { AppHelpers.buildKayuLogNomer(it) } ?: old.nomerBarcode
-                val cbm = repository.lookupKayuCbm(panjang = panjang, diameter = diameter)
+                val rawCbm = repository.lookupKayuCbm(panjang = panjang, diameter = diameter)
                     .cbm
                     .takeIf { it > 0.0 }
                     ?: AppHelpers.calculateCbmLog(panjang, diameter)
+                val cbm = AppHelpers.roundUpCbm2(rawCbm)
                 if (cbm <= 0.0) {
                     _uiState.update { it.copy(message = "Nilai CBM tidak valid (0). Periksa panjang dan diameter.") }
                     return@withLock
@@ -664,7 +666,7 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
 
     private fun recalculateTotalsAndUpdate(updatedLogs: List<KayuLogEntity>) {
         val totalPcs = updatedLogs.size
-        val totalCbm = (updatedLogs.sumOf { it.cbmLog } * 1000.0).roundToLong() / 1000.0
+        val totalCbm = AppHelpers.sumCbmRoundUp2(updatedLogs.map { it.cbmLog })
         val totalRp = updatedLogs.sumOf { it.rpBeli }
         _uiState.update { state ->
             state.copy(

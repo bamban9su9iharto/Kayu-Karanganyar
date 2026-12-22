@@ -904,7 +904,7 @@ class AppRepository(
         }
 
         val totalPcs = logsInput.size
-        val totalCbm = (logsInput.sumOf { it.cbmLog } * 1000.0).roundToLong() / 1000.0
+        val totalCbm = AppHelpers.sumCbmRoundUp2(logsInput.map { it.cbmLog })
         val totalRp = logsInput.sumOf { it.rpBeli }
         val logKeterangan = AppHelpers.buildKayuLogKeterangan(
             namaSupplier = notaInput.namaSup,
@@ -1037,7 +1037,7 @@ class AppRepository(
         val config = sessionDao.getConfig()
         val adminTeli = nota.adminTeli.trim().ifBlank { config?.adminTeliKayu.orEmpty().trim() }
         val totalPcs = logs.size
-        val totalCbm = (logs.sumOf { it.cbmLog } * 1000.0).roundToLong() / 1000.0
+        val totalCbm = AppHelpers.sumCbmRoundUp2(logs.map { it.cbmLog })
         val totalRp = logs.sumOf { it.rpBeli }
         val logKeterangan = AppHelpers.buildKayuLogKeterangan(
             namaSupplier = nota.namaSup,
@@ -1422,7 +1422,7 @@ class AppRepository(
             val syncMasterTotalsSql = """
                 update produksi.kayu_masuk
                 set ${safeSqlIdent(jmlColName)} = (select count(*) from produksi.kayu_log where ${safeSqlIdent(fkColName)} = ?),
-                    ${safeSqlIdent(cbmMasterColName)} = (select coalesce(round(sum(${safeSqlIdent(cbmDetailColName)}), 3), 0) from produksi.kayu_log where ${safeSqlIdent(fkColName)} = ?)
+                    ${safeSqlIdent(cbmMasterColName)} = (select coalesce(round(sum(${safeSqlIdent(cbmDetailColName)}), 2), 0) from produksi.kayu_log where ${safeSqlIdent(fkColName)} = ?)
                 where ${safeSqlIdent(mIdName)} = ?
             """.trimIndent()
             conn.prepareStatement(syncMasterTotalsSql).use { mStmt ->
@@ -3857,7 +3857,7 @@ class AppRepository(
         master: PenjualanEntity,
         logs: List<PenjualanKayuLogDetailEntity>
     ): Result<PenjualanEntity> {
-        val totalCbm = (logs.sumOf { it.cbmLog } * 1000.0).roundToLong() / 1000.0
+        val totalCbm = AppHelpers.sumCbmRoundUp2(logs.map { it.cbmLog })
         val totalRp = logs.sumOf { it.rpJual }
         val spec = logs.map { it.kayu.trim() }.filter { it.isNotBlank() }.distinct().joinToString(", ")
             .ifBlank { master.spesifikasi.ifBlank { "Kayu Log" } }
@@ -3907,7 +3907,7 @@ class AppRepository(
             )
         }
 
-        val totalCbm = (logs.sumOf { it.cbmLog } * 1000.0).roundToLong() / 1000.0
+        val totalCbm = AppHelpers.sumCbmRoundUp2(logs.map { it.cbmLog })
         val totalRp = logs.sumOf { it.rpJual }
         val spec = logs.map { it.kayu.trim() }.filter { it.isNotBlank() }.distinct().joinToString(", ")
             .ifBlank { "Kayu Log" }
