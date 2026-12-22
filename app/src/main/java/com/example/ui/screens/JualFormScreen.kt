@@ -1463,3 +1463,32 @@ private fun AvailableKayuLogPickerDialog(
         }
     )
 }
+
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Preview Jual Form Screen",
+    showBackground = true,
+    showSystemUi = true
+)
+@Composable
+private fun JualFormScreenPreview() {
+    com.example.ui.theme.KayuKaranganyarTheme {
+        JualFormScreen(
+            penjualanLocalId = 0L,
+            session = ActiveUserSession(
+                isLoggedIn = true,
+                nama = "Frendy",
+                nik = "TL02",
+                permPenjualan = true
+            ),
+            config = SessionAndConfigEntity(),
+            connectionState = DatabaseHelpers.ConnectionProbeResult(
+                routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                detailMessage = "Terkoneksi (LAN)"
+            ),
+            onHomeClick = {},
+            onLogoutClick = {},
+            onBackToList = {}
+        )
+    }
+}
+

@@ -857,3 +857,131 @@ fun PenjualanKayuDeleteConfirmDialog(
         }
     )
 }
+
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Preview HAS Penjualan Kayu Log",
+    showBackground = true
+)
+@Composable
+private fun HasPenjualanKayuGridPreview() {
+    val master = PenjualanEntity(
+        localId = 1L,
+        serverId = null,
+        jenisPenjualan = "PENJUALAN_KAYU",
+        kodeDokumen = "BK-26-336",
+        tanggal = "2026-12-10",
+        pembeli = "Edy Purwanto 330",
+        spesifikasi = "2 A3 0.30 m³ | 1 A4 0.34 m³",
+        jumlah = 0.64,
+        satuan = "m³",
+        nilaiRp = 1_058_000.0,
+        operatorNama = "Frendy",
+        tglGraji = "2026-12-10",
+        lokasiGraji = "Kecapi",
+        gudang = "KARANG ANYAR",
+        idPeng = 330L
+    )
+    val logs = listOf(
+        PenjualanKayuLogDetailEntity(
+            localId = 1L,
+            penjualanLocalId = 1L,
+            kodeLog = "Z1940",
+            diameter = 33.0,
+            panjang = 150.0,
+            cbmLog = 0.13,
+            tipeLog = "A3",
+            kayu = "STANDART",
+            rpJual = 208_000.0
+        ),
+        PenjualanKayuLogDetailEntity(
+            localId = 2L,
+            penjualanLocalId = 1L,
+            kodeLog = "Z1941",
+            diameter = 31.0,
+            panjang = 200.0,
+            cbmLog = 0.17,
+            tipeLog = "A3",
+            kayu = "STANDART",
+            rpJual = 272_000.0
+        ),
+        PenjualanKayuLogDetailEntity(
+            localId = 3L,
+            penjualanLocalId = 1L,
+            kodeLog = "Z2063",
+            diameter = 45.0,
+            panjang = 200.0,
+            cbmLog = 0.34,
+            tipeLog = "A4",
+            kayu = "STANDART",
+            rpJual = 578_000.0
+        )
+    )
+    com.example.ui.theme.KayuKaranganyarTheme {
+        HasPenjualanKayuGrid(
+            monthTitle = "Desember 2026",
+            moduleTitle = "Penjualan Kayu Log",
+            bundles = listOf(PenjualanWithKayuLogs(master = master, logs = logs)),
+            onBundleClick = {}
+        )
+    }
+}
+
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Preview Detail Penjualan Kayu Log",
+    showBackground = true,
+    showSystemUi = true
+)
+@Composable
+private fun PenjualanKayuDetailDialogPreview() {
+    val master = PenjualanEntity(
+        localId = 1L,
+        serverId = null,
+        jenisPenjualan = "PENJUALAN_KAYU",
+        kodeDokumen = "BK-26-336",
+        tanggal = "2026-12-10",
+        pembeli = "Edy Purwanto 330",
+        spesifikasi = "2 A3 0.30 m³ | 1 A4 0.34 m³",
+        jumlah = 0.64,
+        satuan = "m³",
+        nilaiRp = 1_058_000.0,
+        operatorNama = "Frendy",
+        tglGraji = "2026-12-10",
+        lokasiGraji = "Kecapi",
+        gudang = "KARANG ANYAR",
+        idPeng = 330L
+    )
+    val logs = listOf(
+        PenjualanKayuLogDetailEntity(
+            localId = 1L,
+            penjualanLocalId = 1L,
+            kodeLog = "Z1940",
+            diameter = 33.0,
+            panjang = 150.0,
+            cbmLog = 0.13,
+            tipeLog = "A3",
+            kayu = "STANDART",
+            rpJual = 208_000.0
+        ),
+        PenjualanKayuLogDetailEntity(
+            localId = 2L,
+            penjualanLocalId = 1L,
+            kodeLog = "Z2063",
+            diameter = 45.0,
+            panjang = 200.0,
+            cbmLog = 0.34,
+            tipeLog = "A4",
+            kayu = "STANDART",
+            rpJual = 578_000.0
+        )
+    )
+    com.example.ui.theme.KayuKaranganyarTheme {
+        PenjualanKayuDetailDialog(
+            initialBundle = PenjualanWithKayuLogs(master = master, logs = logs),
+            companyAddress = "Jl. Karanganyar, Jepara",
+            onLoadDetails = { logs },
+            onConfirmDelete = {},
+            onDismiss = {}
+        )
+    }
+}
+
