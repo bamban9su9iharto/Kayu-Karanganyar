@@ -454,6 +454,7 @@ class AppRepository(
                    a.tipe_log,
                    a.rp_beli,
                    a.rp_jual,
+                   a.kategori,
                    e.nomer as papat_nomer
             from produksi.kayu_log a
             left outer join produksi.kayu_masuk b on b.id = a.id_masuk
@@ -612,7 +613,8 @@ class AppRepository(
                     fcode = AppHelpers.buildKayuLogFcode(fcodeSource),
                     kode = serverLogId?.let { AppHelpers.buildKayuLogKode(it) }.orEmpty(),
                     keterangan = notaKeterangan,
-                    syncStatus = SyncStatus.SYNCED_LOCKED
+                    syncStatus = SyncStatus.SYNCED_LOCKED,
+                    kategori = r["kategori"]?.trim()?.takeIf { it.isNotBlank() } ?: "-"
                 )
             }
             if (kayuFilter == null) {
@@ -1220,7 +1222,7 @@ class AppRepository(
                     "id_masuk", "tipe_log", "tipe", "kayu", "jenis_kayu",
                     "rp_beli", "harga", "rp_jual", "harga_jual",
                     "tgl", "tanggal", "id_sup", "gudang", "lokasi", "asal",
-                    "nota", "no_nota", "kode_nota", "admin_teli", "admin", "ket", "keterangan"
+                    "nota", "no_nota", "kode_nota", "admin_teli", "admin", "ket", "keterangan", "kategori"
                 )
                 val targetCols = detailCols.filter { col ->
                     if (col.isAutoIncrement || col.isGenerated || col.isBlobType()) return@filter false
@@ -1273,6 +1275,7 @@ class AppRepository(
                                         "nota", "no_nota", "kode_nota" -> nota.kodeNota
                                         "admin_teli", "admin" -> adminTeli
                                         "ket", "keterangan" -> logKeterangan
+                                        "kategori" -> log.kategori.ifBlank { "-" }
                                         else -> defaultFallbackValueForColumn(col, nota.tgl)
                                     }
                                 }
@@ -1321,6 +1324,7 @@ class AppRepository(
                                     "nota", "no_nota", "kode_nota" -> nota.kodeNota
                                     "admin_teli", "admin" -> adminTeli
                                     "ket", "keterangan" -> logKeterangan
+                                    "kategori" -> log.kategori.ifBlank { "-" }
                                     else -> defaultFallbackValueForColumn(col, nota.tgl)
                                 }
                             }

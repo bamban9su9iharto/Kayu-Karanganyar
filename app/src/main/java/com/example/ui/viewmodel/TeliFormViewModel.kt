@@ -449,7 +449,9 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
         diameter: Double,
         customRpBeli: Double? = null,
         customKodeLog: String? = null,
-        customRpJual: Double? = null
+        customRpJual: Double? = null,
+        kategori: String = "-",
+        panjangKayu: Double = 0.0
     ) {
         if (_uiState.value.isLocked) {
             _uiState.update { it.copy(message = "Nota terkunci, detail tidak dapat ditambah.") }
@@ -471,10 +473,29 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                     val generatedSeq = generatedKode.drop(1).toIntOrNull() ?: 1
                     AppHelpers.buildKodeLog(kayu, maxOf(generatedSeq, inMemoryMaxSeq + 1))
                 }
-                val rawCbm = repository.lookupKayuCbm(panjang = panjang, diameter = diameter)
-                    .cbm
-                    .takeIf { it > 0.0 }
-                    ?: AppHelpers.calculateCbmLog(panjang, diameter)
+                val normalizedKategori = if (kategori.trim().equals("Kempleng", ignoreCase = true)) {
+                    "Kempleng"
+                } else {
+                    "-"
+                }
+                val rawCbm = if (normalizedKategori == "Kempleng") {
+                    if (panjangKayu <= 0.0) {
+                        _uiState.update {
+                            it.copy(message = "Panjang Kayu wajib diisi untuk kategori Kempleng.")
+                        }
+                        return@withLock
+                    }
+                    AppHelpers.calculateCbmLogKempleng(
+                        panjang = panjang,
+                        diameter = diameter,
+                        panjangKayu = panjangKayu
+                    )
+                } else {
+                    repository.lookupKayuCbm(panjang = panjang, diameter = diameter)
+                        .cbm
+                        .takeIf { it > 0.0 }
+                        ?: AppHelpers.calculateCbmLog(panjang, diameter)
+                }
                 val cbm = AppHelpers.roundUpCbm2(rawCbm)
                 if (cbm <= 0.0) {
                     _uiState.update { it.copy(message = "Nilai CBM tidak valid (0). Periksa panjang dan diameter.") }
@@ -512,7 +533,8 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                         gudang = state.nota.gudang,
                         lokasi = state.nota.lokasi
                     ),
-                    syncStatus = state.nota.syncStatus
+                    syncStatus = state.nota.syncStatus,
+                    kategori = normalizedKategori
                 )
                 val updatedLogs = currentLogs + newLog
                 recalculateTotalsAndUpdate(updatedLogs)
@@ -565,7 +587,9 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
         panjang: Double,
         diameter: Double,
         rpBeli: Double,
-        rpJual: Double? = null
+        rpJual: Double? = null,
+        kategori: String? = null,
+        panjangKayu: Double = 0.0
     ) {
         if (_uiState.value.isLocked) return
         viewModelScope.launch {
@@ -577,10 +601,30 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                 val old = current[index]
                 val effectiveId = old.serverId ?: old.localId.takeIf { it > 0L }
                 val updatedNomer = effectiveId?.let { AppHelpers.buildKayuLogNomer(it) } ?: old.nomerBarcode
-                val rawCbm = repository.lookupKayuCbm(panjang = panjang, diameter = diameter)
-                    .cbm
-                    .takeIf { it > 0.0 }
-                    ?: AppHelpers.calculateCbmLog(panjang, diameter)
+                val rawKategori = kategori ?: old.kategori
+                val normalizedKategori = if (rawKategori.trim().equals("Kempleng", ignoreCase = true)) {
+                    "Kempleng"
+                } else {
+                    "-"
+                }
+                val rawCbm = if (normalizedKategori == "Kempleng") {
+                    if (panjangKayu <= 0.0) {
+                        _uiState.update {
+                            it.copy(message = "Panjang Kayu wajib diisi untuk kategori Kempleng.")
+                        }
+                        return@withLock
+                    }
+                    AppHelpers.calculateCbmLogKempleng(
+                        panjang = panjang,
+                        diameter = diameter,
+                        panjangKayu = panjangKayu
+                    )
+                } else {
+                    repository.lookupKayuCbm(panjang = panjang, diameter = diameter)
+                        .cbm
+                        .takeIf { it > 0.0 }
+                        ?: AppHelpers.calculateCbmLog(panjang, diameter)
+                }
                 val cbm = AppHelpers.roundUpCbm2(rawCbm)
                 if (cbm <= 0.0) {
                     _uiState.update { it.copy(message = "Nilai CBM tidak valid (0). Periksa panjang dan diameter.") }
@@ -603,7 +647,8 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                         namaSupplier = state.nota.namaSup,
                         gudang = state.nota.gudang,
                         lokasi = state.nota.lokasi
-                    )
+                    ),
+                    kategori = normalizedKategori
                 )
                 recalculateTotalsAndUpdate(current)
                 val persisted = persistDraftIfAlreadyInDbLocked(_uiState.value.nota, current)

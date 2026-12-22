@@ -123,7 +123,8 @@ data class KayuLogEntity(
     val fcode: String = "", // Default = trim(leading '0' from nomerBarcode)
     val kode: String = "", // Default = concat('KB/', ID)
     val keterangan: String = "", // Ringkasan Fungsi, Disimpan, Dibongkar, Beli dari
-    val rpJual: Double = 0.0 // cbm_log * harga_jual (produksi.kayu_harga)
+    val rpJual: Double = 0.0, // cbm_log * harga_jual (produksi.kayu_harga)
+    val kategori: String = "-" // "-" atau "Kempleng" (produksi.kayu_log.kategori)
 )
 
 /**

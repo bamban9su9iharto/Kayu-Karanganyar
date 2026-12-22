@@ -59,6 +59,12 @@ class ExampleUnitTest {
         assertEquals(140_000.0, AppHelpers.calculateHargaFromCbm(0.14, 1_000_000.0), 0.01)
         assertEquals(150_000.0, AppHelpers.calculateHargaFromCbm(0.1401, 1_000_000.0), 0.01)
         assertEquals(0.0, AppHelpers.calculateHargaFromCbm(0.0, 2_000_000.0), 0.01)
+
+        // Rumus Kempleng: (D * P * panjangKayu) / 1_000_000
+        assertEquals(0.7, AppHelpers.calculateCbmLogKempleng(panjang = 200.0, diameter = 35.0, panjangKayu = 100.0), 0.0001)
+        assertEquals(0.707, AppHelpers.calculateCbmLogKempleng(panjang = 200.0, diameter = 35.0, panjangKayu = 101.0), 0.0001)
+        assertEquals(0.71, AppHelpers.roundUpCbm2(AppHelpers.calculateCbmLogKempleng(200.0, 35.0, 101.0)), 0.0001)
+        assertEquals(0.0, AppHelpers.calculateCbmLogKempleng(panjang = 200.0, diameter = 35.0, panjangKayu = 0.0), 0.0001)
     }
 
     @Test

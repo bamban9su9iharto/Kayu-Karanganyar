@@ -230,8 +230,8 @@ fun TeliFormScreen(
         onAddLogItemWithKode = { kayu, kodeLog, tipe, p, d, rp ->
             teliViewModel.addLogItem(kayu, tipe, p, d, rp, kodeLog)
         },
-        onAddLogItemFull = { kayu, kodeLog, tipe, p, d, rpBeli, rpJual ->
-            teliViewModel.addLogItem(kayu, tipe, p, d, rpBeli, kodeLog, rpJual)
+        onAddLogItemFull = { kayu, kodeLog, tipe, p, d, rpBeli, rpJual, kategori, panjangKayu ->
+            teliViewModel.addLogItem(kayu, tipe, p, d, rpBeli, kodeLog, rpJual, kategori, panjangKayu)
         },
         onRemoveLogItem = teliViewModel::removeLogItem,
         onLookupPrice = { kayu, tipe -> teliViewModel.previewNextPrice(kayu, tipe) },
@@ -281,7 +281,7 @@ internal fun TeliFormContent(
             fromMasterTable = false
         )
     },
-    onAddLogItemFull: ((kayu: String, kodeLog: String, tipe: String, p: Double, d: Double, rpBeli: Double, rpJual: Double) -> Unit)? = null
+    onAddLogItemFull: ((kayu: String, kodeLog: String, tipe: String, p: Double, d: Double, rpBeli: Double, rpJual: Double, kategori: String, panjangKayu: Double) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -456,9 +456,11 @@ internal fun TeliFormContent(
             onLookupNextKodeLog = { onLookupNextKodeLog(targetKayu) },
             onLookupHargaRate = { tipe -> onLookupHargaRate(targetKayu, tipe) },
             onLookupCbm = { p, d -> onLookupCbm(p, d) },
-            onConfirm = { kodeLog, tipe, p, d, rpBeli, rpJual ->
+            onConfirm = { kodeLog, tipe, p, d, rpBeli, rpJual, kategori, panjangKayu ->
                 when {
-                    onAddLogItemFull != null -> onAddLogItemFull(targetKayu, kodeLog, tipe, p, d, rpBeli, rpJual)
+                    onAddLogItemFull != null -> onAddLogItemFull(
+                        targetKayu, kodeLog, tipe, p, d, rpBeli, rpJual, kategori, panjangKayu
+                    )
                     onAddLogItemWithKode != null -> onAddLogItemWithKode(targetKayu, kodeLog, tipe, p, d, rpBeli)
                     else -> onAddLogItem(targetKayu, tipe, p, d, rpBeli)
                 }
@@ -1018,8 +1020,13 @@ private fun TeliLogRowCard(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val kategoriSuffix = if (log.kategori.equals("Kempleng", ignoreCase = true)) {
+                    " • ${log.kategori}"
+                } else {
+                    ""
+                }
                 Text(
-                    text = "${log.kodeLog} • ${log.kayu} (${log.tipeLog})",
+                    text = "${log.kodeLog} • ${log.kayu} (${log.tipeLog})$kategoriSuffix",
                     style = TabularNumberStyle.copy(
                         fontWeight = FontWeight.Bold,
                         fontSize = MaterialTheme.typography.bodyMedium.fontSize
@@ -1310,11 +1317,15 @@ private fun AddLogDialog(
     onLookupNextKodeLog: suspend () -> String,
     onLookupHargaRate: suspend (String) -> AppRepository.KayuHargaRate,
     onLookupCbm: suspend (panjang: Double, diameter: Double) -> AppRepository.KayuCbmLookupResult,
-    onConfirm: (kodeLog: String, tipeLog: String, p: Double, d: Double, rpBeli: Double, rpJual: Double) -> Unit,
+    onConfirm: (kodeLog: String, tipeLog: String, p: Double, d: Double, rpBeli: Double, rpJual: Double, kategori: String, panjangKayu: Double) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     var selectedTipe by remember { mutableStateOf("A5") }
+    var selectedKategori by remember { mutableStateOf("-") }
+    var kategoriDropdownExpanded by remember { mutableStateOf(false) }
+    val kategoriInteractionSource = remember { MutableInteractionSource() }
+    var panjangKayuText by remember { mutableStateOf("") }
     var kodeLogText by remember { mutableStateOf("") }
     var kodeLogEditedByUser by remember { mutableStateOf(false) }
     var panjangText by remember { mutableStateOf("200.00") }
@@ -1328,6 +1339,16 @@ private fun AddLogDialog(
     var errorText by remember { mutableStateOf<String?>(null) }
     var showBarcodeScanner by remember { mutableStateOf(false) }
     var scannerNotice by remember { mutableStateOf<String?>(null) }
+
+    val isKempleng = selectedKategori == "Kempleng"
+
+    LaunchedEffect(kategoriInteractionSource) {
+        kategoriInteractionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Release) {
+                kategoriDropdownExpanded = true
+            }
+        }
+    }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -1358,12 +1379,13 @@ private fun AddLogDialog(
 
     val pVal = panjangText.replace(",", ".").toDoubleOrNull() ?: 0.0
     val dVal = diameterText.replace(",", ".").toDoubleOrNull() ?: 0.0
+    val panjangKayuVal = panjangKayuText.replace(",", ".").toDoubleOrNull() ?: 0.0
     val fallbackCbm = AppHelpers.calculateCbmLog(pVal, dVal)
     var masterLookupCbm by remember(pVal, dVal) { mutableStateOf<Double?>(null) }
     var cbmFromMasterTable by remember(pVal, dVal) { mutableStateOf(false) }
 
-    LaunchedEffect(pVal, dVal) {
-        if (pVal > 0.0 && dVal > 0.0) {
+    LaunchedEffect(pVal, dVal, isKempleng) {
+        if (!isKempleng && pVal > 0.0 && dVal > 0.0) {
             val lookupRes = runCatching { onLookupCbm(pVal, dVal) }.getOrNull()
             if (lookupRes != null && lookupRes.cbm > 0.0) {
                 masterLookupCbm = lookupRes.cbm
@@ -1378,8 +1400,16 @@ private fun AddLogDialog(
         }
     }
 
-    val rawPreviewCbm = (masterLookupCbm?.takeIf { it > 0.0 } ?: fallbackCbm).let { candidate ->
-        if (pVal > 0.0 && dVal > 0.0 && candidate <= 0.0) AppHelpers.calculateCbmLog(pVal, dVal) else candidate
+    val rawPreviewCbm = if (isKempleng) {
+        AppHelpers.calculateCbmLogKempleng(
+            panjang = pVal,
+            diameter = dVal,
+            panjangKayu = panjangKayuVal
+        )
+    } else {
+        (masterLookupCbm?.takeIf { it > 0.0 } ?: fallbackCbm).let { candidate ->
+            if (pVal > 0.0 && dVal > 0.0 && candidate <= 0.0) AppHelpers.calculateCbmLog(pVal, dVal) else candidate
+        }
     }
     val previewCbm = AppHelpers.roundUpCbm2(rawPreviewCbm)
 
@@ -1462,12 +1492,69 @@ private fun AddLogDialog(
                         color = MaterialTheme.colorScheme.error
                     )
                 }
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = selectedKategori,
+                        onValueChange = {},
+                        readOnly = true,
+                        singleLine = true,
+                        label = { Text("Kategori") },
+                        interactionSource = kategoriInteractionSource,
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { kategoriDropdownExpanded = true },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowDropDown,
+                                    contentDescription = "Pilih Kategori Kayu Log"
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("add_log_kategori_combobox")
+                    )
+                    DropdownMenu(
+                        expanded = kategoriDropdownExpanded,
+                        onDismissRequest = { kategoriDropdownExpanded = false },
+                        modifier = Modifier.testTag("add_log_kategori_dropdown")
+                    ) {
+                        AppHelpers.KATEGORI_KAYU_LOG_OPTIONS.forEach { option ->
+                            val optionTag = if (option == "-") {
+                                "add_log_kategori_option_default"
+                            } else {
+                                "add_log_kategori_option_${option.lowercase()}"
+                            }
+                            DropdownMenuItem(
+                                text = { Text(option) },
+                                onClick = {
+                                    kategoriDropdownExpanded = false
+                                    if (selectedKategori != option) {
+                                        selectedKategori = option
+                                        panjangKayuText = ""
+                                        manualRpBeliOverride = false
+                                        manualRpJualOverride = false
+                                        errorText = null
+                                    }
+                                },
+                                modifier = Modifier.testTag(optionTag)
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = panjangText,
                     onValueChange = {
-                        panjangText = it
-                        manualRpBeliOverride = false
-                        manualRpJualOverride = false
+                        if (panjangText != it) {
+                            panjangText = it
+                            if (isKempleng && panjangKayuText.isNotEmpty()) {
+                                panjangKayuText = ""
+                            }
+                            manualRpBeliOverride = false
+                            manualRpJualOverride = false
+                            errorText = null
+                        }
                     },
                     label = { Text("Panjang P (2 desimal) *") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -1479,9 +1566,15 @@ private fun AddLogDialog(
                 OutlinedTextField(
                     value = diameterText,
                     onValueChange = {
-                        diameterText = it
-                        manualRpBeliOverride = false
-                        manualRpJualOverride = false
+                        if (diameterText != it) {
+                            diameterText = it
+                            if (isKempleng && panjangKayuText.isNotEmpty()) {
+                                panjangKayuText = ""
+                            }
+                            manualRpBeliOverride = false
+                            manualRpJualOverride = false
+                            errorText = null
+                        }
                     },
                     label = { Text("Diameter D (2 desimal) *") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -1490,18 +1583,46 @@ private fun AddLogDialog(
                         .fillMaxWidth()
                         .testTag("add_log_diameter_input")
                 )
+                if (isKempleng) {
+                    OutlinedTextField(
+                        value = panjangKayuText,
+                        onValueChange = {
+                            panjangKayuText = it
+                            manualRpBeliOverride = false
+                            manualRpJualOverride = false
+                            errorText = null
+                        },
+                        label = { Text("Panjang Kayu (2 desimal) *") },
+                        placeholder = { Text("Isi ulang setiap P / D berubah") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("add_log_panjang_kayu_input")
+                    )
+                }
                 Text(
                     text = "Estimasi CBM: ${AppHelpers.formatCbmId(previewCbm)} m³",
                     style = TabularNumberStyle.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.testTag("add_log_cbm_preview")
                 )
-                if (previewCbm > 0.0) {
+                if (isKempleng && panjangKayuVal <= 0.0) {
                     Text(
-                        text = if (cbmFromMasterTable) {
-                            "Sumber CBM: Master produksi.kayu_cbm (D=${AppHelpers.formatDecimalId(dVal, 2)}, P=${AppHelpers.formatDecimalId(pVal, 2)})"
-                        } else {
-                            "Sumber CBM: Rumus D × D × P / 200.000"
+                        text = "Isi Panjang Kayu untuk menghitung CBM kategori Kempleng.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LocalKayuColors.current.teakAmber,
+                        modifier = Modifier.testTag("add_log_cbm_source_info")
+                    )
+                } else if (previewCbm > 0.0) {
+                    Text(
+                        text = when {
+                            isKempleng ->
+                                "Sumber CBM: Rumus Kempleng (D × P × Panjang Kayu / 1.000.000)"
+                            cbmFromMasterTable ->
+                                "Sumber CBM: Master produksi.kayu_cbm (D=${AppHelpers.formatDecimalId(dVal, 2)}, P=${AppHelpers.formatDecimalId(pVal, 2)})"
+                            else ->
+                                "Sumber CBM: Rumus D × D × P / 200.000"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1553,16 +1674,28 @@ private fun AddLogDialog(
                     val cleanKode = kodeLogText.trim()
                     val p = panjangText.replace(",", ".").toDoubleOrNull() ?: 0.0
                     val d = diameterText.replace(",", ".").toDoubleOrNull() ?: 0.0
+                    val pKayu = panjangKayuText.replace(",", ".").toDoubleOrNull() ?: 0.0
                     val rpBeli = hargaBeliText.replace(",", ".").toDoubleOrNull() ?: 0.0
                     val rpJual = hargaJualText.replace(",", ".").toDoubleOrNull() ?: 0.0
                     if (cleanKode.isBlank()) {
                         errorText = "Kode Log wajib diisi."
                     } else if (p <= 0.0 || d <= 0.0) {
                         errorText = "Panjang dan Diameter wajib bernilai positif."
+                    } else if (isKempleng && pKayu <= 0.0) {
+                        errorText = "Panjang Kayu wajib diisi untuk kategori Kempleng."
                     } else if (previewCbm <= 0.0) {
                         errorText = "Nilai CBM tidak valid (tidak boleh 0)."
                     } else {
-                        onConfirm(cleanKode, selectedTipe, p, d, rpBeli, rpJual)
+                        onConfirm(
+                            cleanKode,
+                            selectedTipe,
+                            p,
+                            d,
+                            rpBeli,
+                            rpJual,
+                            selectedKategori,
+                            if (isKempleng) pKayu else 0.0
+                        )
                     }
                 },
                 modifier = Modifier.testTag("confirm_add_log_button")

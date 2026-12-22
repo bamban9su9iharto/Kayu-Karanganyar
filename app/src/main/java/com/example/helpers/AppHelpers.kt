@@ -51,6 +51,7 @@ object AppHelpers {
     val TIPE_LOG_OPTIONS: List<String> = (2..10).map { "A$it" }
     val JENIS_KAYU_OPTIONS: List<String> = listOf("Bayur", "Jati", "Galaran", "Mahoni", "Standart")
     val LAIN_KAYU_OPTIONS: List<String> = listOf("Galaran", "Mahoni", "Standart")
+    val KATEGORI_KAYU_LOG_OPTIONS: List<String> = listOf("-", "Kempleng")
     val GUDANG_OPTIONS: List<String> = listOf("KARANG ANYAR", "KECAPI")
 
     /**
@@ -65,6 +66,21 @@ object AppHelpers {
     fun calculateCbmLog(panjangM: Double, diameterCm: Double): Double {
         if (panjangM <= 0.0 || diameterCm <= 0.0) return 0.0
         val raw = (diameterCm * diameterCm * panjangM) / 200_000.0
+        val rounded4 = (raw * 10_000.0).roundToLong() / 10_000.0
+        return if (rounded4 > 0.0) rounded4 else raw.coerceAtLeast(0.0001)
+    }
+
+    /**
+     * Rumus volume log kategori "Kempleng":
+     * cbm = (D * P * panjangKayu) / 1_000_000
+     */
+    fun calculateCbmLogKempleng(
+        panjang: Double,
+        diameter: Double,
+        panjangKayu: Double
+    ): Double {
+        if (panjang <= 0.0 || diameter <= 0.0 || panjangKayu <= 0.0) return 0.0
+        val raw = (diameter * panjang * panjangKayu) / 1_000_000.0
         val rounded4 = (raw * 10_000.0).roundToLong() / 10_000.0
         return if (rounded4 > 0.0) rounded4 else raw.coerceAtLeast(0.0001)
     }

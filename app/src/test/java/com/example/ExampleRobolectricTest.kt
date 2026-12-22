@@ -3231,7 +3231,7 @@ class ExampleRobolectricTest {
                             else -> AppRepository.KayuHargaRate(hargaBeli = 1_000_000.0, hargaJual = 1_400_000.0)
                         }
                     },
-                    onAddLogItemFull = { _, _, _, _, _, rpBeli, rpJual ->
+                    onAddLogItemFull = { _, _, _, _, _, rpBeli, rpJual, _, _ ->
                         capturedRpBeli = rpBeli
                         capturedRpJual = rpJual
                     },
@@ -3466,7 +3466,7 @@ class ExampleRobolectricTest {
                             )
                         }
                     },
-                    onAddLogItemFull = { _, _, _, _, _, rpBeli, rpJual ->
+                    onAddLogItemFull = { _, _, _, _, _, rpBeli, rpJual, _, _ ->
                         capturedRpBeli = rpBeli
                         capturedRpJual = rpJual
                     },
@@ -3506,6 +3506,258 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         assertEquals(400_000.0, capturedRpBeli ?: 0.0, 0.1)
         assertEquals(600_000.0, capturedRpJual ?: 0.0, 0.1)
+    }
+
+    @Test
+    fun appDatabase_migration15To16_addsKategoriColumnToKayuLog() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val dbName = "test_migration_15_16_${System.currentTimeMillis()}.db"
+        val sqliteDb = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(
+            context.getDatabasePath(dbName).apply { parentFile?.mkdirs() },
+            null
+        )
+        try {
+            sqliteDb.execSQL(
+                """
+                CREATE TABLE kayu_log (
+                    localId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    serverId INTEGER,
+                    notaLocalId INTEGER NOT NULL,
+                    idMasukServer INTEGER,
+                    kodeLog TEXT NOT NULL,
+                    nomerBarcode TEXT NOT NULL,
+                    kayu TEXT NOT NULL,
+                    tipeLog TEXT NOT NULL,
+                    panjang REAL NOT NULL,
+                    diameter REAL NOT NULL,
+                    cbmLog REAL NOT NULL,
+                    rpBeli REAL NOT NULL,
+                    syncStatus TEXT NOT NULL,
+                    uidMatitem TEXT NOT NULL,
+                    fcode TEXT NOT NULL,
+                    kode TEXT NOT NULL,
+                    keterangan TEXT NOT NULL,
+                    rpJual REAL NOT NULL
+                )
+                """.trimIndent()
+            )
+            val supportDb = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+                .create(
+                    androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                        .name(dbName)
+                        .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(15) {
+                            override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {}
+                            override fun onUpgrade(
+                                db: androidx.sqlite.db.SupportSQLiteDatabase,
+                                oldVersion: Int,
+                                newVersion: Int
+                            ) {}
+                        })
+                        .build()
+                ).writableDatabase
+            sqliteDb.close()
+            AppDatabase.MIGRATION_15_16.migrate(supportDb)
+            supportDb.execSQL(
+                """
+                INSERT INTO kayu_log (
+                    notaLocalId, kodeLog, nomerBarcode, kayu, tipeLog,
+                    panjang, diameter, cbmLog, rpBeli, syncStatus,
+                    uidMatitem, fcode, kode, keterangan, rpJual
+                ) VALUES (1, 'Y0001', '0000000000001', 'Bayur', 'A5', 200.0, 35.0, 0.25, 500000.0, 'LOCAL_DRAFT', '', '', '', '', 750000.0)
+                """.trimIndent()
+            )
+            supportDb.query("SELECT kategori FROM kayu_log WHERE kodeLog = 'Y0001'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("-", cursor.getString(0))
+            }
+            supportDb.close()
+        } finally {
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
+    fun addLogDialog_kemplengKategoriShowsPanjangKayuResetsOnPDChangeAndUsesNewFormula() {
+        var capturedKategori = ""
+        var capturedPanjangKayu = -1.0
+        var capturedRpBeli = 0.0
+        var capturedRpJual = 0.0
+
+        composeTestRule.setContent {
+            val uiState = TeliFormUiState(
+                kayuFilter = TimberKayuFilter.BAYUR,
+                selectedMasterKayu = "Bayur",
+                defaultKayu = "Bayur",
+                nota = KayuMasukEntity(
+                    kodeNota = "TB26495-0245",
+                    tgl = "2026-12-21",
+                    weekNumber = 52,
+                    hariLabel = "21/12 Senin",
+                    wulanLabel = "Desember 2026",
+                    idSup = 95L,
+                    namaSup = "Rizka 495",
+                    kodeSup3Digit = "495",
+                    lokasi = "KECAPI",
+                    gudang = "KECAPI",
+                    asal = "Jepara",
+                    adminTeli = "Fico"
+                )
+            )
+            KayuKaranganyarTheme {
+                TeliFormContent(
+                    uiState = uiState,
+                    session = ActiveUserSession(isLoggedIn = true, nama = "Fico", nik = "001", permPenerimaan = true),
+                    config = SessionAndConfigEntity(),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Lokal PC"
+                    ),
+                    onHomeClick = {},
+                    onLogoutClick = {},
+                    onOpenSupplierPicker = {},
+                    onSelectMasterKayu = {},
+                    onUpdateHeaderFields = { _, _, _, _ -> },
+                    onSaveLocal = {},
+                    onSyncOnline = {},
+                    onDeleteNota = {},
+                    onAddLogItem = { _, _, _, _, _ -> },
+                    onLookupNextKodeLog = { "Y8023" },
+                    onLookupHargaRate = { _, _ ->
+                        AppRepository.KayuHargaRate(hargaBeli = 1_000_000.0, hargaJual = 1_500_000.0)
+                    },
+                    onLookupCbm = { _, _ ->
+                        AppRepository.KayuCbmLookupResult(cbm = 0.21, fromMasterTable = true)
+                    },
+                    onAddLogItemFull = { _, _, _, _, _, rpBeli, rpJual, kategori, panjangKayu ->
+                        capturedRpBeli = rpBeli
+                        capturedRpJual = rpJual
+                        capturedKategori = kategori
+                        capturedPanjangKayu = panjangKayu
+                    },
+                    onRemoveLogItem = {},
+                    onLookupPrice = { _, _ -> 0.0 },
+                    onSearchSuppliers = {},
+                    onLoadMoreSuppliers = {},
+                    onRefreshSuppliers = {},
+                    onSelectSupplier = {},
+                    onClearMessage = {}
+                )
+            }
+        }
+
+        composeTestRule.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasTestTag("add_log_button"))
+        composeTestRule.onNodeWithTag("add_log_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Default kategori = "-" -> Panjang Kayu tidak tampil & memakai master kayu_cbm
+        composeTestRule.onNodeWithTag("add_log_kategori_combobox").performScrollTo().assertTextContains("-", substring = true)
+        composeTestRule.onNodeWithTag("add_log_panjang_kayu_input").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("add_log_cbm_preview").performScrollTo().assertTextContains("0,21 m³", substring = true)
+
+        // Ganti kategori ke "Kempleng" -> Panjang Kayu tampil & wajib diisi
+        composeTestRule.onNodeWithTag("add_log_kategori_combobox").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("add_log_kategori_option_kempleng").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("add_log_panjang_kayu_input").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("add_log_cbm_preview").performScrollTo().assertTextContains("0,00 m³", substring = true)
+
+        // Isi Panjang Kayu = 100 -> D=35, P=200, PK=100 => 35*200*100 / 1.000.000 = 0.70 m³
+        composeTestRule.onNodeWithTag("add_log_panjang_kayu_input").performScrollTo().performTextInput("100")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("add_log_cbm_preview").performScrollTo().assertTextContains("0,70 m³", substring = true)
+        composeTestRule.onNodeWithTag("add_log_cbm_source_info").performScrollTo().assertTextContains("Rumus Kempleng", substring = true)
+        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("700000")
+        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("1050000")
+
+        // Ubah Diameter -> Panjang Kayu otomatis dikosongkan dan wajib diisi lagi
+        composeTestRule.onNodeWithTag("add_log_diameter_input").performScrollTo().performTextReplacement("40.00")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("add_log_cbm_preview").performScrollTo().assertTextContains("0,00 m³", substring = true)
+
+        // Isi ulang Panjang Kayu = 125 -> D=40, P=200, PK=125 => 1.00 m³
+        composeTestRule.onNodeWithTag("add_log_panjang_kayu_input").performScrollTo().performTextInput("125")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("add_log_cbm_preview").performScrollTo().assertTextContains("1,00 m³", substring = true)
+
+        composeTestRule.onNodeWithTag("confirm_add_log_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("Kempleng", capturedKategori)
+        assertEquals(125.0, capturedPanjangKayu, 0.001)
+        assertEquals(1_000_000.0, capturedRpBeli, 0.1)
+        assertEquals(1_500_000.0, capturedRpJual, 0.1)
+    }
+
+    @Test
+    fun teliFormViewModel_addLogItemKempleng_savesKategoriAndComputesCbmFromPanjangKayu() = runBlocking {
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        val appDb = AppDatabase.getInstance(appContext)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            appDb.clearAllTables()
+        }
+        val offlineConfig = SessionAndConfigEntity(
+            useCustomServer = true,
+            customServerHost = "127.0.0.1",
+            customServerPort = 65432
+        )
+        appDb.sessionDao().upsertConfig(offlineConfig)
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = true,
+            customHost = "127.0.0.1",
+            customPort = 65432
+        )
+        try {
+            appDb.timberDao().upsertKayuCbm(KayuCbmEntity(d = 35.0, p = 200.0, cbm = 0.21))
+            appDb.timberDao().upsertKayuHarga(
+                KayuHargaEntity(
+                    kayu = "Bayur",
+                    tipe = "A5",
+                    hargaBeli = 1_000_000.0,
+                    hargaJual = 1_500_000.0
+                )
+            )
+            val vm = TeliFormViewModel(ApplicationProvider.getApplicationContext())
+            vm.initializeForm(notaLocalId = 0L, initialKayu = "Bayur", fallbackAdminName = "Fico")
+            var waited = 0L
+            while (vm.uiState.value.isLoading && waited < 5000L) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                delay(20)
+                waited += 20
+            }
+            vm.addLogItem(
+                kayu = "Bayur",
+                tipeLog = "A5",
+                panjang = 200.0,
+                diameter = 35.0,
+                customRpBeli = null,
+                customKodeLog = "Y9001",
+                customRpJual = null,
+                kategori = "Kempleng",
+                panjangKayu = 101.0 // 35*200*101/1_000_000 = 0.707 -> roundUp2 = 0.71
+            )
+            waited = 0L
+            while (vm.uiState.value.logs.isEmpty() && waited < 5000L) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                delay(20)
+                waited += 20
+            }
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            val savedLog = vm.uiState.value.logs.first()
+            assertEquals("Kempleng", savedLog.kategori)
+            assertEquals(0.71, savedLog.cbmLog, 0.0001)
+            assertEquals(710_000.0, savedLog.rpBeli, 0.1)
+            assertEquals(1_065_000.0, savedLog.rpJual, 0.1)
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                appDb.clearAllTables()
+            }
+            DatabaseHelpers.updateActiveServerConfig(
+                useCustomServer = false,
+                customHost = DatabaseHelpers.DEFAULT_LOCAL_PC_HOST,
+                customPort = DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
+            )
+        }
     }
 
     @Test
