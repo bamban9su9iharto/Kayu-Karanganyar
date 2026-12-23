@@ -25,9 +25,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ArrowDropUp
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +64,7 @@ import com.example.data.local.GalaranPaletEntity
 import com.example.data.local.SepekanPeriodEntity
 import com.example.data.local.SyncStatus
 import com.example.data.repository.ActiveUserSession
+import com.example.data.repository.GalaranKayuLogOption
 import com.example.data.repository.GalaranPaletWithItems
 import com.example.helpers.AppHelpers
 import com.example.helpers.DatabaseHelpers
@@ -86,6 +89,7 @@ fun GalaranListScreen(
     paletsWithItems: List<GalaranPaletWithItems>,
     nextGalaranNumber: Int = 1,
     adminOptions: List<String> = emptyList(),
+    logOptions: List<GalaranKayuLogOption> = emptyList(),
     isRefreshing: Boolean,
     onSelectPeriod: (SepekanPeriodEntity) -> Unit,
     onRefresh: () -> Unit,
@@ -259,6 +263,9 @@ fun GalaranListScreen(
                     monthTitle = selectedPeriod?.wulan ?: "Periode Aktif",
                     paletsWithItems = paletsWithItems,
                     onPaletClick = { entry ->
+                        if (entry.palet.syncStatus != SyncStatus.SYNCED_LOCKED) {
+                            onRefreshSupport()
+                        }
                         activeDialogEntry = entry
                         showFormDialog = true
                     },
@@ -274,6 +281,7 @@ fun GalaranListScreen(
             existingEntry = activeDialogEntry,
             nextGalaranNumber = resolvedNextGalaranNum,
             adminOptions = mergedAdminOptions,
+            logOptions = logOptions,
             onSave = { palet, items, syncNow ->
                 onSavePalet(palet, items, syncNow)
                 showFormDialog = false
@@ -298,6 +306,7 @@ private fun GalaranPaletDialog(
     existingEntry: GalaranPaletWithItems?,
     nextGalaranNumber: Int = 1,
     adminOptions: List<String> = emptyList(),
+    logOptions: List<GalaranKayuLogOption> = emptyList(),
     onSave: (GalaranPaletEntity, List<GalaranItemEntity>, Boolean) -> Unit,
     onDelete: (Long) -> Unit,
     onDismiss: () -> Unit
@@ -337,10 +346,18 @@ private fun GalaranPaletDialog(
         }
     }
 
-    var newUkuran by remember { mutableStateOf("120×12×2") }
-    var newCbm by remember { mutableStateOf("0.042") }
-    var newHargaRibuan by remember { mutableStateOf("2500") }
+    var newHargaRibuan by remember { mutableStateOf("0") }
+    var showDetailDialog by remember { mutableStateOf(false) }
+    var editingItemIndex by remember { mutableStateOf<Int?>(null) }
     var validationError by remember { mutableStateOf<String?>(null) }
+
+    val latestItem = draftItems.lastOrNull()
+    val latestUkuranDisplay = remember(latestItem) {
+        latestItem?.ukuran?.takeIf { it.isNotBlank() } ?: "-"
+    }
+    val latestCbmDisplay = remember(latestItem) {
+        AppHelpers.formatDecimalId(latestItem?.cbm ?: 0.0, 6)
+    }
 
     fun buildPalet(): GalaranPaletEntity {
         val cleanDate = tglPalet.trim().ifBlank { AppHelpers.todayIsoDate() }
@@ -589,7 +606,7 @@ private fun GalaranPaletDialog(
                 }
 
                 Text(
-                    text = "Detail Galaran (${draftItems.size} Pcs • ${AppHelpers.formatDecimalId(draftItems.sumOf { it.cbm }, 3)} m³)",
+                    text = "Detail Galaran (${draftItems.size} Pcs • ${AppHelpers.formatDecimalId(draftItems.sumOf { it.cbm }, 6)} m³)",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary
@@ -602,19 +619,26 @@ private fun GalaranPaletDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedTextField(
-                            value = newUkuran,
-                            onValueChange = { newUkuran = it },
+                            value = latestUkuranDisplay,
+                            onValueChange = {},
+                            enabled = false,
+                            readOnly = true,
                             label = { Text("Ukuran") },
                             singleLine = true,
-                            modifier = Modifier.weight(1.2f)
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .testTag("galaran_form_ukuran_input")
                         )
                         OutlinedTextField(
-                            value = newCbm,
-                            onValueChange = { newCbm = it },
+                            value = latestCbmDisplay,
+                            onValueChange = {},
+                            enabled = false,
+                            readOnly = true,
                             label = { Text("CBM") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
-                            modifier = Modifier.weight(0.8f)
+                            modifier = Modifier
+                                .weight(1.0f)
+                                .testTag("galaran_form_cbm_input")
                         )
                         OutlinedTextField(
                             value = newHargaRibuan,
@@ -622,28 +646,16 @@ private fun GalaranPaletDialog(
                             label = { Text("Harga(rb)") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
-                            modifier = Modifier.weight(0.8f)
+                            modifier = Modifier
+                                .weight(0.75f)
+                                .testTag("galaran_form_harga_input")
                         )
                         IconButton(
                             onClick = {
-                                val nextIdx = draftItems.size + 1
-                                val parsedCbm = newCbm.replace(",", ".").toDoubleOrNull() ?: 0.0
-                                val parsedHarga = newHargaRibuan.replace(",", ".").toDoubleOrNull() ?: 0.0
-                                if (parsedCbm > 0.0) {
-                                    draftItems.add(
-                                        GalaranItemEntity(
-                                            paletLocalId = existingPalet?.localId ?: 0L,
-                                            kodePapan = "${nextIdx}${kodePalet.trim().ifBlank { defaultKode }}",
-                                            ukuran = newUkuran.trim().ifBlank { "-" },
-                                            cbm = parsedCbm,
-                                            hargaRibuan = parsedHarga,
-                                            kayu = "Galaran",
-                                            urutU1 = nextIdx
-                                        )
-                                    )
-                                }
+                                editingItemIndex = null
+                                showDetailDialog = true
                             },
-                            modifier = Modifier.size(48.dp).testTag("galaran_form_add_item_button")
+                            modifier = Modifier.testTag("galaran_form_add_item_button")
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = "Tambah papan galaran")
                         }
@@ -668,30 +680,30 @@ private fun GalaranPaletDialog(
                             text = "KODE",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(0.95f)
+                            modifier = Modifier.weight(0.85f)
                         )
                         Text(
                             text = "UKURAN",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1.15f)
+                            modifier = Modifier.weight(1.1f)
                         )
                         Text(
                             text = "CBM",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.End,
-                            modifier = Modifier.weight(0.75f)
+                            modifier = Modifier.weight(0.95f)
                         )
                         Text(
                             text = "HARGA",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.End,
-                            modifier = Modifier.weight(0.75f)
+                            modifier = Modifier.weight(0.6f)
                         )
                         if (!isLocked) {
-                            Spacer(modifier = Modifier.width(32.dp))
+                            Spacer(modifier = Modifier.width(48.dp))
                         }
                     }
                     if (draftItems.isEmpty()) {
@@ -707,7 +719,11 @@ private fun GalaranPaletDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(if (idx % 2 == 0) ext.zebraEven else ext.zebraOdd)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    .clickable(enabled = !isLocked) {
+                                        editingItemIndex = idx
+                                        showDetailDialog = true
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
@@ -718,33 +734,32 @@ private fun GalaranPaletDialog(
                                     ),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(0.95f)
+                                    modifier = Modifier.weight(0.85f)
                                 )
                                 Text(
                                     text = item.ukuran.ifBlank { "-" },
                                     style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1.15f)
+                                    modifier = Modifier.weight(1.1f)
                                 )
                                 Text(
-                                    text = AppHelpers.formatDecimalId(item.cbm, 3),
+                                    text = AppHelpers.formatDecimalId(item.cbm, 6),
                                     style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
                                     textAlign = TextAlign.End,
                                     maxLines = 1,
-                                    modifier = Modifier.weight(0.75f)
+                                    modifier = Modifier.weight(0.95f)
                                 )
                                 Text(
                                     text = "${AppHelpers.formatIntId(item.hargaRibuan.toInt())}k",
                                     style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize),
                                     textAlign = TextAlign.End,
                                     maxLines = 1,
-                                    modifier = Modifier.weight(0.75f)
+                                    modifier = Modifier.weight(0.6f)
                                 )
                                 if (!isLocked) {
                                     IconButton(
-                                        onClick = { draftItems.removeAt(idx) },
-                                        modifier = Modifier.size(32.dp)
+                                        onClick = { draftItems.removeAt(idx) }
                                     ) {
                                         Icon(
                                             Icons.Rounded.Delete,
@@ -817,6 +832,550 @@ private fun GalaranPaletDialog(
             }
         }
     )
+
+    if (showDetailDialog) {
+        val currentKodePalet = kodePalet.trim().ifBlank { defaultKode }
+        val editingItem = editingItemIndex?.let { idx -> draftItems.getOrNull(idx) }
+        val nextSeq = editingItem?.urutU1?.takeIf { it > 0 }
+            ?: ((draftItems.maxOfOrNull { it.urutU1 } ?: draftItems.size) + 1)
+        val defaultHargaRibuan = editingItem?.hargaRibuan
+            ?: (newHargaRibuan.replace(",", ".").toDoubleOrNull() ?: 0.0)
+        val adjustedLogOptions = remember(logOptions, draftItems.toList(), editingItemIndex) {
+            val draftUsedByLogId = draftItems
+                .filterIndexed { i, _ -> i != editingItemIndex }
+                .filter { (it.idLogServer ?: 0L) > 0L }
+                .groupBy { it.idLogServer!! }
+                .mapValues { (_, list) -> list.sumOf { it.cbm } }
+            val merged = logOptions.map { opt ->
+                val draftExtra = draftUsedByLogId[opt.idLog] ?: 0.0
+                opt.copy(usedCbm = opt.usedCbm + draftExtra)
+            }.filter { opt ->
+                opt.usedCbm < opt.cbmLog || opt.idLog == editingItem?.idLogServer
+            }
+            if (editingItem?.idLogServer != null &&
+                editingItem.idLogServer > 0L &&
+                merged.none { it.idLog == editingItem.idLogServer }
+            ) {
+                listOf(
+                    GalaranKayuLogOption(
+                        idLog = editingItem.idLogServer,
+                        kodeLog = editingItem.kodeLog.ifBlank { "#${editingItem.idLogServer}" },
+                        cbmLog = maxOf(editingItem.cbm, 0.0),
+                        usedCbm = 0.0
+                    )
+                ) + merged
+            } else {
+                merged
+            }
+        }
+
+        GalaranDetailInputDialog(
+            tglPalet = tglPalet.trim().ifBlank { AppHelpers.todayIsoDate() },
+            kodePalet = currentKodePalet,
+            idPaletServer = existingPalet?.serverId,
+            paletLocalId = existingPalet?.localId ?: 0L,
+            urutU1 = nextSeq,
+            defaultHargaRibuan = defaultHargaRibuan,
+            existingItem = editingItem,
+            logOptions = adjustedLogOptions,
+            onConfirm = { savedItem ->
+                val editIdx = editingItemIndex
+                if (editIdx != null && editIdx in draftItems.indices) {
+                    draftItems[editIdx] = savedItem
+                } else {
+                    draftItems.add(savedItem)
+                }
+                validationError = null
+                showDetailDialog = false
+                editingItemIndex = null
+            },
+            onDismiss = {
+                showDetailDialog = false
+                editingItemIndex = null
+            }
+        )
+    }
+}
+
+@Composable
+private fun GalaranDetailInputDialog(
+    tglPalet: String,
+    kodePalet: String,
+    idPaletServer: Long?,
+    paletLocalId: Long,
+    urutU1: Int,
+    defaultHargaRibuan: Double,
+    existingItem: GalaranItemEntity?,
+    logOptions: List<GalaranKayuLogOption>,
+    onConfirm: (GalaranItemEntity) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val ext = LocalKayuColors.current
+    val autoKodePapan = remember(existingItem, urutU1, kodePalet) {
+        existingItem?.kodePapan?.takeIf { it.isNotBlank() }
+            ?: AppHelpers.buildGalaranKodePapan(urutU1, kodePalet)
+    }
+    var selectedLog by remember(existingItem, logOptions) {
+        mutableStateOf(
+            logOptions.firstOrNull { it.idLog == existingItem?.idLogServer }
+                ?: if (existingItem == null) logOptions.firstOrNull() else null
+        )
+    }
+    var logQuery by remember(selectedLog) {
+        mutableStateOf(selectedLog?.kodeLog ?: existingItem?.kodeLog.orEmpty())
+    }
+    var logExpanded by remember { mutableStateOf(false) }
+    var filterLogByQuery by remember { mutableStateOf(false) }
+
+    val filteredLogs = remember(logOptions, logQuery, filterLogByQuery) {
+        val q = logQuery.trim()
+        if (!filterLogByQuery || q.isBlank()) logOptions
+        else logOptions.filter { it.kodeLog.contains(q, ignoreCase = true) }
+    }
+
+    // Saat edit: default kolom P diambil dari Field T sesuai ketentuan
+    val initialP = remember(existingItem) {
+        when {
+            existingItem == null -> ""
+            existingItem.tValue > 0.0 -> formatGalaranInputNumber(existingItem.tValue)
+            existingItem.pJadi > 0.0 -> formatGalaranInputNumber(existingItem.pJadi)
+            else -> ""
+        }
+    }
+    var pText by remember(existingItem) { mutableStateOf(initialP) }
+    var laText by remember(existingItem) { mutableStateOf(existingItem?.la?.takeIf { it > 0.0 }?.let(::formatGalaranInputNumber).orEmpty()) }
+    var lbText by remember(existingItem) { mutableStateOf(existingItem?.lb?.takeIf { it > 0.0 }?.let(::formatGalaranInputNumber).orEmpty()) }
+    var taText by remember(existingItem) { mutableStateOf(existingItem?.ta?.takeIf { it > 0.0 }?.let(::formatGalaranInputNumber).orEmpty()) }
+    var tbText by remember(existingItem) { mutableStateOf(existingItem?.tb?.takeIf { it > 0.0 }?.let(::formatGalaranInputNumber).orEmpty()) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    val pVal = pText.replace(",", ".").toDoubleOrNull() ?: 0.0
+    val laVal = laText.replace(",", ".").toDoubleOrNull() ?: 0.0
+    val lbVal = lbText.replace(",", ".").toDoubleOrNull() ?: 0.0
+    val taVal = taText.replace(",", ".").toDoubleOrNull() ?: 0.0
+    val tbVal = tbText.replace(",", ".").toDoubleOrNull() ?: 0.0
+    val metrics = remember(pVal, laVal, lbVal, taVal, tbVal) {
+        AppHelpers.calculateGalaranMetrics(pVal, laVal, lbVal, taVal, tbVal)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier
+            .fillMaxWidth(0.95f)
+            .testTag("galaran_detail_input_dialog"),
+        title = {
+            Text(
+                text = if (existingItem != null) "Ubah Detail Galaran" else "Tambah Detail Galaran",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 500.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = AppHelpers.formatIsoToDdMmYyyy(tglPalet),
+                    onValueChange = {},
+                    enabled = false,
+                    readOnly = true,
+                    label = { Text("TANGGAL *") },
+                    trailingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.CalendarToday,
+                            contentDescription = "Tanggal palet",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("galaran_detail_tgl_input")
+                )
+
+                OutlinedTextField(
+                    value = kodePalet,
+                    onValueChange = {},
+                    enabled = false,
+                    readOnly = true,
+                    label = { Text("KODE PALET *") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("galaran_detail_kode_palet_input")
+                )
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = logQuery,
+                        onValueChange = {
+                            logQuery = it
+                            selectedLog = logOptions.firstOrNull { opt ->
+                                opt.kodeLog.equals(it.trim(), ignoreCase = true)
+                            }
+                            filterLogByQuery = true
+                            logExpanded = true
+                            errorText = null
+                        },
+                        label = { Text("KODE LOG *") },
+                        placeholder = { Text("Pilih Kode Log Galaran...") },
+                        singleLine = true,
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    filterLogByQuery = false
+                                    logExpanded = !logExpanded
+                                },
+                                modifier = Modifier.testTag("galaran_detail_kode_log_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = if (logExpanded) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
+                                    contentDescription = "Daftar Kode Log Galaran"
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focus ->
+                                if (focus.isFocused) {
+                                    filterLogByQuery = false
+                                    logExpanded = true
+                                }
+                            }
+                            .testTag("galaran_detail_kode_log_input")
+                    )
+
+                    if (logExpanded) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = MaterialTheme.shapes.small,
+                            shadowElevation = 3.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 3.dp)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                    MaterialTheme.shapes.small
+                                )
+                                .testTag("galaran_detail_kode_log_list")
+                        ) {
+                            if (filteredLogs.isEmpty()) {
+                                Text(
+                                    text = "Tidak ada stok Kode Log Galaran yang tersisa.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ext.textSecondary,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 160.dp)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
+                                    filteredLogs.forEachIndexed { idx, opt ->
+                                        if (idx > 0) {
+                                            HorizontalDivider(color = ext.hairlineDivider.copy(alpha = 0.5f))
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    selectedLog = opt
+                                                    logQuery = opt.kodeLog
+                                                    logExpanded = false
+                                                    errorText = null
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                                .testTag("galaran_detail_kode_log_option_${opt.idLog}"),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = opt.kodeLog,
+                                                style = TabularNumberStyle.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = MaterialTheme.typography.bodyMedium.fontSize
+                                                )
+                                            )
+                                            Text(
+                                                text = "Sisa ${AppHelpers.formatDecimalId(opt.sisaCbm, 3)} / ${AppHelpers.formatDecimalId(opt.cbmLog, 3)} m³",
+                                                style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                                                color = ext.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = autoKodePapan,
+                    onValueChange = {},
+                    enabled = false,
+                    readOnly = true,
+                    label = { Text("KODE PAPAN *") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("galaran_detail_kode_papan_input")
+                )
+
+                GalaranStepperField(
+                    label = "PANJANG PAPAN",
+                    value = pText,
+                    step = 1.0,
+                    onValueChange = {
+                        pText = it
+                        errorText = null
+                    },
+                    fieldTestTag = "galaran_detail_p_input",
+                    minusTestTag = "galaran_detail_p_minus",
+                    plusTestTag = "galaran_detail_p_plus"
+                )
+
+                GalaranStepperField(
+                    label = "LEBAR SISI A",
+                    value = laText,
+                    step = 1.0,
+                    onValueChange = {
+                        laText = it
+                        errorText = null
+                    },
+                    fieldTestTag = "galaran_detail_la_input",
+                    minusTestTag = "galaran_detail_la_minus",
+                    plusTestTag = "galaran_detail_la_plus"
+                )
+
+                GalaranStepperField(
+                    label = "LEBAR SISI B",
+                    value = lbText,
+                    step = 1.0,
+                    onValueChange = {
+                        lbText = it
+                        errorText = null
+                    },
+                    fieldTestTag = "galaran_detail_lb_input",
+                    minusTestTag = "galaran_detail_lb_minus",
+                    plusTestTag = "galaran_detail_lb_plus"
+                )
+
+                GalaranStepperField(
+                    label = "TINGGI SISI A",
+                    value = taText,
+                    step = 0.1,
+                    onValueChange = {
+                        taText = it
+                        errorText = null
+                    },
+                    fieldTestTag = "galaran_detail_ta_input",
+                    minusTestTag = "galaran_detail_ta_minus",
+                    plusTestTag = "galaran_detail_ta_plus"
+                )
+
+                GalaranStepperField(
+                    label = "TINGGI SISI B",
+                    value = tbText,
+                    step = 0.1,
+                    onValueChange = {
+                        tbText = it
+                        errorText = null
+                    },
+                    fieldTestTag = "galaran_detail_tb_input",
+                    minusTestTag = "galaran_detail_tb_minus",
+                    plusTestTag = "galaran_detail_tb_plus"
+                )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, ext.hairlineDivider.copy(alpha = 0.6f), MaterialTheme.shapes.small)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("T (Batas rendah)", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                            Text(
+                                text = formatGalaranInputNumber(metrics.tValue),
+                                style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize, fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.testTag("galaran_detail_t_preview")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Ukuran (p_jadi×l_jadi×t_jadi)", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                            Text(
+                                text = metrics.ukuran,
+                                style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize, fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.testTag("galaran_detail_ukuran_preview")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Volume / CBM", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                            Text(
+                                text = "${AppHelpers.formatDecimalId(metrics.volum, 6)} m³",
+                                style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.bodySmall.fontSize, fontWeight = FontWeight.Bold),
+                                color = ext.teakAmber,
+                                modifier = Modifier.testTag("galaran_detail_cbm_preview")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Kayu • Harga", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                            Text(
+                                text = "Galaran • Rp ${AppHelpers.formatIntId((defaultHargaRibuan * 1000.0).toInt())}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.textSecondary
+                            )
+                        }
+                    }
+                }
+
+                if (!errorText.isNullOrBlank()) {
+                    Text(
+                        text = errorText!!,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ext.systemRed
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val matchedLog = selectedLog
+                        ?: logOptions.firstOrNull { it.kodeLog.equals(logQuery.trim(), ignoreCase = true) }
+                    when {
+                        matchedLog == null && existingItem?.idLogServer == null ->
+                            errorText = "Pilih Kode Log Galaran terlebih dahulu."
+                        pVal <= 0.0 || laVal <= 0.0 || lbVal <= 0.0 || taVal <= 0.0 || tbVal <= 0.0 ->
+                            errorText = "Lengkapi Panjang Papan, LA, LB, TA, dan TB (> 0)."
+                        metrics.volum <= 0.0 ->
+                            errorText = "Volume CBM harus lebih besar dari 0."
+                        else -> {
+                            onConfirm(
+                                GalaranItemEntity(
+                                    localId = existingItem?.localId ?: 0L,
+                                    serverId = existingItem?.serverId,
+                                    paletLocalId = paletLocalId,
+                                    idPaletServer = idPaletServer,
+                                    idLogServer = matchedLog?.idLog ?: existingItem?.idLogServer,
+                                    kodeLog = matchedLog?.kodeLog ?: existingItem?.kodeLog.orEmpty(),
+                                    kodePapan = autoKodePapan,
+                                    tValue = metrics.tValue,
+                                    pJadi = metrics.pJadi,
+                                    lJadi = metrics.lJadi,
+                                    tJadi = metrics.tJadi,
+                                    la = laVal,
+                                    lb = lbVal,
+                                    ta = taVal,
+                                    tb = tbVal,
+                                    hargaRibuan = defaultHargaRibuan,
+                                    ukuran = metrics.ukuran,
+                                    cbm = metrics.volum,
+                                    kayu = "Galaran",
+                                    urutU1 = urutU1,
+                                    syncStatus = existingItem?.syncStatus ?: SyncStatus.LOCAL_DRAFT
+                                )
+                            )
+                        }
+                    }
+                },
+                modifier = Modifier.testTag("galaran_detail_confirm_button")
+            ) {
+                Text(if (existingItem != null) "Simpan" else "Tambah")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("galaran_detail_cancel_button")
+            ) {
+                Text("Batal")
+            }
+        }
+    )
+}
+
+@Composable
+private fun GalaranStepperField(
+    label: String,
+    value: String,
+    step: Double,
+    onValueChange: (String) -> Unit,
+    fieldTestTag: String,
+    minusTestTag: String,
+    plusTestTag: String
+) {
+    fun adjust(delta: Double) {
+        val current = value.replace(",", ".").toDoubleOrNull() ?: 0.0
+        val next = (current + delta).coerceAtLeast(0.0)
+        onValueChange(formatGalaranInputNumber(next))
+    }
+
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        singleLine = true,
+        trailingIcon = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = { adjust(-step) },
+                    modifier = Modifier.testTag(minusTestTag)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Remove,
+                        contentDescription = "Kurangi $label",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = { adjust(step) },
+                    modifier = Modifier.testTag(plusTestTag)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Tambah $label",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(fieldTestTag)
+    )
+}
+
+private fun formatGalaranInputNumber(value: Double): String {
+    if (!value.isFinite()) return "0"
+    return java.math.BigDecimal.valueOf(value)
+        .setScale(2, java.math.RoundingMode.HALF_UP)
+        .stripTrailingZeros()
+        .toPlainString()
 }
 
 @androidx.compose.ui.tooling.preview.Preview(

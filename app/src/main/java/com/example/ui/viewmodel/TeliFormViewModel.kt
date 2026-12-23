@@ -464,14 +464,18 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
                 val currentLogs = state.logs
                 val cleanCustomKode = customKodeLog?.trim()?.takeIf { it.isNotBlank() }
                 val kodeLog = cleanCustomKode ?: run {
-                    val initial = AppHelpers.kayuInitial(kayu)
-                    val inMemoryMaxSeq = currentLogs
-                        .filter { AppHelpers.kayuInitial(it.kayu) == initial }
-                        .mapNotNull { it.kodeLog.drop(1).toIntOrNull() }
-                        .maxOrNull() ?: 0
-                    val generatedKode = repository.generateNextKodeLog(kayu, 0)
-                    val generatedSeq = generatedKode.drop(1).toIntOrNull() ?: 1
-                    AppHelpers.buildKodeLog(kayu, maxOf(generatedSeq, inMemoryMaxSeq + 1))
+                    val cleanKayu = kayu.trim()
+                    val inMemoryCodes = currentLogs
+                        .filter { it.kayu.trim().equals(cleanKayu, ignoreCase = true) }
+                        .mapNotNull { it.kodeLog.trim().takeIf(String::isNotBlank) }
+                    val generatedKode = repository.generateNextKodeLog(cleanKayu, 0)
+                    val inMemoryBest = AppHelpers.pickHighestKodeLog(inMemoryCodes)
+                    val generatedParsed = AppHelpers.parseKodeLogParts(generatedKode)
+                    if (inMemoryBest != null && (generatedParsed == null || inMemoryBest.number >= generatedParsed.number)) {
+                        AppHelpers.formatIncrementedKodeLog(inMemoryBest, increment = 1)
+                    } else {
+                        generatedKode
+                    }
                 }
                 val normalizedKategori = if (kategori.trim().equals("Kempleng", ignoreCase = true)) {
                     "Kempleng"
@@ -558,15 +562,18 @@ class TeliFormViewModel(application: Application) : AndroidViewModel(application
     }
 
     suspend fun previewNextKodeLog(kayu: String): String {
-        val currentLogs = _uiState.value.logs
-        val initial = AppHelpers.kayuInitial(kayu)
-        val inMemoryMaxSeq = currentLogs
-            .filter { AppHelpers.kayuInitial(it.kayu) == initial }
-            .mapNotNull { it.kodeLog.drop(1).toIntOrNull() }
-            .maxOrNull() ?: 0
-        val generatedKode = repository.generateNextKodeLog(kayu, 0)
-        val generatedSeq = generatedKode.drop(1).toIntOrNull() ?: 1
-        return AppHelpers.buildKodeLog(kayu, maxOf(generatedSeq, inMemoryMaxSeq + 1))
+        val cleanKayu = kayu.trim()
+        val inMemoryCodes = _uiState.value.logs
+            .filter { it.kayu.trim().equals(cleanKayu, ignoreCase = true) }
+            .mapNotNull { it.kodeLog.trim().takeIf(String::isNotBlank) }
+        val generatedKode = repository.generateNextKodeLog(cleanKayu, 0)
+        val inMemoryBest = AppHelpers.pickHighestKodeLog(inMemoryCodes)
+        val generatedParsed = AppHelpers.parseKodeLogParts(generatedKode)
+        return if (inMemoryBest != null && (generatedParsed == null || inMemoryBest.number >= generatedParsed.number)) {
+            AppHelpers.formatIncrementedKodeLog(inMemoryBest, increment = 1)
+        } else {
+            generatedKode
+        }
     }
 
     suspend fun previewKayuCbm(panjang: Double, diameter: Double): AppRepository.KayuCbmLookupResult {

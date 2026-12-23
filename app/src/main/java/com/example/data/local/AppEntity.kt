@@ -448,15 +448,20 @@ data class GalaranItemEntity(
     val serverId: Long? = null, // a.ID
     val paletLocalId: Long,
     val idPaletServer: Long? = null, // a.id_palet
+    val idLogServer: Long? = null, // a.id_log -> produksi.kayu_log.id
+    val kodeLog: String = "", // produksi.kayu_log.kode_log
     val kodePapan: String, // a.kode_papan
-    val tValue: Double = 0.0, // a.T
+    val tValue: Double = 0.0, // a.T (batas rendah kelipatan 10 dari P)
+    val pJadi: Double = 0.0, // a.p_jadi (= P)
+    val lJadi: Double = 0.0, // a.l_jadi (= (LA + LB) / 2)
+    val tJadi: Double = 0.0, // a.t_jadi (= (TA + TB) / 2)
     val la: Double = 0.0, // a.LA
     val lb: Double = 0.0, // a.LB
     val ta: Double = 0.0, // a.TA
     val tb: Double = 0.0, // a.TB
     val hargaRibuan: Double = 0.0, // round(a.harga/1000)
     val ukuran: String = "", // p_jadi x l_jadi x t_jadi
-    val cbm: Double = 0.0, // round(a.volum, 3)
+    val cbm: Double = 0.0, // round(a.volum, 6)
     val kayu: String = "Galaran", // a.kayu
     val urutU1: Int = 0, // round(replace(a.kode_papan, b.kode, ""))
     val syncStatus: SyncStatus = SyncStatus.LOCAL_DRAFT

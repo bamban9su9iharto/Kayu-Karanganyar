@@ -1321,7 +1321,7 @@ private fun AddLogDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var selectedTipe by remember { mutableStateOf("A5") }
+    var selectedTipe by remember { mutableStateOf("A3") }
     var selectedKategori by remember { mutableStateOf("-") }
     var kategoriDropdownExpanded by remember { mutableStateOf(false) }
     val kategoriInteractionSource = remember { MutableInteractionSource() }

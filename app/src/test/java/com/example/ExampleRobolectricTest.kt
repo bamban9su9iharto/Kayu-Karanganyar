@@ -56,6 +56,7 @@ import com.example.data.repository.AppRepository
 import com.example.data.repository.AuthAndSettingsRepository
 import com.example.data.repository.AvailableKayuLogOption
 import com.example.data.repository.FournisseurBuyerOption
+import com.example.data.repository.GalaranKayuLogOption
 import com.example.data.repository.GalaranPaletWithItems
 import com.example.data.repository.NotaWithLogs
 import com.example.data.repository.OvenWithDetails
@@ -997,6 +998,14 @@ class ExampleRobolectricTest {
                     selectedPeriod = period,
                     paletsWithItems = listOf(GalaranPaletWithItems(palet, items)),
                     adminOptions = listOf("Khamid dan Nurul", "Suyono"),
+                    logOptions = listOf(
+                        GalaranKayuLogOption(
+                            idLog = 101L,
+                            kodeLog = "G0101",
+                            cbmLog = 0.50,
+                            usedCbm = 0.10
+                        )
+                    ),
                     isRefreshing = false,
                     onSelectPeriod = {},
                     onRefresh = {},
@@ -1027,6 +1036,8 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("galaran_add_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("galaran_form_kode_input").assertTextContains("G219")
+        composeTestRule.onNodeWithTag("galaran_form_ukuran_input").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("galaran_form_cbm_input").assertIsNotEnabled()
         composeTestRule.onNodeWithTag("galaran_admin_dropdown_toggle").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("galaran_admin_dropdown_list").assertIsDisplayed()
@@ -1034,15 +1045,56 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("galaran_form_admin_input").assertTextContains("Khamid dan Nurul")
         composeTestRule.onNodeWithTag("galaran_form_admin_input").performTextReplacement("FICO OKTAPRIYANTO")
+
+        // Tap + membuka popup detail Galaran
         composeTestRule.onNodeWithTag("galaran_form_add_item_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("galaran_detail_input_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("galaran_detail_tgl_input").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("galaran_detail_kode_palet_input").assertIsNotEnabled().assertTextContains("G219")
+        composeTestRule.onNodeWithTag("galaran_detail_kode_papan_input").assertIsNotEnabled().assertTextContains("1G219")
+
+        composeTestRule.onNodeWithTag("galaran_detail_p_input").performScrollTo().performTextInput("211")
+        composeTestRule.onNodeWithTag("galaran_detail_la_input").performScrollTo().performTextInput("25")
+        composeTestRule.onNodeWithTag("galaran_detail_lb_input").performScrollTo().performTextInput("26")
+        composeTestRule.onNodeWithTag("galaran_detail_ta_input").performScrollTo().performTextInput("6.7")
+        composeTestRule.onNodeWithTag("galaran_detail_tb_input").performScrollTo().performTextInput("6.7")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("galaran_detail_t_preview").performScrollTo().assertTextContains("210")
+        composeTestRule.onNodeWithTag("galaran_detail_ukuran_preview").performScrollTo().assertTextContains("211×25.5×6.7")
+        composeTestRule.onNodeWithTag("galaran_detail_cbm_preview").performScrollTo().assertTextContains("0,036049 m³")
+
+        composeTestRule.onNodeWithTag("galaran_detail_confirm_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("galaran_form_ukuran_input").performScrollTo().assertTextContains("211×25.5×6.7")
+        composeTestRule.onNodeWithTag("galaran_form_cbm_input").performScrollTo().assertTextContains("0,036049")
+
+        // Tap baris untuk edit -> default kolom P diambil dari Field T (210)
+        composeTestRule.onNodeWithText("1G219").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("galaran_detail_p_input").performScrollTo().assertTextContains("210")
+        composeTestRule.onNodeWithTag("galaran_detail_cancel_button").performClick()
+        composeTestRule.waitForIdle()
+
         composeTestRule.onNodeWithTag("galaran_form_save_button").performClick()
         composeTestRule.waitForIdle()
 
         assertEquals("G219", savedPalet?.kodePalet)
         assertEquals("FICO OKTAPRIYANTO", savedPalet?.admin)
         assertEquals(1, savedItems.size)
-        assertEquals("Galaran", savedItems.first().kayu)
+        val savedItem = savedItems.first()
+        assertEquals("Galaran", savedItem.kayu)
+        assertEquals(101L, savedItem.idLogServer)
+        assertEquals("G0101", savedItem.kodeLog)
+        assertEquals("1G219", savedItem.kodePapan)
+        assertEquals(210.0, savedItem.tValue, 0.0001)
+        assertEquals(211.0, savedItem.pJadi, 0.0001)
+        assertEquals(25.5, savedItem.lJadi, 0.0001)
+        assertEquals(6.7, savedItem.tJadi, 0.0001)
+        assertEquals(0.036049, savedItem.cbm, 0.0000005)
+        assertEquals(0.0, savedItem.hargaRibuan, 0.0001)
     }
 
     @Test
@@ -3251,26 +3303,27 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("add_log_button").performClick()
         composeTestRule.waitForIdle()
 
-        // Default: Jati A5, P=200.00, D=35.00 -> CBM = 1.225 -> rp_beli = 1225000, rp_jual = 1715000
-        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("1225000")
-        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("1715000")
+        // Default: Jati A3, P=200.00, D=35.00 -> CBM 1.225 roundUp2 = 1.23 -> rp_beli = 2460000, rp_jual = 3198000
+        composeTestRule.onNodeWithText("A3").assertIsSelected()
+        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("2460000")
+        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("3198000")
 
-        // Ganti Tipe Log ke A3 -> CBM 1.225 * 2_000_000 = 2450000, 1.225 * 2_600_000 = 3185000
-        composeTestRule.onNodeWithText("A3").performScrollTo().performClick()
+        // Ganti Tipe Log ke A5 -> CBM 1.23 * 1_000_000 = 1230000, 1.23 * 1_400_000 = 1722000
+        composeTestRule.onNodeWithText("A5").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("2450000")
-        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("3185000")
+        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("1230000")
+        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("1722000")
 
-        // Ganti Panjang P ke 250.00 -> CBM = 1.5313 -> 1.5313 * 2_000_000 = 3062600, 1.5313 * 2_600_000 = 3981380
+        // Ganti Panjang P ke 250.00 -> CBM 1.5313 roundUp2 = 1.54 -> 1.54 * 1_000_000 = 1540000, 1.54 * 1_400_000 = 2156000
         composeTestRule.onNodeWithTag("add_log_panjang_input").performScrollTo().performTextReplacement("250.00")
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("3062600")
-        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("3981380")
+        composeTestRule.onNodeWithTag("add_log_harga_input").performScrollTo().assertTextContains("1540000")
+        composeTestRule.onNodeWithTag("add_log_harga_jual_input").performScrollTo().assertTextContains("2156000")
 
         composeTestRule.onNodeWithTag("confirm_add_log_button").performClick()
         composeTestRule.waitForIdle()
-        assertEquals(3_062_600.0, capturedRpBeli ?: 0.0, 0.1)
-        assertEquals(3_981_380.0, capturedRpJual ?: 0.0, 0.1)
+        assertEquals(1_540_000.0, capturedRpBeli ?: 0.0, 0.1)
+        assertEquals(2_156_000.0, capturedRpJual ?: 0.0, 0.1)
     }
 
     @Test
@@ -4576,6 +4629,269 @@ class ExampleRobolectricTest {
         assertTrue("Expected BK-26- prefix, got $bkCode", bkCode.startsWith("BK-26-"))
         assertEquals(gkCode.substringAfterLast('-'), bkCode.substringAfterLast('-'))
         assertTrue((gkCode.substringAfterLast('-').toIntOrNull() ?: 0) >= 336)
+    }
+
+    @Test
+    fun generateNextKodeLog_filtersByKayuAndPreservesPrefix() = runBlocking {
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        val appDb = AppDatabase.getInstance(appContext)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            appDb.clearAllTables()
+        }
+        val offlineConfig = SessionAndConfigEntity(
+            useCustomServer = true,
+            customServerHost = "127.0.0.1",
+            customServerPort = 65432
+        )
+        appDb.sessionDao().upsertConfig(offlineConfig)
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = true,
+            customHost = "127.0.0.1",
+            customPort = 65432
+        )
+        try {
+            val notaId = appDb.timberDao().insertNota(
+                KayuMasukEntity(
+                    kodeNota = "TB26495-0300",
+                    tgl = "2026-12-21",
+                    weekNumber = 52,
+                    hariLabel = "21/12 Senin",
+                    wulanLabel = "Desember 2026",
+                    idSup = 495L,
+                    namaSup = "Rizka 495",
+                    kodeSup3Digit = "495",
+                    lokasi = "KECAPI",
+                    gudang = "KECAPI",
+                    asal = "Jepara",
+                    adminTeli = "Fico"
+                )
+            )
+            appDb.timberDao().insertLogs(
+                listOf(
+                    KayuLogEntity(
+                        notaLocalId = notaId,
+                        kodeLog = "M5939",
+                        nomerBarcode = "2600000000018",
+                        kayu = "Bayur",
+                        tipeLog = "A3",
+                        panjang = 200.0,
+                        diameter = 35.0,
+                        cbmLog = 0.21,
+                        rpBeli = 210_000.0
+                    ),
+                    KayuLogEntity(
+                        notaLocalId = notaId,
+                        kodeLog = "J9999",
+                        nomerBarcode = "2600000000025",
+                        kayu = "Jati",
+                        tipeLog = "A3",
+                        panjang = 200.0,
+                        diameter = 35.0,
+                        cbmLog = 0.21,
+                        rpBeli = 210_000.0
+                    )
+                )
+            )
+            val repo = AppRepository(
+                context = appContext,
+                sessionDao = appDb.sessionDao(),
+                supplierDao = appDb.supplierDao(),
+                timberDao = appDb.timberDao(),
+                penerimaanDao = appDb.penerimaanDao(),
+                penjualanDao = appDb.penjualanDao(),
+                galaranDao = appDb.galaranDao(),
+                papanDao = appDb.papanDao(),
+                mdfTebalDao = appDb.mdfTebalDao()
+            )
+            assertEquals("M5940", repo.generateNextKodeLog("Bayur"))
+            assertEquals("J10000", repo.generateNextKodeLog("Jati"))
+            assertEquals("Z0001", repo.generateNextKodeLog("Mahoni"))
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                appDb.clearAllTables()
+            }
+            DatabaseHelpers.updateActiveServerConfig(
+                useCustomServer = false,
+                customHost = DatabaseHelpers.DEFAULT_LOCAL_PC_HOST,
+                customPort = DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
+            )
+        }
+    }
+
+    @Test
+    fun appDatabase_migration16To17_addsGalaranDetailColumns() {
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name("migration_16_17_test.db")
+                .callback(object : SupportSQLiteOpenHelper.Callback(16) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE galaran_graji (
+                                localId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                                serverId INTEGER,
+                                paletLocalId INTEGER NOT NULL,
+                                idPaletServer INTEGER,
+                                kodePapan TEXT NOT NULL,
+                                tValue REAL NOT NULL DEFAULT 0.0,
+                                la REAL NOT NULL DEFAULT 0.0,
+                                lb REAL NOT NULL DEFAULT 0.0,
+                                ta REAL NOT NULL DEFAULT 0.0,
+                                tb REAL NOT NULL DEFAULT 0.0,
+                                hargaRibuan REAL NOT NULL DEFAULT 0.0,
+                                ukuran TEXT NOT NULL DEFAULT '',
+                                cbm REAL NOT NULL DEFAULT 0.0,
+                                kayu TEXT NOT NULL DEFAULT 'Galaran',
+                                urutU1 INTEGER NOT NULL DEFAULT 0,
+                                syncStatus TEXT NOT NULL DEFAULT 'LOCAL_DRAFT'
+                            )
+                            """.trimIndent()
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        helper.use {
+            val sqlDb = it.writableDatabase
+            AppDatabase.MIGRATION_16_17.migrate(sqlDb)
+            sqlDb.query("PRAGMA table_info(galaran_graji)").use { cursor ->
+                val cols = mutableSetOf<String>()
+                while (cursor.moveToNext()) {
+                    cols.add(cursor.getString(cursor.getColumnIndexOrThrow("name")))
+                }
+                assertTrue(cols.containsAll(listOf("idLogServer", "kodeLog", "pJadi", "lJadi", "tJadi")))
+            }
+        }
+    }
+
+    @Test
+    fun fetchAvailableGalaranKayuLogs_filtersGalaranWithRemainingCbm() = runBlocking {
+        val appContext = ApplicationProvider.getApplicationContext<Context>()
+        val appDb = AppDatabase.getInstance(appContext)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            appDb.clearAllTables()
+        }
+        val offlineConfig = SessionAndConfigEntity(
+            useCustomServer = true,
+            customServerHost = "127.0.0.1",
+            customServerPort = 65432
+        )
+        appDb.sessionDao().upsertConfig(offlineConfig)
+        DatabaseHelpers.updateActiveServerConfig(
+            useCustomServer = true,
+            customHost = "127.0.0.1",
+            customPort = 65432
+        )
+        try {
+            val notaId = appDb.timberDao().insertNota(
+                KayuMasukEntity(
+                    kodeNota = "TG26495-0301",
+                    tgl = "2026-12-22",
+                    weekNumber = 52,
+                    hariLabel = "22/12 Selasa",
+                    wulanLabel = "Desember 2026",
+                    idSup = 495L,
+                    namaSup = "Rizka 495",
+                    kodeSup3Digit = "495",
+                    lokasi = "KECAPI",
+                    gudang = "KECAPI",
+                    asal = "Jepara",
+                    adminTeli = "Fico"
+                )
+            )
+            appDb.timberDao().insertLogs(
+                listOf(
+                    KayuLogEntity(
+                        serverId = 201L,
+                        notaLocalId = notaId,
+                        kodeLog = "G0201",
+                        nomerBarcode = "2600000000201",
+                        kayu = "Galaran",
+                        tipeLog = "A3",
+                        panjang = 200.0,
+                        diameter = 35.0,
+                        cbmLog = 0.25,
+                        rpBeli = 250_000.0
+                    ),
+                    KayuLogEntity(
+                        serverId = 202L,
+                        notaLocalId = notaId,
+                        kodeLog = "G0202",
+                        nomerBarcode = "2600000000202",
+                        kayu = "Galaran",
+                        tipeLog = "A3",
+                        panjang = 200.0,
+                        diameter = 35.0,
+                        cbmLog = 0.10,
+                        rpBeli = 100_000.0
+                    ),
+                    KayuLogEntity(
+                        serverId = 203L,
+                        notaLocalId = notaId,
+                        kodeLog = "Y0203",
+                        nomerBarcode = "2600000000203",
+                        kayu = "Bayur",
+                        tipeLog = "A3",
+                        panjang = 200.0,
+                        diameter = 35.0,
+                        cbmLog = 0.30,
+                        rpBeli = 300_000.0
+                    )
+                )
+            )
+            val paletId = appDb.galaranDao().insertPalet(
+                GalaranPaletEntity(
+                    kodePalet = "G219",
+                    tglPalet = "2026-12-22",
+                    admin = "Fico"
+                )
+            )
+            appDb.galaranDao().insertItems(
+                listOf(
+                    GalaranItemEntity(
+                        paletLocalId = paletId,
+                        idLogServer = 201L,
+                        kodeLog = "G0201",
+                        kodePapan = "1G219",
+                        cbm = 0.10
+                    ),
+                    GalaranItemEntity(
+                        paletLocalId = paletId,
+                        idLogServer = 202L,
+                        kodeLog = "G0202",
+                        kodePapan = "2G219",
+                        cbm = 0.12
+                    )
+                )
+            )
+            val repo = AppRepository(
+                context = appContext,
+                sessionDao = appDb.sessionDao(),
+                supplierDao = appDb.supplierDao(),
+                timberDao = appDb.timberDao(),
+                penerimaanDao = appDb.penerimaanDao(),
+                penjualanDao = appDb.penjualanDao(),
+                galaranDao = appDb.galaranDao(),
+                papanDao = appDb.papanDao(),
+                mdfTebalDao = appDb.mdfTebalDao()
+            )
+            val available = repo.fetchAvailableGalaranKayuLogs()
+            assertEquals(1, available.size)
+            assertEquals(201L, available.first().idLog)
+            assertEquals("G0201", available.first().kodeLog)
+            assertEquals(0.15, available.first().sisaCbm, 0.0001)
+        } finally {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                appDb.clearAllTables()
+            }
+            DatabaseHelpers.updateActiveServerConfig(
+                useCustomServer = false,
+                customHost = DatabaseHelpers.DEFAULT_LOCAL_PC_HOST,
+                customPort = DatabaseHelpers.DEFAULT_LOCAL_PC_PORT
+            )
+        }
     }
 }
 

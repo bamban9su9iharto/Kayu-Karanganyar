@@ -274,6 +274,96 @@ object AppHelpers {
         return "G${nextNumber.coerceAtLeast(1)}"
     }
 
+    data class GalaranJadiMetrics(
+        val tValue: Double,
+        val pJadi: Double,
+        val lJadi: Double,
+        val tJadi: Double,
+        val volum: Double,
+        val ukuran: String
+    )
+
+    fun roundCbm6(value: Double): Double {
+        if (!value.isFinite() || value <= 0.0) return 0.0
+        return BigDecimal.valueOf(value)
+            .setScale(6, RoundingMode.HALF_UP)
+            .toDouble()
+    }
+
+    /**
+     * Menghitung batas rendah kelipatan 10 dari input panjang papan `P` (contoh: 165 -> 160, 211 -> 210).
+     */
+    fun calculateGalaranT(panjangPapan: Double): Double {
+        if (!panjangPapan.isFinite() || panjangPapan <= 0.0) return 0.0
+        return (kotlin.math.floor(panjangPapan / 10.0) * 10.0)
+    }
+
+    private fun trimGalaranDim(value: Double): String {
+        if (!value.isFinite()) return "0"
+        return BigDecimal.valueOf(value)
+            .setScale(2, RoundingMode.HALF_UP)
+            .stripTrailingZeros()
+            .toPlainString()
+    }
+
+    /**
+     * Menghitung turunan detail papan Galaran:
+     * - `T` = batas rendah kelipatan 10 dari `P`
+     * - `p_jadi` = `P`
+     * - `l_jadi` = `(LA + LB) / 2`
+     * - `t_jadi` = `(TA + TB) / 2`
+     * - `volum` = `round(p_jadi * l_jadi * t_jadi / 1_000_000, 6)`
+     * - `ukuran` = `p_jadi×l_jadi×t_jadi`
+     */
+    fun calculateGalaranMetrics(
+        panjangPapan: Double,
+        la: Double,
+        lb: Double,
+        ta: Double,
+        tb: Double
+    ): GalaranJadiMetrics {
+        val pClean = panjangPapan.coerceAtLeast(0.0)
+        val laClean = la.coerceAtLeast(0.0)
+        val lbClean = lb.coerceAtLeast(0.0)
+        val taClean = ta.coerceAtLeast(0.0)
+        val tbClean = tb.coerceAtLeast(0.0)
+        val tVal = calculateGalaranT(pClean)
+        val pJadi = pClean
+        val lJadi = (laClean + lbClean) / 2.0
+        val tJadi = (taClean + tbClean) / 2.0
+        val rawVolum = if (pJadi > 0.0 && lJadi > 0.0 && tJadi > 0.0) {
+            (pJadi * lJadi * tJadi) / 1_000_000.0
+        } else {
+            0.0
+        }
+        val volum = roundCbm6(rawVolum)
+        val ukuran = "${trimGalaranDim(pJadi)}×${trimGalaranDim(lJadi)}×${trimGalaranDim(tJadi)}"
+        return GalaranJadiMetrics(
+            tValue = tVal,
+            pJadi = pJadi,
+            lJadi = lJadi,
+            tJadi = tJadi,
+            volum = volum,
+            ukuran = ukuran
+        )
+    }
+
+    fun buildGalaranKodePapan(urut: Int, kodePalet: String): String {
+        val seq = urut.coerceAtLeast(1)
+        return "$seq${kodePalet.trim()}"
+    }
+
+    fun formatIsoToDdMmYyyy(isoDate: String): String {
+        val clean = isoDate.trim()
+        if (clean.length >= 10 && clean[4] == '-' && clean[7] == '-') {
+            val yyyy = clean.substring(0, 4)
+            val mm = clean.substring(5, 7)
+            val dd = clean.substring(8, 10)
+            return "$dd/$mm/$yyyy"
+        }
+        return clean
+    }
+
     /**
      * Menghasilkan kode_log 5 digit:
      * Inisial ("Y" = Bayur, "Z" = Mahoni, "J" = Jati) + 4 digit nomor urut.
@@ -291,6 +381,54 @@ object AppHelpers {
         val init = kayuInitial(kayu)
         val padded = nextSeq.coerceAtLeast(1).toString().padStart(4, '0')
         return "$init$padded"
+    }
+
+    data class ParsedKodeLog(
+        val prefix: String,
+        val number: Int,
+        val digitWidth: Int
+    )
+
+    private val KODE_LOG_REGEX = Regex("""^(.*?)(\d+)$""")
+
+    fun parseKodeLogParts(kodeLog: String): ParsedKodeLog? {
+        val clean = kodeLog.trim()
+        if (clean.isEmpty()) return null
+        val match = KODE_LOG_REGEX.find(clean) ?: return null
+        val prefix = match.groupValues[1]
+        val digits = match.groupValues[2]
+        val number = digits.toIntOrNull() ?: return null
+        return ParsedKodeLog(prefix = prefix, number = number, digitWidth = digits.length)
+    }
+
+    fun pickHighestKodeLog(candidates: Iterable<String>): ParsedKodeLog? {
+        var best: ParsedKodeLog? = null
+        for (candidate in candidates) {
+            val parsed = parseKodeLogParts(candidate) ?: continue
+            if (best == null || parsed.number > best.number) {
+                best = parsed
+            }
+        }
+        return best
+    }
+
+    fun formatIncrementedKodeLog(parsed: ParsedKodeLog, increment: Int = 1): String {
+        val nextNum = (parsed.number + increment).coerceAtLeast(1)
+        val padded = nextNum.toString().padStart(parsed.digitWidth, '0')
+        return "${parsed.prefix}$padded"
+    }
+
+    fun nextKodeLogFromCandidates(
+        kayu: String,
+        candidates: Iterable<String>,
+        offset: Int = 0
+    ): String {
+        val best = pickHighestKodeLog(candidates)
+        return if (best != null) {
+            formatIncrementedKodeLog(best, increment = 1 + offset)
+        } else {
+            buildKodeLog(kayu, 1 + offset)
+        }
     }
 
     /**

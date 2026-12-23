@@ -24,6 +24,7 @@ import com.example.data.local.TimberKayuFilter
 import com.example.data.repository.ActiveUserSession
 import com.example.data.repository.AppRepository
 import com.example.data.repository.AuthAndSettingsRepository
+import com.example.data.repository.GalaranKayuLogOption
 import com.example.data.repository.GalaranPaletWithItems
 import com.example.data.repository.NotaWithLogs
 import com.example.data.repository.OvenWithDetails
@@ -219,6 +220,9 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
 
     private val _galaranAdminOptions = MutableStateFlow<List<String>>(emptyList())
     val galaranAdminOptions: StateFlow<List<String>> = _galaranAdminOptions.asStateFlow()
+
+    private val _galaranLogOptions = MutableStateFlow<List<GalaranKayuLogOption>>(emptyList())
+    val galaranLogOptions: StateFlow<List<GalaranKayuLogOption>> = _galaranLogOptions.asStateFlow()
 
     private val _selectedPapanType = MutableStateFlow(PapanSubType.BASAH)
     val selectedPapanType: StateFlow<PapanSubType> = _selectedPapanType.asStateFlow()
@@ -965,6 +969,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
             if (admins.isNotEmpty()) {
                 _galaranAdminOptions.value = admins
             }
+            _galaranLogOptions.value = appRepository.fetchAvailableGalaranKayuLogs()
             _nextGalaranNumber.value = appRepository.getNextGalaranPaletNumber()
         }
     }
@@ -998,6 +1003,7 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 if (admins.isNotEmpty()) {
                     _galaranAdminOptions.value = admins
                 }
+                _galaranLogOptions.value = appRepository.fetchAvailableGalaranKayuLogs()
                 _nextGalaranNumber.value = appRepository.getNextGalaranPaletNumber()
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce

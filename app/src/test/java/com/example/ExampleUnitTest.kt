@@ -76,6 +76,61 @@ class ExampleUnitTest {
     }
 
     @Test
+    fun kodeLogAutoIncrement_preservesPrefixAndIncrementsHighestNumber() {
+        val parsed = AppHelpers.parseKodeLogParts("M5939")
+        assertEquals("M", parsed?.prefix)
+        assertEquals(5939, parsed?.number)
+        assertEquals(4, parsed?.digitWidth)
+
+        assertEquals(
+            "M5940",
+            AppHelpers.nextKodeLogFromCandidates("Bayur", listOf("M1200", "M5939", "Y0042"))
+        )
+        assertEquals(
+            "M10000",
+            AppHelpers.nextKodeLogFromCandidates("Mahoni", listOf("M9999"))
+        )
+        assertEquals(
+            "KB010",
+            AppHelpers.nextKodeLogFromCandidates("Standart", listOf("KB009", "KB003"))
+        )
+        assertEquals(
+            "M5941",
+            AppHelpers.nextKodeLogFromCandidates("Bayur", listOf("M5939"), offset = 1)
+        )
+        assertEquals(
+            "Y0001",
+            AppHelpers.nextKodeLogFromCandidates("Bayur", emptyList())
+        )
+    }
+
+    @Test
+    fun galaranBoardCalculations_computeTAnd6DecimalVolumeCorrectly() {
+        assertEquals(160.0, AppHelpers.calculateGalaranT(165.0), 0.0001)
+        assertEquals(210.0, AppHelpers.calculateGalaranT(211.0), 0.0001)
+        assertEquals(200.0, AppHelpers.calculateGalaranT(200.0), 0.0001)
+        assertEquals(0.0, AppHelpers.calculateGalaranT(0.0), 0.0001)
+
+        val m = AppHelpers.calculateGalaranMetrics(
+            panjangPapan = 211.0,
+            la = 25.0,
+            lb = 26.0,
+            ta = 6.7,
+            tb = 6.7
+        )
+        assertEquals(210.0, m.tValue, 0.0001)
+        assertEquals(211.0, m.pJadi, 0.0001)
+        assertEquals(25.5, m.lJadi, 0.0001)
+        assertEquals(6.7, m.tJadi, 0.0001)
+        assertEquals(0.036049, m.volum, 0.0000005)
+        assertEquals("211×25.5×6.7", m.ukuran)
+
+        assertEquals("1G210", AppHelpers.buildGalaranKodePapan(1, "G210"))
+        assertEquals("2G210", AppHelpers.buildGalaranKodePapan(2, "G210"))
+        assertEquals("24/08/2026", AppHelpers.formatIsoToDdMmYyyy("2026-08-24"))
+    }
+
+    @Test
     fun barcode13Digit_isNumericAndLength13() {
         val barcode = AppHelpers.generateBarcode13Digit("26", 50079L)
         assertEquals(13, barcode.length)

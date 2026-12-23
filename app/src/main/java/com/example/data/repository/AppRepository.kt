@@ -112,6 +112,20 @@ data class GalaranPaletWithItems(
 )
 
 /**
+ * Pilihan `kayu_log` berjenis `Galaran` untuk input detail papan Galaran
+ * (`produksi.papan_graji.id_log`), lengkap dengan sisa volume tersedia.
+ */
+data class GalaranKayuLogOption(
+    val idLog: Long,
+    val kodeLog: String,
+    val cbmLog: Double,
+    val usedCbm: Double = 0.0
+) {
+    val sisaCbm: Double
+        get() = (cbmLog - usedCbm).coerceAtLeast(0.0)
+}
+
+/**
  * Model gabungan satu Palet/Oven Penerimaan Papan beserta daftar detail papan (`produksi.papan_graji`)
  * untuk tampilan HAS-Grid dengan filter Papan Basah, Papan Kering, dan Papan Siap Pakai.
  */
@@ -675,19 +689,32 @@ class AppRepository(
     }
 
     /**
-     * Menghasilkan kode_log 5 digit berikutnya berdasarkan jenis kayu (`Y`/`Z`/`J` + 4 digit).
+     * Menghasilkan kode_log berikutnya dari `produksi.kayu_log` sesuai jenis kayu (`kayu = ?`)
+     * dengan mengambil angka tertinggi dan menambahkannya +1 sambil mempertahankan prefix aslinya
+     * (contoh: `M5939` + 1 = `M5940`).
      */
     suspend fun generateNextKodeLog(kayu: String, localPendingOffset: Int = 0): String {
-        val initial = AppHelpers.kayuInitial(kayu)
+        val cleanKayu = kayu.trim()
         val sql = """
-            select coalesce(max(cast(substring(kode_log, 2) as unsigned)), 0) + 1 as next_seq
+            select trim(kode_log) as kode_log
             from produksi.kayu_log
-            where left(kode_log, 1) = ? and length(kode_log) = 5
+            where upper(trim(kayu)) = upper(trim(?))
+              and trim(coalesce(kode_log, '')) <> ''
+            order by cast(substring(trim(kode_log), 2) as unsigned) desc, length(trim(kode_log)) desc, trim(kode_log) desc
+            limit 50
         """.trimIndent()
-        val serverSeq = DatabaseHelpers.selQr(context, sessionDao, "produksi", sql, listOf(initial))?.toIntOrNull()
-        val localMax = timberDao.getMaxKodeLogSeq(initial) ?: 0
-        val baseSeq = maxOf(serverSeq ?: 1, localMax + 1) + localPendingOffset
-        return AppHelpers.buildKodeLog(kayu, baseSeq)
+        val serverCodes = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql, listOf(cleanKayu))
+            .getOrNull()
+            ?.mapNotNull { row ->
+                (row["kode_log"] ?: row.values.firstOrNull())?.trim()?.takeIf { it.isNotBlank() }
+            }
+            .orEmpty()
+        val localCodes = timberDao.getKodeLogsByKayu(cleanKayu)
+        return AppHelpers.nextKodeLogFromCandidates(
+            kayu = cleanKayu,
+            candidates = serverCodes + localCodes,
+            offset = localPendingOffset
+        )
     }
 
     data class KayuHargaRate(
@@ -4484,12 +4511,17 @@ class AppRepository(
                 d.cbm as palet_cbm,
                 b.admin,
                 a.ID,
+                a.id_log,
+                k.kode_log,
                 a.kode_papan,
                 a.T,
                 a.LA,
                 a.LB,
                 a.TA,
                 a.TB,
+                a.p_jadi,
+                a.l_jadi,
+                a.t_jadi,
                 round(a.harga / 1000) as harga,
                 concat(
                     trim(trailing '.' from trim(trailing '0' from a.p_jadi)),
@@ -4498,7 +4530,7 @@ class AppRepository(
                     '×',
                     trim(trailing '.' from trim(trailing '0' from a.t_jadi))
                 ) as ukuran,
-                round(a.volum, 3) as item_cbm,
+                round(a.volum, 6) as item_cbm,
                 a.kayu,
                 a.id_palet as id_detail,
                 upper(c.bulan) as bulan,
@@ -4508,9 +4540,10 @@ class AppRepository(
                 round(replace(a.kode_papan, b.kode, '')) as u1
             from produksi.papan_graji a
             left outer join produksi.papan_palet b on b.ID = a.id_palet
+            left outer join produksi.kayu_log k on k.id = a.id_log
             left outer join produksi.sepekan c on c.tgl = b.tgl_palet
             left outer join (
-                select a.id_palet, round(sum(a.volum), 3) as cbm, count(a.id) as jml
+                select a.id_palet, round(sum(a.volum), 6) as cbm, count(a.id) as jml
                 from produksi.papan_graji a
                 where a.kayu = 'galaran' and a.id_jual = 0
                 group by a.id_palet
@@ -4585,15 +4618,20 @@ class AppRepository(
                     serverId = r["ID"]?.trim()?.toLongOrNull(),
                     paletLocalId = 0L,
                     idPaletServer = serverPaletId,
+                    idLogServer = r["id_log"]?.trim()?.toLongOrNull()?.takeIf { it > 0L },
+                    kodeLog = r["kode_log"]?.trim().orEmpty(),
                     kodePapan = r["kode_papan"]?.trim().orEmpty().ifBlank { "$kodePalet-${idx + 1}" },
                     tValue = r["T"]?.trim()?.replace(",", ".")?.toDoubleOrNull() ?: 0.0,
+                    pJadi = r["p_jadi"]?.trim()?.replace(",", ".")?.toDoubleOrNull() ?: 0.0,
+                    lJadi = r["l_jadi"]?.trim()?.replace(",", ".")?.toDoubleOrNull() ?: 0.0,
+                    tJadi = r["t_jadi"]?.trim()?.replace(",", ".")?.toDoubleOrNull() ?: 0.0,
                     la = r["LA"]?.trim()?.replace(",", ".")?.toDoubleOrNull() ?: 0.0,
                     lb = r["LB"]?.trim()?.replace(",", ".")?.toDoubleOrNull() ?: 0.0,
                     ta = r["TA"]?.trim()?.replace(",", ".")?.toDoubleOrNull() ?: 0.0,
                     tb = r["TB"]?.trim()?.replace(",", ".")?.toDoubleOrNull() ?: 0.0,
                     hargaRibuan = r["harga"]?.trim()?.replace(",", ".")?.toDoubleOrNull() ?: 0.0,
                     ukuran = r["ukuran"]?.trim().orEmpty().ifBlank { "-" },
-                    cbm = r["item_cbm"]?.trim()?.replace(",", ".")?.toDoubleOrNull() ?: 0.0,
+                    cbm = AppHelpers.roundCbm6(r["item_cbm"]?.trim()?.replace(",", ".")?.toDoubleOrNull() ?: 0.0),
                     kayu = r["kayu"]?.trim().orEmpty().ifBlank { "galaran" },
                     urutU1 = rawU1,
                     syncStatus = SyncStatus.SYNCED_LOCKED
@@ -4686,6 +4724,71 @@ class AppRepository(
             .sortedBy { it.lowercase() }
     }
 
+    /**
+     * Mengambil daftar `produksi.kayu_log` berjenis `Galaran` yang volume log-nya masih tersisa
+     * (`SUM(papan_graji.volum) < kayu_log.cbm_log`), disertai fallback cache lokal SQLite saat offline.
+     */
+    suspend fun fetchAvailableGalaranKayuLogs(): List<GalaranKayuLogOption> {
+        val sql = """
+            select
+                k.id as id_log,
+                trim(k.kode_log) as kode_log,
+                coalesce(k.cbm_log, 0) as cbm_log,
+                coalesce(p.used_cbm, 0) as used_cbm
+            from produksi.kayu_log k
+            left join (
+                select id_log, sum(coalesce(volum, 0)) as used_cbm
+                from produksi.papan_graji
+                where id_log is not null and id_log > 0
+                group by id_log
+            ) p on p.id_log = k.id
+            where upper(trim(k.kayu)) = 'GALARAN'
+              and coalesce(k.cbm_log, 0) > 0
+              and coalesce(p.used_cbm, 0) < coalesce(k.cbm_log, 0)
+            order by k.id desc
+        """.trimIndent()
+        val remoteRes = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql)
+        if (remoteRes.isSuccess) {
+            val remoteList = remoteRes.getOrDefault(emptyList()).mapNotNull { row ->
+                val idLog = (row["id_log"] ?: row["id"])?.trim()?.toLongOrNull() ?: return@mapNotNull null
+                val kode = row["kode_log"]?.trim().orEmpty()
+                if (idLog <= 0L || kode.isBlank()) return@mapNotNull null
+                val cbmLog = row["cbm_log"]?.trim()?.replace(",", ".")?.toDoubleOrNull() ?: 0.0
+                val usedCbm = row["used_cbm"]?.trim()?.replace(",", ".")?.toDoubleOrNull() ?: 0.0
+                if (usedCbm < cbmLog) {
+                    GalaranKayuLogOption(
+                        idLog = idLog,
+                        kodeLog = kode,
+                        cbmLog = cbmLog,
+                        usedCbm = usedCbm
+                    )
+                } else {
+                    null
+                }
+            }
+            return remoteList
+        }
+
+        val localLogs = timberDao.getLogsByKayu("Galaran")
+        val fallback = mutableListOf<GalaranKayuLogOption>()
+        for (log in localLogs) {
+            val idLog = log.serverId ?: log.localId
+            if (idLog <= 0L || log.kodeLog.isBlank() || log.cbmLog <= 0.0) continue
+            val usedCbm = galaranDao.getSumCbmByLogId(idLog)
+            if (usedCbm < log.cbmLog) {
+                fallback.add(
+                    GalaranKayuLogOption(
+                        idLog = idLog,
+                        kodeLog = log.kodeLog.trim(),
+                        cbmLog = log.cbmLog,
+                        usedCbm = usedCbm
+                    )
+                )
+            }
+        }
+        return fallback
+    }
+
     suspend fun saveLocalGalaranPalet(
         paletInput: GalaranPaletEntity,
         itemsInput: List<GalaranItemEntity>
@@ -4717,7 +4820,7 @@ class AppRepository(
             wk = if (paletInput.wk > 0) paletInput.wk else grouping.weekNumber,
             wln = paletInput.wln.ifBlank { paletInput.tglPalet.drop(5).take(2).ifBlank { "01" } },
             jmlPcs = itemsInput.size,
-            totalCbm = (totalCbm * 1000.0).toLong() / 1000.0,
+            totalCbm = AppHelpers.roundCbm6(totalCbm),
             syncStatus = nextStatus,
             lastSyncError = null,
             updatedAtMs = System.currentTimeMillis()
@@ -4732,9 +4835,26 @@ class AppRepository(
         }
 
         val cleanItems = itemsInput.mapIndexed { idx, item ->
+            val metrics = if (item.pJadi > 0.0 || item.lJadi > 0.0 || item.tJadi > 0.0) {
+                AppHelpers.calculateGalaranMetrics(
+                    panjangPapan = if (item.pJadi > 0.0) item.pJadi else item.tValue,
+                    la = item.la,
+                    lb = item.lb,
+                    ta = item.ta,
+                    tb = item.tb
+                )
+            } else {
+                null
+            }
             item.copy(
                 localId = 0L,
                 paletLocalId = savedId,
+                cbm = AppHelpers.roundCbm6(metrics?.volum ?: item.cbm),
+                ukuran = metrics?.ukuran ?: item.ukuran,
+                tValue = metrics?.tValue ?: item.tValue,
+                pJadi = metrics?.pJadi ?: item.pJadi,
+                lJadi = metrics?.lJadi ?: item.lJadi,
+                tJadi = metrics?.tJadi ?: item.tJadi,
                 kayu = "Galaran",
                 urutU1 = if (item.urutU1 > 0) item.urutU1 else idx + 1,
                 syncStatus = nextStatus
@@ -4808,21 +4928,57 @@ class AppRepository(
                 throw IllegalStateException("Server tidak mengembalikan ID palet baru.")
             }
 
-            val insertItemSql = """
-                insert into produksi.papan_graji(id_palet, kode_papan, T, LA, LB, TA, TB, volum, harga, kayu, id_jual)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Galaran', 0)
-            """.trimIndent()
+            val itemCols = runCatching { readColumnsFromTable(conn, "produksi", "papan_graji") }
+                .getOrDefault(emptyList())
+                .filter { !it.isGenerated }
+            val hasIdLogCol = itemCols.isEmpty() || itemCols.any { it.name.equals("id_log", ignoreCase = true) }
+            val hasPJadiCol = itemCols.any { it.name.equals("p_jadi", ignoreCase = true) }
+            val hasLJadiCol = itemCols.any { it.name.equals("l_jadi", ignoreCase = true) }
+            val hasTJadiCol = itemCols.any { it.name.equals("t_jadi", ignoreCase = true) }
+
+            val colNames = mutableListOf("id_palet", "kode_papan", "T", "LA", "LB", "TA", "TB", "volum", "harga", "kayu", "id_jual")
+            val valPlaceholders = mutableListOf("?", "?", "?", "?", "?", "?", "?", "?", "?", "'Galaran'", "0")
+            if (hasIdLogCol) {
+                colNames.add("id_log")
+                valPlaceholders.add("?")
+            }
+            if (hasPJadiCol) {
+                colNames.add("p_jadi")
+                valPlaceholders.add("?")
+            }
+            if (hasLJadiCol) {
+                colNames.add("l_jadi")
+                valPlaceholders.add("?")
+            }
+            if (hasTJadiCol) {
+                colNames.add("t_jadi")
+                valPlaceholders.add("?")
+            }
+
+            val insertItemSql = "insert into produksi.papan_graji(${colNames.joinToString(", ")}) values (${valPlaceholders.joinToString(", ")})"
             conn.prepareStatement(insertItemSql).use { stmt ->
                 for (item in items) {
-                    stmt.setLong(1, generatedPaletId)
-                    stmt.setString(2, item.kodePapan)
-                    stmt.setDouble(3, item.tValue)
-                    stmt.setDouble(4, item.la)
-                    stmt.setDouble(5, item.lb)
-                    stmt.setDouble(6, item.ta)
-                    stmt.setDouble(7, item.tb)
-                    stmt.setDouble(8, item.cbm)
-                    stmt.setDouble(9, item.hargaRibuan * 1000.0)
+                    var pIdx = 1
+                    stmt.setLong(pIdx++, generatedPaletId)
+                    stmt.setString(pIdx++, item.kodePapan)
+                    stmt.setDouble(pIdx++, item.tValue)
+                    stmt.setDouble(pIdx++, item.la)
+                    stmt.setDouble(pIdx++, item.lb)
+                    stmt.setDouble(pIdx++, item.ta)
+                    stmt.setDouble(pIdx++, item.tb)
+                    stmt.setDouble(pIdx++, AppHelpers.roundCbm6(item.cbm))
+                    stmt.setDouble(pIdx++, item.hargaRibuan * 1000.0)
+                    if (hasIdLogCol) {
+                        val logId = item.idLogServer
+                        if (logId != null && logId > 0L) {
+                            stmt.setLong(pIdx++, logId)
+                        } else {
+                            stmt.setNull(pIdx++, java.sql.Types.BIGINT)
+                        }
+                    }
+                    if (hasPJadiCol) stmt.setDouble(pIdx++, item.pJadi)
+                    if (hasLJadiCol) stmt.setDouble(pIdx++, item.lJadi)
+                    if (hasTJadiCol) stmt.setDouble(pIdx++, item.tJadi)
                     stmt.addBatch()
                 }
                 stmt.executeBatch()

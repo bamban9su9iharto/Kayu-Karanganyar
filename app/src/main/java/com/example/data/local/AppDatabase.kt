@@ -207,6 +207,12 @@ interface TimberDao {
     @Query("SELECT MAX(CAST(SUBSTR(kodeLog, 2) AS INTEGER)) FROM kayu_log WHERE SUBSTR(kodeLog, 1, 1) = :initial AND LENGTH(kodeLog) = 5")
     suspend fun getMaxKodeLogSeq(initial: String): Int?
 
+    @Query("SELECT kodeLog FROM kayu_log WHERE LOWER(TRIM(kayu)) = LOWER(TRIM(:kayu)) AND TRIM(kodeLog) <> ''")
+    suspend fun getKodeLogsByKayu(kayu: String): List<String>
+
+    @Query("SELECT * FROM kayu_log WHERE LOWER(TRIM(kayu)) = LOWER(TRIM(:kayu)) ORDER BY COALESCE(serverId, localId) DESC")
+    suspend fun getLogsByKayu(kayu: String): List<KayuLogEntity>
+
     @Query("SELECT rpBeli FROM kayu_log l INNER JOIN kayu_masuk m ON l.notaLocalId = m.localId WHERE l.kayu = :kayu AND l.tipeLog = :tipeLog AND m.idSup = :idSup ORDER BY m.tgl DESC, l.localId DESC LIMIT 1")
     suspend fun getLastLocalHarga(kayu: String, tipeLog: String, idSup: Long): Double?
 
@@ -571,6 +577,9 @@ interface GalaranDao {
     @Query("SELECT DISTINCT admin FROM galaran_palet WHERE TRIM(admin) != '' ORDER BY admin ASC")
     suspend fun getDistinctAdmins(): List<String>
 
+    @Query("SELECT COALESCE(SUM(cbm), 0.0) FROM galaran_graji WHERE idLogServer = :idLog")
+    suspend fun getSumCbmByLogId(idLog: Long): Double
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPalet(palet: GalaranPaletEntity): Long
 
@@ -819,7 +828,7 @@ interface OvenDao {
         OvenMasterEntity::class,
         OvenDetailEntity::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = false
 )
 @TypeConverters(KayuTypeConverters::class)
@@ -973,6 +982,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE galaran_graji ADD COLUMN idLogServer INTEGER")
+                db.execSQL("ALTER TABLE galaran_graji ADD COLUMN kodeLog TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE galaran_graji ADD COLUMN pJadi REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE galaran_graji ADD COLUMN lJadi REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE galaran_graji ADD COLUMN tJadi REAL NOT NULL DEFAULT 0.0")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -980,7 +999,14 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "kayu_karanganyar.db"
                 )
-                    .addMigrations(MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+                    .addMigrations(
+                        MIGRATION_11_12,
+                        MIGRATION_12_13,
+                        MIGRATION_13_14,
+                        MIGRATION_14_15,
+                        MIGRATION_15_16,
+                        MIGRATION_16_17
+                    )
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
