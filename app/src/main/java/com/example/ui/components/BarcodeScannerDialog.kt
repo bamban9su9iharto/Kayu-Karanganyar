@@ -139,6 +139,70 @@ fun BarcodeScannerDialog(
         }
     }
 
+    BarcodeScannerDialogContent(
+        title = title,
+        torchEnabled = torchEnabled,
+        torchToggleEnabled = cameraError == null,
+        onToggleTorch = {
+            val next = !torchEnabled
+            torchEnabled = next
+            runCatching { cameraController.enableTorch(next) }
+        },
+        onDismiss = onDismiss
+    ) {
+        if (cameraError != null) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = cameraError!!,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                TextButton(onClick = onDismiss) {
+                    Text("Tutup")
+                }
+            }
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    PreviewView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                        controller = cameraController
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.76f)
+                    .height(160.dp)
+                    .border(
+                        width = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(12.dp)
+                    )
+            )
+        }
+    }
+}
+
+@Composable
+private fun BarcodeScannerDialogContent(
+    title: String,
+    torchEnabled: Boolean,
+    torchToggleEnabled: Boolean,
+    onToggleTorch: () -> Unit,
+    onDismiss: () -> Unit,
+    viewfinderContent: @Composable () -> Unit
+) {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -173,12 +237,8 @@ fun BarcodeScannerDialog(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
-                            onClick = {
-                                val next = !torchEnabled
-                                torchEnabled = next
-                                runCatching { cameraController.enableTorch(next) }
-                            },
-                            enabled = cameraError == null,
+                            onClick = onToggleTorch,
+                            enabled = torchToggleEnabled,
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("barcode_scanner_torch")
@@ -211,47 +271,7 @@ fun BarcodeScannerDialog(
                         .background(Color.Black),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (cameraError != null) {
-                        Column(
-                            modifier = Modifier.padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = cameraError!!,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
-                            TextButton(onClick = onDismiss) {
-                                Text("Tutup")
-                            }
-                        }
-                    } else {
-                        AndroidView(
-                            factory = { ctx ->
-                                PreviewView(ctx).apply {
-                                    layoutParams = ViewGroup.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT
-                                    )
-                                    scaleType = PreviewView.ScaleType.FILL_CENTER
-                                    controller = cameraController
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.76f)
-                                .height(160.dp)
-                                .border(
-                                    width = 2.dp,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                        )
-                    }
+                    viewfinderContent()
                 }
 
                 Text(
@@ -267,3 +287,40 @@ fun BarcodeScannerDialog(
         }
     }
 }
+
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Preview Barcode Scanner Dialog",
+    showBackground = true
+)
+@Composable
+private fun BarcodeScannerDialogPreview() {
+    com.example.ui.theme.KayuKaranganyarTheme {
+        BarcodeScannerDialogContent(
+            title = "Scan Barcode Kode Log",
+            torchEnabled = false,
+            torchToggleEnabled = true,
+            onToggleTorch = {},
+            onDismiss = {}
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.76f)
+                    .height(160.dp)
+                    .border(
+                        width = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(12.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Pratinjau Kamera (Android Studio)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.8f),
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+

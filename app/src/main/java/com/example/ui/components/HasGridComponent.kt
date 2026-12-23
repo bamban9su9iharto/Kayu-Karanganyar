@@ -123,3 +123,33 @@ fun HasGridEmptyCard(
         }
     }
 }
+
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Preview HAS Grid Components",
+    showBackground = true
+)
+@Composable
+private fun HasGridComponentPreview() {
+    com.example.ui.theme.KayuKaranganyarTheme {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            HasGridTitleBanner(
+                title = "DAFTAR PENERIMAAN KAYU DESEMBER 2026",
+                subtitle = "12 Nota • 48 Pcs • 18,45 m³"
+            )
+            HasGridWeekHeader(
+                weekNumber = 51,
+                rightSummary = "4 Nota • 6,20 m³"
+            )
+            HasGridEmptyCard(
+                title = "Belum Ada Data",
+                subtitle = "Tekan tombol + untuk menambahkan transaksi baru."
+            )
+        }
+    }
+}
+
