@@ -69,6 +69,7 @@ import com.example.helpers.DatabaseHelpers
 import com.example.ui.components.SepekanPeriodComboBox
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.GalaranListScreen
+import com.example.ui.screens.InputPapanContent
 import com.example.ui.screens.JualFormContent
 import com.example.ui.screens.OvenListScreen
 import com.example.ui.screens.PENERIMAAN_JENIS_KAYU_LOG
@@ -79,6 +80,7 @@ import com.example.ui.screens.TeliFormContent
 import com.example.ui.theme.KayuKaranganyarTheme
 import com.example.ui.viewmodel.ChangePasswordUiState
 import com.example.ui.viewmodel.ConnectionTestUiState
+import com.example.ui.viewmodel.InputPapanUiState
 import com.example.ui.viewmodel.JualFormUiState
 import com.example.ui.viewmodel.TeliFormUiState
 import com.example.ui.viewmodel.TeliFormViewModel
@@ -979,8 +981,8 @@ class ExampleRobolectricTest {
                 syncStatus = SyncStatus.SYNCED_LOCKED
             )
         )
-        var savedPalet: GalaranPaletEntity? = null
-        var savedItems: List<GalaranItemEntity> = emptyList()
+        var addClicked = false
+        var openedEditPaletId: Long? = null
 
         composeTestRule.setContent {
             KayuKaranganyarTheme {
@@ -998,24 +1000,12 @@ class ExampleRobolectricTest {
                     periods = listOf(period),
                     selectedPeriod = period,
                     paletsWithItems = listOf(GalaranPaletWithItems(palet, items)),
-                    adminOptions = listOf("Khamid dan Nurul", "Suyono"),
-                    latestAdmin = "Suyono",
-                    logOptions = listOf(
-                        GalaranKayuLogOption(
-                            idLog = 101L,
-                            kodeLog = "G0101",
-                            cbmLog = 0.50,
-                            usedCbm = 0.10
-                        )
-                    ),
                     isRefreshing = false,
                     onSelectPeriod = {},
                     onRefresh = {},
                     onSyncAllReady = {},
-                    onSavePalet = { p, itms, _ ->
-                        savedPalet = p
-                        savedItems = itms
-                    },
+                    onAddPalet = { addClicked = true },
+                    onOpenPaletForm = { openedEditPaletId = it },
                     onDeletePalet = {},
                     onHomeClick = {},
                     onLogoutClick = {}
@@ -1026,31 +1016,131 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("DAFTAR GALARAN BULAN NOVEMBER 2026").assertIsDisplayed()
         composeTestRule.onNodeWithTag("has_galaran_grid").assertIsDisplayed()
+        // List hanya menampilkan master + summary ukuran, baris detail papan belum muncul
+        composeTestRule.onNodeWithText("1G218").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Galaran: 1× 120×12×2").assertIsDisplayed()
 
-        // Tap palet terkunci -> buka dialog detail rapat seperti MDF lalu tutup
+        // Tap palet terkunci -> buka dialog detail dengan Print, Edit, Hapus
         composeTestRule.onNodeWithTag("galaran_palet_card_1").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("galaran_detail_table").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("galaran_form_close_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("galaran_palet_detail_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("galaran_detail_print_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("galaran_detail_edit_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("galaran_detail_delete_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("galaran_detail_dialog_table").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("1G218").performScrollTo().assertIsDisplayed()
+
+        // Hapus palet terkunci -> muncul warning tidak bisa dihapus
+        composeTestRule.onNodeWithTag("galaran_detail_delete_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("galaran_locked_delete_warning_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("galaran_locked_delete_warning_ok_button").performClick()
         composeTestRule.waitForIdle()
 
-        // Tap +Penerimaan -> default kode = "G" + (218 + 1) = "G219", combobox admin muncul & bisa tulis manual
+        // Edit palet terkunci -> memanggil onOpenPaletForm dengan localId palet
+        composeTestRule.onNodeWithTag("galaran_detail_edit_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1L, openedEditPaletId)
+
+        // Tap +Penerimaan -> memanggil onAddPalet ke halaman InputPapanScreen
         composeTestRule.onNodeWithTag("galaran_add_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("galaran_form_kode_input").assertTextContains("G219")
-        composeTestRule.onNodeWithTag("galaran_form_admin_input").assertTextContains("Suyono")
-        composeTestRule.onNodeWithTag("galaran_form_ukuran_input").assertIsNotEnabled()
-        composeTestRule.onNodeWithTag("galaran_form_cbm_input").assertIsNotEnabled()
-        composeTestRule.onNodeWithTag("galaran_admin_dropdown_toggle").performClick()
+        assertTrue(addClicked)
+    }
+
+    @Test
+    fun inputPapanScreen_rendersMasterDetailPopupEditAndSave() {
+        var currentState = InputPapanUiState(
+            palet = GalaranPaletEntity(
+                kodePalet = "G219",
+                tglPalet = "2026-11-27",
+                admin = "Suyono",
+                jmlPcs = 0,
+                totalCbm = 0.0,
+                syncStatus = SyncStatus.LOCAL_DRAFT
+            ),
+            items = emptyList(),
+            adminOptions = listOf("Khamid dan Nurul", "Suyono"),
+            latestAdmin = "Suyono",
+            logOptions = listOf(
+                GalaranKayuLogOption(
+                    idLog = 101L,
+                    kodeLog = "G0101",
+                    cbmLog = 0.50,
+                    usedCbm = 0.10
+                )
+            )
+        )
+        val stateHolder = androidx.compose.runtime.mutableStateOf(currentState)
+        var saveClicked = false
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                InputPapanContent(
+                    uiState = stateHolder.value,
+                    session = ActiveUserSession(
+                        isLoggedIn = true,
+                        nama = "Afid",
+                        nik = "001",
+                        permPenerimaan = true
+                    ),
+                    config = SessionAndConfigEntity(),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Jaringan Kantor"
+                    ),
+                    onHomeClick = {},
+                    onLogoutClick = {},
+                    onRefreshSupport = {},
+                    onUpdateHeaderFields = { kode, tgl, admin ->
+                        val s = stateHolder.value
+                        stateHolder.value = s.copy(
+                            palet = s.palet.copy(
+                                kodePalet = kode ?: s.palet.kodePalet,
+                                tglPalet = tgl ?: s.palet.tglPalet,
+                                admin = admin ?: s.palet.admin
+                            )
+                        )
+                    },
+                    onUpdateDefaultHarga = {
+                        stateHolder.value = stateHolder.value.copy(defaultHargaRibuan = it)
+                    },
+                    onUpsertItem = { item, index ->
+                        val list = stateHolder.value.items.toMutableList()
+                        if (index == null) list.add(item) else list[index] = item
+                        stateHolder.value = stateHolder.value.copy(items = list)
+                    },
+                    onRemoveItem = { index ->
+                        val list = stateHolder.value.items.toMutableList()
+                        if (index in list.indices) list.removeAt(index)
+                        stateHolder.value = stateHolder.value.copy(items = list)
+                    },
+                    onSaveLocal = { saveClicked = true },
+                    onSyncOnline = {},
+                    onDeletePalet = {},
+                    onClearMessage = {}
+                )
+            }
+        }
+
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("galaran_admin_dropdown_list").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Khamid dan Nurul").performClick()
+        composeTestRule.onNodeWithTag("input_papan_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("input_papan_kode_input").assertTextContains("G219")
+        composeTestRule.onNodeWithTag("input_papan_admin_input").assertTextContains("Suyono")
+        composeTestRule.onNodeWithTag("input_papan_ukuran_input").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("input_papan_cbm_input").assertIsNotEnabled()
+
+        // Combobox admin bisa dipilih dan diedit manual
+        composeTestRule.onNodeWithTag("input_papan_admin_dropdown_toggle").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("galaran_form_admin_input").assertTextContains("Khamid dan Nurul")
-        composeTestRule.onNodeWithTag("galaran_form_admin_input").performTextReplacement("FICO OKTAPRIYANTO")
+        composeTestRule.onNodeWithTag("input_papan_admin_dropdown_list").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Khamid dan Nurul").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("input_papan_admin_input").performScrollTo().assertTextContains("Khamid dan Nurul")
+        composeTestRule.onNodeWithTag("input_papan_admin_input").performTextReplacement("FICO OKTAPRIYANTO")
 
         // Tap + membuka popup detail Galaran
-        composeTestRule.onNodeWithTag("galaran_form_add_item_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("input_papan_add_item_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("galaran_detail_input_dialog").assertIsDisplayed()
         composeTestRule.onNodeWithTag("galaran_detail_tgl_input").assertIsNotEnabled()
@@ -1077,23 +1167,30 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("galaran_detail_confirm_button").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("galaran_form_ukuran_input").performScrollTo().assertTextContains("211×25.5×6.7")
-        composeTestRule.onNodeWithTag("galaran_form_cbm_input").performScrollTo().assertTextContains("0,036049")
+        composeTestRule.onNodeWithTag("input_papan_ukuran_input").performScrollTo().assertTextContains("211×25.5×6.7")
+        composeTestRule.onNodeWithTag("input_papan_cbm_input").performScrollTo().assertTextContains("0,036049")
 
         // Tap baris untuk edit -> default kolom P diambil dari Field T (210)
+        composeTestRule.onNodeWithTag("input_papan_scroll_list")
+            .performScrollToNode(hasTestTag("input_papan_detail_table"))
         composeTestRule.onNodeWithText("1G219").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("galaran_detail_p_input").performScrollTo().assertTextContains("210")
         composeTestRule.onNodeWithTag("galaran_detail_cancel_button").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("galaran_form_save_button").performClick()
+        // Simpan lokal
+        composeTestRule.onNodeWithTag("input_papan_scroll_list")
+            .performScrollToNode(hasTestTag("input_papan_save_local_button"))
+        composeTestRule.onNodeWithTag("input_papan_save_local_button").performClick()
         composeTestRule.waitForIdle()
 
-        assertEquals("G219", savedPalet?.kodePalet)
-        assertEquals("FICO OKTAPRIYANTO", savedPalet?.admin)
-        assertEquals(1, savedItems.size)
-        val savedItem = savedItems.first()
+        assertTrue(saveClicked)
+        val savedState = stateHolder.value
+        assertEquals("G219", savedState.palet.kodePalet)
+        assertEquals("FICO OKTAPRIYANTO", savedState.palet.admin)
+        assertEquals(1, savedState.items.size)
+        val savedItem = savedState.items.first()
         assertEquals("Galaran", savedItem.kayu)
         assertEquals(101L, savedItem.idLogServer)
         assertEquals("G0101", savedItem.kodeLog)
@@ -4043,6 +4140,7 @@ class ExampleRobolectricTest {
             )
         )
         var deletedMaster: PenjualanEntity? = null
+        var editedLocalId: Long? = null
 
         composeTestRule.setContent {
             KayuKaranganyarTheme {
@@ -4074,7 +4172,8 @@ class ExampleRobolectricTest {
                     onLogoutClick = {},
                     kayuDetailBundles = listOf(PenjualanWithKayuLogs(master, logs)),
                     onLoadKayuDetails = { logs },
-                    onDeleteKayuJual = { deletedMaster = it }
+                    onDeleteKayuJual = { deletedMaster = it },
+                    onOpenKayuJualForm = { editedLocalId = it }
                 )
             }
         }
@@ -4086,11 +4185,12 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("Z1940").assertDoesNotExist()
         composeTestRule.onNodeWithText("Z2062").assertDoesNotExist()
 
-        // Tap kartu -> dialog master-detail terbuka dengan detail lengkap (lebar > 20dp), Print & Hapus
+        // Tap kartu -> dialog master-detail terbuka dengan detail lengkap (lebar > 20dp), Print, Edit & Hapus
         composeTestRule.onNodeWithTag("penjualan_kayu_card_10").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("penjualan_kayu_detail_dialog").assertIsDisplayed()
         composeTestRule.onNodeWithTag("penjualan_detail_print_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penjualan_detail_edit_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("penjualan_detail_delete_button").assertIsDisplayed()
 
         // Pastikan tabel detail ter-render penuh (kolom kiri Z1940 & kolom kanan 208.000 tidak menyusut)
@@ -4100,12 +4200,189 @@ class ExampleRobolectricTest {
         assertTrue("Kolom harga 208.000 tidak boleh menyusut/kosong", (hargaBounds.right - hargaBounds.left).value > 20f)
         composeTestRule.onNodeWithText("Z2062").performScrollTo().assertIsDisplayed()
 
-        // Klik Hapus -> konfirmasi hapus memanggil onDeleteKayuJual
+        // Klik Hapus pada nota terkunci -> muncul warning tidak bisa dihapus
         composeTestRule.onNodeWithTag("penjualan_detail_delete_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("penjualan_delete_confirm_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("penjualan_locked_delete_warning_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penjualan_locked_delete_warning_ok_button").performClick()
         composeTestRule.waitForIdle()
-        assertEquals(588L, deletedMaster?.serverId)
+        assertNull(deletedMaster)
+
+        // Klik Edit -> memanggil onOpenKayuJualForm dengan localId nota
+        composeTestRule.onNodeWithTag("penjualan_detail_edit_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(10L, editedLocalId)
+    }
+
+    @Test
+    fun galaranPaletDetailDialog_draftPaletAllowsEditAndDeleteConfirm() {
+        val period = SepekanPeriodEntity(
+            wulan = "November 2026",
+            tglAwal = "2026-11-01",
+            tglAkhir = "2026-11-30",
+            sortOrder = 0
+        )
+        val draftPalet = GalaranPaletEntity(
+            localId = 55L,
+            kodePalet = "G220",
+            tglPalet = "2026-11-27",
+            bulan = "NOVEMBER",
+            wk = 48,
+            wik = "48",
+            wln = "11",
+            hariLabel = "27/11 Jumat",
+            admin = "Suyono",
+            jmlPcs = 1,
+            totalCbm = 0.036049,
+            syncStatus = SyncStatus.LOCAL_DRAFT
+        )
+        val draftItems = listOf(
+            GalaranItemEntity(
+                localId = 551L,
+                paletLocalId = 55L,
+                kodePapan = "1G220",
+                ukuran = "211×25.5×6.7",
+                cbm = 0.036049,
+                tValue = 210.0,
+                pJadi = 211.0,
+                lJadi = 25.5,
+                tJadi = 6.7,
+                la = 25.0,
+                lb = 26.0,
+                ta = 6.7,
+                tb = 6.7,
+                kayu = "Galaran",
+                urutU1 = 1,
+                syncStatus = SyncStatus.LOCAL_DRAFT
+            )
+        )
+        var deletedId: Long? = null
+        var editedId: Long? = null
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                GalaranListScreen(
+                    session = ActiveUserSession(isLoggedIn = true, nama = "Afid", nik = "001", permPenerimaan = true),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.OFFLINE,
+                        detailMessage = "Offline"
+                    ),
+                    periods = listOf(period),
+                    selectedPeriod = period,
+                    paletsWithItems = listOf(GalaranPaletWithItems(draftPalet, draftItems)),
+                    isRefreshing = false,
+                    onSelectPeriod = {},
+                    onRefresh = {},
+                    onSyncAllReady = {},
+                    onAddPalet = {},
+                    onOpenPaletForm = { editedId = it },
+                    onDeletePalet = { deletedId = it },
+                    onHomeClick = {},
+                    onLogoutClick = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("1G220").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("galaran_palet_card_55").performClick()
+        composeTestRule.waitForIdle()
+
+        // Edit memanggil onOpenPaletForm dengan index palet G220 (55L)
+        composeTestRule.onNodeWithTag("galaran_detail_edit_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(55L, editedId)
+
+        // Buka detail lagi -> Hapus draf meminta konfirmasi dan memanggil onDeletePalet
+        composeTestRule.onNodeWithTag("galaran_palet_card_55").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("galaran_detail_delete_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("galaran_delete_confirm_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(55L, deletedId)
+    }
+
+    @Test
+    fun penerimaanKayuDetailDialog_lockedNotaShowsDeleteWarning() {
+        val period = SepekanPeriodEntity(
+            wulan = "Desember 2026",
+            tglAwal = "2026-12-01",
+            tglAkhir = "2026-12-31",
+            sortOrder = 0
+        )
+        val lockedNota = KayuMasukEntity(
+            localId = 8L,
+            serverId = 244L,
+            kodeNota = "TB26095-0244",
+            tgl = "2026-12-14",
+            weekNumber = 51,
+            hariLabel = "14/12 Senin",
+            wulanLabel = "Desember 2026",
+            idSup = 95L,
+            namaSup = "Barokah 095",
+            kodeSup3Digit = "095",
+            lokasi = "KECAPI",
+            gudang = "KARANG ANYAR",
+            asal = "Jepara",
+            adminTeli = "Frendy",
+            jmlPcs = 1,
+            totalCbm = 0.250,
+            totalRp = 400_000.0,
+            syncStatus = SyncStatus.SYNCED_LOCKED
+        )
+        val lockedLog = KayuLogEntity(
+            localId = 80L,
+            notaLocalId = 8L,
+            kodeLog = "Y8001",
+            nomerBarcode = "2500000000800",
+            kayu = "Bayur",
+            tipeLog = "A3",
+            panjang = 200.0,
+            diameter = 35.0,
+            cbmLog = 0.250,
+            rpBeli = 400_000.0,
+            syncStatus = SyncStatus.SYNCED_LOCKED
+        )
+        var deletedMaster: KayuMasukEntity? = null
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                PenerimaanListScreen(
+                    jenisPenerimaan = PENERIMAAN_JENIS_KAYU_LOG,
+                    moduleTitle = "Daftar Kayu Log",
+                    session = ActiveUserSession(isLoggedIn = true, nama = "Frendy", nik = "01", permPenerimaan = true),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Jaringan Kantor"
+                    ),
+                    periods = listOf(period),
+                    selectedPeriod = period,
+                    selectedKayuType = TimberKayuFilter.BAYUR,
+                    notasWithLogs = listOf(NotaWithLogs(lockedNota, listOf(lockedLog))),
+                    isRefreshing = false,
+                    onSelectPeriod = {},
+                    onRefresh = {},
+                    onSyncAllReady = {},
+                    onDeleteKayuMasuk = { deletedMaster = it },
+                    onHomeClick = {},
+                    onLogoutClick = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("has_timber_grid")
+            .performScrollToNode(hasTestTag("nota_card_8"))
+        composeTestRule.onNodeWithTag("nota_card_8").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("penerimaan_kayu_detail_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_detail_delete_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("penerimaan_locked_delete_warning_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("penerimaan_locked_delete_warning_ok_button").performClick()
+        composeTestRule.waitForIdle()
+        assertNull(deletedMaster)
     }
 
     @Test

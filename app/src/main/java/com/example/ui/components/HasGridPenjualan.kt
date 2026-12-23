@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -54,6 +55,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.PenjualanEntity
 import com.example.data.local.PenjualanKayuLogDetailEntity
+import com.example.data.local.SyncStatus
 import com.example.data.repository.PenjualanWithKayuLogs
 import com.example.helpers.AppHelpers
 import com.example.ui.theme.LocalKayuColors
@@ -368,18 +370,21 @@ fun PenjualanKayuDetailDialog(
     initialBundle: PenjualanWithKayuLogs,
     companyAddress: String,
     onLoadDetails: suspend (PenjualanEntity) -> List<PenjualanKayuLogDetailEntity>,
+    onEditClick: (Long) -> Unit = {},
     onConfirmDelete: (PenjualanEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val ext = LocalKayuColors.current
     val master = initialBundle.master
+    val isLocked = master.syncStatus == SyncStatus.SYNCED_LOCKED
 
     var loadedLogs by remember(master.localId, master.serverId, initialBundle.logs) {
         mutableStateOf(initialBundle.logs)
     }
     var isLoadingDetails by remember(master.localId, master.serverId) { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showLockedDeleteWarning by remember { mutableStateOf(false) }
 
     LaunchedEffect(master.localId, master.serverId) {
         if (master.serverId != null && master.serverId > 0L) {
@@ -570,7 +575,30 @@ fun PenjualanKayuDetailDialog(
                                 Text("Print", color = ext.systemGreen, fontWeight = FontWeight.SemiBold)
                             }
                             OutlinedButton(
-                                onClick = { showDeleteConfirm = true },
+                                onClick = { onEditClick(master.localId) },
+                                border = BorderStroke(1.dp, ext.systemBlue.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .widthIn(min = 112.dp)
+                                    .testTag("penjualan_detail_edit_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Edit,
+                                    contentDescription = "Edit Nota Penjualan Kayu Log",
+                                    tint = ext.systemBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Edit", color = ext.systemBlue, fontWeight = FontWeight.SemiBold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    if (isLocked) {
+                                        showLockedDeleteWarning = true
+                                    } else {
+                                        showDeleteConfirm = true
+                                    }
+                                },
                                 border = BorderStroke(1.dp, ext.systemRed.copy(alpha = 0.6f)),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
@@ -679,6 +707,15 @@ fun PenjualanKayuDetailDialog(
                 }
             }
         }
+    }
+
+    if (showLockedDeleteWarning) {
+        LockedDocumentDeleteWarningDialog(
+            docCode = master.kodeDokumen,
+            docType = "nota penjualan",
+            onDismiss = { showLockedDeleteWarning = false },
+            testTagPrefix = "penjualan_locked_delete_warning"
+        )
     }
 
     if (showDeleteConfirm) {

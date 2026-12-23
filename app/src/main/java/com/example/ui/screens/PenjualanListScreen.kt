@@ -347,11 +347,7 @@ private fun PenjualanListContent(
                         moduleTitle = moduleTitle,
                         bundles = scopedKayuBundles,
                         onBundleClick = { bundle ->
-                            if (bundle.master.syncStatus != SyncStatus.SYNCED_LOCKED) {
-                                onOpenKayuJualForm(bundle.master.localId)
-                            } else {
-                                activeKayuDetailBundle = bundle
-                            }
+                            activeKayuDetailBundle = bundle
                         },
                         modifier = Modifier.weight(1f)
                     )
@@ -429,6 +425,10 @@ private fun PenjualanListContent(
             initialBundle = selectedBundle,
             companyAddress = companyAddress,
             onLoadDetails = onLoadKayuDetails,
+            onEditClick = { localId ->
+                activeKayuDetailBundle = null
+                onOpenKayuJualForm(localId)
+            },
             onConfirmDelete = { master ->
                 onDeleteKayuJual(master)
                 activeKayuDetailBundle = null

@@ -362,6 +362,8 @@ fun PenerimaanKayuDetailDialog(
 
     var showPrintDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showLockedDeleteWarning by remember { mutableStateOf(false) }
+    val isLocked = nota.syncStatus == SyncStatus.SYNCED_LOCKED
 
     val totalCbm = remember(logs, nota.totalCbm) {
         if (logs.isNotEmpty()) AppHelpers.sumCbmRoundUp2(logs.map { it.cbmLog }) else AppHelpers.roundUpCbm2(nota.totalCbm)
@@ -548,7 +550,13 @@ fun PenerimaanKayuDetailDialog(
                                 Text("Edit", color = ext.systemBlue, fontWeight = FontWeight.SemiBold)
                             }
                             OutlinedButton(
-                                onClick = { showDeleteConfirm = true },
+                                onClick = {
+                                    if (isLocked) {
+                                        showLockedDeleteWarning = true
+                                    } else {
+                                        showDeleteConfirm = true
+                                    }
+                                },
                                 border = BorderStroke(1.dp, ext.systemRed.copy(alpha = 0.6f)),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
@@ -727,6 +735,15 @@ fun PenerimaanKayuDetailDialog(
                     Text("Batal")
                 }
             }
+        )
+    }
+
+    if (showLockedDeleteWarning) {
+        LockedDocumentDeleteWarningDialog(
+            docCode = nota.kodeNota,
+            docType = "nota penerimaan",
+            onDismiss = { showLockedDeleteWarning = false },
+            testTagPrefix = "penerimaan_locked_delete_warning"
         )
     }
 

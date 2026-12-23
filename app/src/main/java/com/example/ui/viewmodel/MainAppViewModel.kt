@@ -4,8 +4,6 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
-import com.example.data.local.GalaranItemEntity
-import com.example.data.local.GalaranPaletEntity
 import com.example.data.local.KayuMasukEntity
 import com.example.data.local.MdfTebalEntity
 import com.example.data.local.PapanItemEntity
@@ -24,7 +22,6 @@ import com.example.data.local.TimberKayuFilter
 import com.example.data.repository.ActiveUserSession
 import com.example.data.repository.AppRepository
 import com.example.data.repository.AuthAndSettingsRepository
-import com.example.data.repository.GalaranKayuLogOption
 import com.example.data.repository.GalaranPaletWithItems
 import com.example.data.repository.NotaWithLogs
 import com.example.data.repository.OvenWithDetails
@@ -214,18 +211,6 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    private val _nextGalaranNumber = MutableStateFlow(1)
-    val nextGalaranNumber: StateFlow<Int> = _nextGalaranNumber.asStateFlow()
-
-    private val _galaranAdminOptions = MutableStateFlow<List<String>>(emptyList())
-    val galaranAdminOptions: StateFlow<List<String>> = _galaranAdminOptions.asStateFlow()
-
-    private val _galaranLogOptions = MutableStateFlow<List<GalaranKayuLogOption>>(emptyList())
-    val galaranLogOptions: StateFlow<List<GalaranKayuLogOption>> = _galaranLogOptions.asStateFlow()
-
-    private val _latestGalaranAdmin = MutableStateFlow("")
-    val latestGalaranAdmin: StateFlow<String> = _latestGalaranAdmin.asStateFlow()
 
     private val _selectedPapanType = MutableStateFlow(PapanSubType.BASAH)
     val selectedPapanType: StateFlow<PapanSubType> = _selectedPapanType.asStateFlow()
@@ -441,13 +426,6 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 )
                 _selectedPeriod.value = summary.activePeriod
                 _nextMdfSequence.value = appRepository.getNextMdfSequenceNumber()
-                _nextGalaranNumber.value = appRepository.getNextGalaranPaletNumber()
-                _galaranAdminOptions.value = appRepository.fetchGalaranAdminSuggestions()
-                _galaranLogOptions.value = appRepository.fetchAvailableGalaranKayuLogs()
-                val lastAdmin = appRepository.fetchLatestGalaranAdmin()
-                if (lastAdmin.isNotBlank()) {
-                    _latestGalaranAdmin.value = lastAdmin
-                }
 
                 if (sessionState.value.isLoggedIn) {
                     runTimberProofCheck(openDialog = false)
@@ -961,7 +939,6 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     // --- Penerimaan Galaran (`produksi.papan_graji` + `produksi.papan_palet`) ---
 
     fun openGalaranModule() {
-        refreshGalaranSupportData()
         refreshGalaranList()
     }
 
@@ -970,28 +947,11 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
         refreshGalaranList()
     }
 
-    fun refreshGalaranSupportData() {
-        viewModelScope.launch {
-            _nextGalaranNumber.value = maxOf(_nextGalaranNumber.value, appRepository.getLocalNextGalaranPaletNumber())
-            val admins = appRepository.fetchGalaranAdminSuggestions()
-            if (admins.isNotEmpty()) {
-                _galaranAdminOptions.value = admins
-            }
-            _galaranLogOptions.value = appRepository.fetchAvailableGalaranKayuLogs()
-            val lastAdmin = appRepository.fetchLatestGalaranAdmin()
-            if (lastAdmin.isNotBlank()) {
-                _latestGalaranAdmin.value = lastAdmin
-            }
-            _nextGalaranNumber.value = appRepository.getNextGalaranPaletNumber()
-        }
-    }
-
     fun refreshGalaranList() {
         galaranRefreshJob?.cancel()
         galaranRefreshJob = viewModelScope.launch {
             _isRefreshingGalaran.value = true
             try {
-                _nextGalaranNumber.value = maxOf(_nextGalaranNumber.value, appRepository.getLocalNextGalaranPaletNumber())
                 var period = _selectedPeriod.value
                 if (period == null || periodsState.value.isEmpty()) {
                     val periodRes = appRepository.refreshSepekanPeriods()
@@ -1011,16 +971,6 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                         _statusBanner.value = "Menampilkan data galaran yang tersimpan di perangkat."
                     }
                 }
-                val admins = appRepository.fetchGalaranAdminSuggestions()
-                if (admins.isNotEmpty()) {
-                    _galaranAdminOptions.value = admins
-                }
-                _galaranLogOptions.value = appRepository.fetchAvailableGalaranKayuLogs()
-                val lastAdmin = appRepository.fetchLatestGalaranAdmin()
-                if (lastAdmin.isNotBlank()) {
-                    _latestGalaranAdmin.value = lastAdmin
-                }
-                _nextGalaranNumber.value = appRepository.getNextGalaranPaletNumber()
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
             } catch (_: Throwable) {
@@ -1028,39 +978,6 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
             } finally {
                 _isRefreshingGalaran.value = false
             }
-        }
-    }
-
-    fun saveGalaranPalet(
-        palet: GalaranPaletEntity,
-        items: List<GalaranItemEntity>,
-        syncAfterSave: Boolean = false
-    ) {
-        viewModelScope.launch {
-            val saveRes = appRepository.saveLocalGalaranPalet(palet, items)
-            if (saveRes.isFailure) {
-                _statusBanner.value = saveRes.exceptionOrNull()?.message
-                return@launch
-            }
-            val saved = saveRes.getOrThrow()
-            if (syncAfterSave) {
-                _isRefreshingGalaran.value = true
-                _connectionState.value = authRepository.probeConnection()
-                val syncRes = appRepository.syncGalaranPaletToMySql(saved.localId)
-                _statusBanner.value = if (syncRes.isSuccess) {
-                    "Palet ${saved.kodePalet} berhasil dikirim ke server & dikunci."
-                } else {
-                    syncRes.exceptionOrNull()?.message ?: "Data tersimpan aman di perangkat."
-                }
-                _isRefreshingGalaran.value = false
-            } else {
-                _statusBanner.value = if (saved.syncStatus == SyncStatus.READY_TO_SYNC) {
-                    "Palet ${saved.kodePalet} tersimpan & siap dikirim."
-                } else {
-                    "Palet ${saved.kodePalet} tersimpan sebagai draf."
-                }
-            }
-            refreshGalaranSupportData()
         }
     }
 
@@ -1074,7 +991,6 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 fail == 0 -> "$ok palet galaran berhasil dikirim ke server & dikunci."
                 else -> "$ok palet galaran terkirim & terkunci, $fail palet masih tersimpan aman di perangkat."
             }
-            refreshGalaranSupportData()
             _isRefreshingGalaran.value = false
         }
     }
@@ -1087,7 +1003,6 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 res.exceptionOrNull()?.message
             }
-            refreshGalaranSupportData()
         }
     }
 

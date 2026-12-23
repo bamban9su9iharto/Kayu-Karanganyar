@@ -997,6 +997,11 @@ class AppRepository(
      * penghapusan dilakukan langsung di SQLite lokal.
      */
     suspend fun deletePenerimaanKayu(nota: KayuMasukEntity): Result<Int> = withContext(Dispatchers.IO) {
+        if (nota.syncStatus == SyncStatus.SYNCED_LOCKED) {
+            return@withContext Result.failure(
+                IllegalStateException("Nota ${nota.kodeNota} sudah disetor ke server / TERKUNCI dan tidak dapat dihapus.")
+            )
+        }
         val serverId = nota.serverId
         if (serverId == null || serverId <= 0L) {
             val localLogs = if (nota.localId > 0L) {
@@ -3540,6 +3545,11 @@ class AppRepository(
      * lalu menghapus master & detail dari SQLite lokal.
      */
     suspend fun deletePenjualanKayu(item: PenjualanEntity): Result<Int> = withContext(Dispatchers.IO) {
+        if (item.syncStatus == SyncStatus.SYNCED_LOCKED) {
+            return@withContext Result.failure(
+                IllegalStateException("Nota ${item.kodeDokumen} sudah disetor ke server / TERKUNCI dan tidak dapat dihapus.")
+            )
+        }
         val serverId = item.serverId
         if (serverId == null || serverId <= 0L) {
             if (item.localId > 0L) {

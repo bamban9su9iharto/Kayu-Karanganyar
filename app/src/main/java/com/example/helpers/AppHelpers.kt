@@ -12,6 +12,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.content.ContextCompat
+import com.example.data.local.GalaranItemEntity
+import com.example.data.local.GalaranPaletEntity
 import com.example.data.local.KayuLogEntity
 import com.example.data.local.KayuMasukEntity
 import com.example.data.local.PenerimaanDetailEntity
@@ -871,6 +873,185 @@ object AppHelpers {
             jobName = "Penjualan_Kayu_Log_${master.kodeDokumen}",
             htmlContent = html,
             mediaSize = PrintAttributes.MediaSize.ISO_A4
+        )
+    }
+
+    /**
+     * Menyusun ringkasan papan galaran berdasarkan ukuran (`p_jadi×l_jadi×t_jadi`),
+     * contoh: `3× 120×12×2 | 2× 211×25.5×6.7`.
+     */
+    fun buildGalaranUkuranSummary(items: List<GalaranItemEntity>): String {
+        if (items.isEmpty()) return "-"
+        val grouped = items
+            .groupBy { it.ukuran.trim().ifBlank { "-" } }
+            .entries
+            .sortedByDescending { it.value.size }
+        val preview = grouped.take(3).joinToString(" | ") { (ukuran, groupItems) ->
+            "${groupItems.size}× $ukuran"
+        }
+        return if (grouped.size > 3) "$preview | +${grouped.size - 3} ukuran" else preview
+    }
+
+    /**
+     * Mencetak dokumen Penerimaan Galaran format A4 (PDF via Android PrintManager).
+     */
+    fun printA4GalaranDocument(
+        context: Context,
+        palet: GalaranPaletEntity,
+        items: List<GalaranItemEntity>,
+        companyAddress: String
+    ) {
+        val totalCbm = if (items.isNotEmpty()) items.sumOf { it.cbm } else palet.totalCbm
+        val totalRp = items.sumOf { it.hargaRibuan * 1000.0 }
+        val tglSlash = formatDateSlashId(palet.tglPalet)
+        val ukuranSummary = buildGalaranUkuranSummary(items)
+
+        fun fmtDim(v: Double): String {
+            if (v == 0.0) return "0"
+            val asInt = v.toInt()
+            return if (v == asInt.toDouble()) asInt.toString() else formatDecimalId(v, 1)
+        }
+
+        val htmlRows = items.mapIndexed { idx, item ->
+            val bg = if (idx % 2 == 0) "#e9efe9" else "#f4eedb"
+            """
+            <tr style="background:$bg;">
+              <td style="text-align:center;">${idx + 1}</td>
+              <td>${escapeHtml(item.kodePapan)}</td>
+              <td>${escapeHtml(item.kodeLog.ifBlank { "-" })}</td>
+              <td>${escapeHtml(item.ukuran.ifBlank { "-" })}</td>
+              <td style="text-align:right;font-family:monospace;">${fmtDim(item.la)}/${fmtDim(item.lb)}</td>
+              <td style="text-align:right;font-family:monospace;">${fmtDim(item.ta)}/${fmtDim(item.tb)}</td>
+              <td style="text-align:right;font-family:monospace;">${formatDecimalId(item.cbm, 6)}</td>
+              <td style="text-align:right;font-family:monospace;">${formatIntId((item.hargaRibuan * 1000.0).roundToLong().toInt())}</td>
+            </tr>
+            """.trimIndent()
+        }.joinToString("\n")
+
+        val html = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta charset="utf-8"/>
+              <style>
+                body { font-family: sans-serif; color: #1c1c1e; padding: 18px; font-size: 11px; }
+                .banner { background: #193B2A; color: #fff; padding: 8px 12px; display: flex; justify-content: space-between; font-weight: bold; }
+                .sub { color: #555; font-size: 10px; margin: 6px 0 10px 0; }
+                .meta { width: 100%; border-collapse: collapse; margin-bottom: 10px; }
+                .meta td { padding: 4px 8px; vertical-align: top; }
+                .label { color: #666; font-size: 10px; width: 95px; }
+                .val { font-size: 12px; font-weight: bold; }
+                .kode { font-size: 16px; font-weight: bold; text-align: right; }
+                .summary-row { padding: 6px 8px; margin-bottom: 6px; border-top: 1px solid #d1d1d6; border-bottom: 1px solid #d1d1d6; font-weight: bold; }
+                table.logs { width: 100%; border-collapse: collapse; }
+                table.logs th { background: #4a5560; color: #fff; padding: 6px; text-align: left; font-size: 10px; }
+                table.logs td { padding: 5px 6px; border-bottom: 1px solid #d8d8d8; }
+                .total-row { margin-top: 12px; text-align: right; font-size: 12px; font-weight: bold; }
+              </style>
+            </head>
+            <body>
+              <div class="banner">
+                <span>PENERIMAAN GALARAN</span>
+                <span>PALET ${escapeHtml(palet.kodePalet.uppercase(Locale.ROOT))} • TGL ${escapeHtml(tglSlash)}</span>
+              </div>
+              <div class="sub">${escapeHtml(companyAddress)}</div>
+              <table class="meta">
+                <tr>
+                  <td class="label">Tanggal Palet</td>
+                  <td class="val">${escapeHtml(tglSlash)}</td>
+                  <td class="label">Admin / Teli</td>
+                  <td class="val">${escapeHtml(palet.admin.ifBlank { "-" })}</td>
+                  <td class="kode">${escapeHtml(palet.kodePalet)}</td>
+                </tr>
+                <tr>
+                  <td class="label">Jenis Kayu</td>
+                  <td class="val">Galaran</td>
+                  <td class="label">Status</td>
+                  <td class="val">${escapeHtml(statusLabel(palet.syncStatus))}</td>
+                  <td></td>
+                </tr>
+              </table>
+              <div class="summary-row">Ukuran: ${escapeHtml(ukuranSummary)}</div>
+              <table class="logs">
+                <thead>
+                  <tr>
+                    <th style="text-align:center;">NO</th>
+                    <th>KODE PAPAN</th>
+                    <th>KODE LOG</th>
+                    <th>UKURAN</th>
+                    <th style="text-align:right;">LA/LB</th>
+                    <th style="text-align:right;">TA/TB</th>
+                    <th style="text-align:right;">CBM</th>
+                    <th style="text-align:right;">HARGA</th>
+                  </tr>
+                </thead>
+                <tbody>$htmlRows</tbody>
+              </table>
+              <div class="total-row">
+                Total Papan: ${formatIntId(items.size)} pcs &nbsp;|&nbsp;
+                Total CBM: ${formatDecimalId(totalCbm, 6)} m³ &nbsp;|&nbsp;
+                Total Nilai: ${formatRupiahId(totalRp)}
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+
+        triggerHtmlPrintJob(
+            context = context,
+            jobName = "Penerimaan_Galaran_${palet.kodePalet}",
+            htmlContent = html,
+            mediaSize = PrintAttributes.MediaSize.ISO_A4
+        )
+    }
+
+    /**
+     * Mencetak struk thermal Penerimaan Galaran (58mm atau 80mm).
+     */
+    fun printGalaranThermalViaSystem(
+        context: Context,
+        palet: GalaranPaletEntity,
+        items: List<GalaranItemEntity>,
+        companyAddress: String,
+        paperMm: Int
+    ) {
+        val chars = if (paperMm >= 80) 48 else 32
+        val line = "-".repeat(chars)
+        val totalCbm = if (items.isNotEmpty()) items.sumOf { it.cbm } else palet.totalCbm
+        val totalRp = items.sumOf { it.hargaRibuan * 1000.0 }
+        val text = buildString {
+            appendLine("PT PIJAR SUKMA")
+            appendLine("PENERIMAAN GALARAN")
+            if (companyAddress.isNotBlank()) appendLine(companyAddress.take(chars))
+            appendLine(line)
+            appendLine("PALET  : ${palet.kodePalet}")
+            appendLine("TGL    : ${formatDateSlashId(palet.tglPalet)}")
+            appendLine("ADMIN  : ${palet.admin.ifBlank { "-" }.take(chars - 9)}")
+            appendLine(line)
+            appendLine("KODE     UKURAN           CBM")
+            items.forEach { item ->
+                val kode = item.kodePapan.take(8).padEnd(8)
+                val uk = item.ukuran.ifBlank { "-" }.take(14).padEnd(14)
+                val cbm = formatDecimalId(item.cbm, 4).padStart(8)
+                appendLine("$kode $uk $cbm")
+            }
+            appendLine(line)
+            appendLine("TOTAL PCS : ${formatIntId(items.size)}")
+            appendLine("TOTAL CBM : ${formatDecimalId(totalCbm, 6)} m³")
+            if (totalRp > 0.0) appendLine("TOTAL RP  : ${formatRupiahId(totalRp)}")
+            appendLine("Status    : ${statusLabel(palet.syncStatus)}")
+            appendLine("\n\n")
+        }
+        val escaped = escapeHtml(text)
+        val html = """
+            <!DOCTYPE html>
+            <html><body style="font-family:monospace;font-size:10px;white-space:pre;">$escaped</body></html>
+        """.trimIndent()
+        val media = if (paperMm >= 80) PrintAttributes.MediaSize.ISO_C7 else PrintAttributes.MediaSize.ISO_C8
+        triggerHtmlPrintJob(
+            context = context,
+            jobName = "Struk_Galaran_${paperMm}mm_${palet.kodePalet}",
+            htmlContent = html,
+            mediaSize = media
         )
     }
 

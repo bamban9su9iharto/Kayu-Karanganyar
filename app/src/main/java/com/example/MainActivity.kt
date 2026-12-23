@@ -33,6 +33,7 @@ import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.AiImageStudioScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.GalaranListScreen
+import com.example.ui.screens.InputPapanScreen
 import com.example.ui.screens.JualFormScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.OvenListScreen
@@ -57,12 +58,14 @@ object AppRoutes {
     const val ROUTE_PAPAN_LIST = "papan_list"
     const val ROUTE_OVEN_LIST = "oven_list"
     const val ROUTE_GALARAN_LIST = "galaran_list"
+    const val ROUTE_INPUT_PAPAN = "input_papan/{paletId}"
     const val ROUTE_TELI_FORM = "teli_form/{notaId}/{kayu}"
     const val ROUTE_PENJUALAN = "penjualan/{jenis}/{title}"
     const val ROUTE_JUAL_FORM = "jual_form/{penjualanId}"
     const val ROUTE_AI_CHAT = "ai_chat"
     const val ROUTE_AI_IMAGE = "ai_image"
 
+    fun inputPapanRoute(paletId: Long = 0L): String = "input_papan/$paletId"
     fun teliFormRoute(notaId: Long, kayu: String): String = "teli_form/$notaId/${Uri.encode(kayu)}"
     fun jualFormRoute(penjualanId: Long = 0L): String = "jual_form/$penjualanId"
     fun penerimaanRoute(
@@ -373,10 +376,6 @@ class MainActivity : ComponentActivity() {
                             composable(AppRoutes.ROUTE_GALARAN_LIST) {
                                 val galaranWithItems by mainVm.galaranWithItemsState.collectAsStateWithLifecycle()
                                 val isRefreshingGalaran by mainVm.isRefreshingGalaran.collectAsStateWithLifecycle()
-                                val nextGalaranNumber by mainVm.nextGalaranNumber.collectAsStateWithLifecycle()
-                                val galaranAdminOptions by mainVm.galaranAdminOptions.collectAsStateWithLifecycle()
-                                val galaranLogOptions by mainVm.galaranLogOptions.collectAsStateWithLifecycle()
-                                val latestGalaranAdmin by mainVm.latestGalaranAdmin.collectAsStateWithLifecycle()
 
                                 LaunchedEffect(Unit) {
                                     mainVm.openGalaranModule()
@@ -388,19 +387,38 @@ class MainActivity : ComponentActivity() {
                                     periods = periods,
                                     selectedPeriod = selectedPeriod,
                                     paletsWithItems = galaranWithItems,
-                                    nextGalaranNumber = nextGalaranNumber,
-                                    adminOptions = galaranAdminOptions,
-                                    latestAdmin = latestGalaranAdmin,
-                                    logOptions = galaranLogOptions,
+                                    companyAddress = config.alamatPerusahaan,
                                     isRefreshing = isRefreshingGalaran,
                                     onSelectPeriod = mainVm::selectPeriodForGalaran,
                                     onRefresh = mainVm::refreshGalaranList,
-                                    onRefreshSupport = mainVm::refreshGalaranSupportData,
                                     onSyncAllReady = mainVm::syncAllReadyGalaran,
-                                    onSavePalet = mainVm::saveGalaranPalet,
+                                    onAddPalet = {
+                                        navController.navigate(AppRoutes.inputPapanRoute(0L))
+                                    },
+                                    onOpenPaletForm = { localId ->
+                                        navController.navigate(AppRoutes.inputPapanRoute(localId))
+                                    },
                                     onDeletePalet = mainVm::deleteGalaranPalet,
                                     onHomeClick = navigateHome,
                                     onLogoutClick = handleLogout
+                                )
+                            }
+
+                            composable(
+                                route = AppRoutes.ROUTE_INPUT_PAPAN,
+                                arguments = listOf(
+                                    navArgument("paletId") { type = NavType.LongType }
+                                )
+                            ) { backStack ->
+                                val paletId = backStack.arguments?.getLong("paletId") ?: 0L
+                                InputPapanScreen(
+                                    paletLocalId = paletId,
+                                    session = session,
+                                    config = config,
+                                    connectionState = connectionState,
+                                    onHomeClick = navigateHome,
+                                    onLogoutClick = handleLogout,
+                                    onBackToList = { navController.popBackStack() }
                                 )
                             }
 
