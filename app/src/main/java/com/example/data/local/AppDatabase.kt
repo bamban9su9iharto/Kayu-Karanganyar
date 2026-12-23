@@ -577,6 +577,9 @@ interface GalaranDao {
     @Query("SELECT DISTINCT admin FROM galaran_palet WHERE TRIM(admin) != '' ORDER BY admin ASC")
     suspend fun getDistinctAdmins(): List<String>
 
+    @Query("SELECT admin FROM galaran_palet WHERE TRIM(admin) != '' ORDER BY COALESCE(serverId, localId) DESC LIMIT 1")
+    suspend fun getLatestAdmin(): String?
+
     @Query("SELECT COALESCE(SUM(cbm), 0.0) FROM galaran_graji WHERE idLogServer = :idLog")
     suspend fun getSumCbmByLogId(idLog: Long): Double
 

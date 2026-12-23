@@ -4725,6 +4725,40 @@ class AppRepository(
     }
 
     /**
+     * Mengambil nama Admin / Teli terakhir yang diinput pada palet Galaran (`produksi.papan_palet`),
+     * dengan fallback ke admin palet terakhir secara umum lalu cache lokal SQLite.
+     */
+    suspend fun fetchLatestGalaranAdmin(): String {
+        val galaranSql = """
+            select trim(b.admin) as admin
+            from produksi.papan_graji a
+            inner join produksi.papan_palet b on b.ID = a.id_palet
+            where upper(trim(a.kayu)) = 'GALARAN'
+              and ifnull(trim(b.admin), '') <> ''
+            order by b.ID desc
+            limit 1
+        """.trimIndent()
+        val galaranAdmin = DatabaseHelpers.selQr(context, sessionDao, "produksi", galaranSql)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+        if (galaranAdmin != null) return galaranAdmin
+
+        val anyPaletSql = """
+            select trim(admin) as admin
+            from produksi.papan_palet
+            where ifnull(trim(admin), '') <> ''
+            order by ID desc
+            limit 1
+        """.trimIndent()
+        val anyAdmin = DatabaseHelpers.selQr(context, sessionDao, "produksi", anyPaletSql)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+        if (anyAdmin != null) return anyAdmin
+
+        return galaranDao.getLatestAdmin()?.trim().orEmpty()
+    }
+
+    /**
      * Mengambil daftar `produksi.kayu_log` berjenis `Galaran` yang volume log-nya masih tersisa
      * (`SUM(papan_graji.volum) < kayu_log.cbm_log`), disertai fallback cache lokal SQLite saat offline.
      */
@@ -4928,13 +4962,34 @@ class AppRepository(
                 throw IllegalStateException("Server tidak mengembalikan ID palet baru.")
             }
 
-            val itemCols = runCatching { readColumnsFromTable(conn, "produksi", "papan_graji") }
+            val allItemCols = runCatching { readColumnsFromTable(conn, "produksi", "papan_graji") }
                 .getOrDefault(emptyList())
-                .filter { !it.isGenerated }
+            val itemCols = allItemCols.filter { !it.isGenerated }
+            val papanIdColName = findRemoteColumn(allItemCols, "ID", "id")?.name ?: "ID"
+            val kodeColMeta = findRemoteColumn(itemCols, "kode")
             val hasIdLogCol = itemCols.isEmpty() || itemCols.any { it.name.equals("id_log", ignoreCase = true) }
             val hasPJadiCol = itemCols.any { it.name.equals("p_jadi", ignoreCase = true) }
             val hasLJadiCol = itemCols.any { it.name.equals("l_jadi", ignoreCase = true) }
             val hasTJadiCol = itemCols.any { it.name.equals("t_jadi", ignoreCase = true) }
+
+            val papatCols = runCatching { readColumnsFromTable(conn, "produksi", "papat") }
+                .getOrDefault(emptyList())
+            val papatIdColName = findRemoteColumn(papatCols, "ID", "id")?.name ?: "id"
+            val papatNomerColName = findRemoteColumn(papatCols, "nomer", "no_urut", "nomor")?.name ?: "nomer"
+
+            fun lookupPapatNomer(detailId: Long): String? {
+                if (papatCols.isEmpty() || detailId <= 0L) return null
+                return runCatching {
+                    conn.prepareStatement(
+                        "select ${safeSqlIdent(papatNomerColName)} from produksi.papat where ${safeSqlIdent(papatIdColName)} = ? limit 1"
+                    ).use { pStmt ->
+                        pStmt.setLong(1, detailId)
+                        pStmt.executeQuery().use { rs ->
+                            if (rs.next()) rs.getString(1) else null
+                        }
+                    }
+                }.getOrNull()
+            }
 
             val colNames = mutableListOf("id_palet", "kode_papan", "T", "LA", "LB", "TA", "TB", "volum", "harga", "kayu", "id_jual")
             val valPlaceholders = mutableListOf("?", "?", "?", "?", "?", "?", "?", "?", "?", "'Galaran'", "0")
@@ -4956,12 +5011,22 @@ class AppRepository(
             }
 
             val insertItemSql = "insert into produksi.papan_graji(${colNames.joinToString(", ")}) values (${valPlaceholders.joinToString(", ")})"
-            conn.prepareStatement(insertItemSql).use { stmt ->
+            val updateKodeSql = if (kodeColMeta != null) {
+                "update produksi.papan_graji set ${safeSqlIdent(kodeColMeta.name)} = ? where ${safeSqlIdent(papanIdColName)} = ?"
+            } else {
+                null
+            }
+            conn.prepareStatement(insertItemSql, java.sql.Statement.RETURN_GENERATED_KEYS).use { stmt ->
                 for (item in items) {
+                    val effectiveT = if (item.pJadi > 0.0) {
+                        AppHelpers.calculateGalaranT(item.pJadi)
+                    } else {
+                        item.tValue
+                    }
                     var pIdx = 1
                     stmt.setLong(pIdx++, generatedPaletId)
                     stmt.setString(pIdx++, item.kodePapan)
-                    stmt.setDouble(pIdx++, item.tValue)
+                    stmt.setDouble(pIdx++, effectiveT)
                     stmt.setDouble(pIdx++, item.la)
                     stmt.setDouble(pIdx++, item.lb)
                     stmt.setDouble(pIdx++, item.ta)
@@ -4979,9 +5044,23 @@ class AppRepository(
                     if (hasPJadiCol) stmt.setDouble(pIdx++, item.pJadi)
                     if (hasLJadiCol) stmt.setDouble(pIdx++, item.lJadi)
                     if (hasTJadiCol) stmt.setDouble(pIdx++, item.tJadi)
-                    stmt.addBatch()
+                    stmt.executeUpdate()
+
+                    val generatedItemId = stmt.generatedKeys.use { rs ->
+                        if (rs.next()) rs.getLong(1) else 0L
+                    }
+                    if (updateKodeSql != null && generatedItemId > 0L) {
+                        val papatNomer = lookupPapatNomer(generatedItemId)
+                        val trimmedKode = papatNomer?.let { AppHelpers.buildKayuLogFcode(it) }.orEmpty()
+                        if (trimmedKode.isNotBlank()) {
+                            conn.prepareStatement(updateKodeSql).use { uStmt ->
+                                uStmt.setString(1, trimmedKode)
+                                uStmt.setLong(2, generatedItemId)
+                                uStmt.executeUpdate()
+                            }
+                        }
+                    }
                 }
-                stmt.executeBatch()
             }
             generatedPaletId
         }

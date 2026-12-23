@@ -106,6 +106,7 @@ class ExampleUnitTest {
 
     @Test
     fun galaranBoardCalculations_computeTAnd6DecimalVolumeCorrectly() {
+        assertEquals(160.0, AppHelpers.calculateGalaranT(162.0), 0.0001)
         assertEquals(160.0, AppHelpers.calculateGalaranT(165.0), 0.0001)
         assertEquals(210.0, AppHelpers.calculateGalaranT(211.0), 0.0001)
         assertEquals(200.0, AppHelpers.calculateGalaranT(200.0), 0.0001)

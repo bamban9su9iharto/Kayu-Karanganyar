@@ -224,6 +224,9 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     private val _galaranLogOptions = MutableStateFlow<List<GalaranKayuLogOption>>(emptyList())
     val galaranLogOptions: StateFlow<List<GalaranKayuLogOption>> = _galaranLogOptions.asStateFlow()
 
+    private val _latestGalaranAdmin = MutableStateFlow("")
+    val latestGalaranAdmin: StateFlow<String> = _latestGalaranAdmin.asStateFlow()
+
     private val _selectedPapanType = MutableStateFlow(PapanSubType.BASAH)
     val selectedPapanType: StateFlow<PapanSubType> = _selectedPapanType.asStateFlow()
 
@@ -440,6 +443,11 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 _nextMdfSequence.value = appRepository.getNextMdfSequenceNumber()
                 _nextGalaranNumber.value = appRepository.getNextGalaranPaletNumber()
                 _galaranAdminOptions.value = appRepository.fetchGalaranAdminSuggestions()
+                _galaranLogOptions.value = appRepository.fetchAvailableGalaranKayuLogs()
+                val lastAdmin = appRepository.fetchLatestGalaranAdmin()
+                if (lastAdmin.isNotBlank()) {
+                    _latestGalaranAdmin.value = lastAdmin
+                }
 
                 if (sessionState.value.isLoggedIn) {
                     runTimberProofCheck(openDialog = false)
@@ -970,6 +978,10 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                 _galaranAdminOptions.value = admins
             }
             _galaranLogOptions.value = appRepository.fetchAvailableGalaranKayuLogs()
+            val lastAdmin = appRepository.fetchLatestGalaranAdmin()
+            if (lastAdmin.isNotBlank()) {
+                _latestGalaranAdmin.value = lastAdmin
+            }
             _nextGalaranNumber.value = appRepository.getNextGalaranPaletNumber()
         }
     }
@@ -1004,6 +1016,10 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
                     _galaranAdminOptions.value = admins
                 }
                 _galaranLogOptions.value = appRepository.fetchAvailableGalaranKayuLogs()
+                val lastAdmin = appRepository.fetchLatestGalaranAdmin()
+                if (lastAdmin.isNotBlank()) {
+                    _latestGalaranAdmin.value = lastAdmin
+                }
                 _nextGalaranNumber.value = appRepository.getNextGalaranPaletNumber()
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce

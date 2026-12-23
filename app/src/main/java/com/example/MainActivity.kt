@@ -376,6 +376,7 @@ class MainActivity : ComponentActivity() {
                                 val nextGalaranNumber by mainVm.nextGalaranNumber.collectAsStateWithLifecycle()
                                 val galaranAdminOptions by mainVm.galaranAdminOptions.collectAsStateWithLifecycle()
                                 val galaranLogOptions by mainVm.galaranLogOptions.collectAsStateWithLifecycle()
+                                val latestGalaranAdmin by mainVm.latestGalaranAdmin.collectAsStateWithLifecycle()
 
                                 LaunchedEffect(Unit) {
                                     mainVm.openGalaranModule()
@@ -389,6 +390,7 @@ class MainActivity : ComponentActivity() {
                                     paletsWithItems = galaranWithItems,
                                     nextGalaranNumber = nextGalaranNumber,
                                     adminOptions = galaranAdminOptions,
+                                    latestAdmin = latestGalaranAdmin,
                                     logOptions = galaranLogOptions,
                                     isRefreshing = isRefreshingGalaran,
                                     onSelectPeriod = mainVm::selectPeriodForGalaran,

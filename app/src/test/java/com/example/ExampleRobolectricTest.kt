@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -998,6 +999,7 @@ class ExampleRobolectricTest {
                     selectedPeriod = period,
                     paletsWithItems = listOf(GalaranPaletWithItems(palet, items)),
                     adminOptions = listOf("Khamid dan Nurul", "Suyono"),
+                    latestAdmin = "Suyono",
                     logOptions = listOf(
                         GalaranKayuLogOption(
                             idLog = 101L,
@@ -1036,6 +1038,7 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("galaran_add_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("galaran_form_kode_input").assertTextContains("G219")
+        composeTestRule.onNodeWithTag("galaran_form_admin_input").assertTextContains("Suyono")
         composeTestRule.onNodeWithTag("galaran_form_ukuran_input").assertIsNotEnabled()
         composeTestRule.onNodeWithTag("galaran_form_cbm_input").assertIsNotEnabled()
         composeTestRule.onNodeWithTag("galaran_admin_dropdown_toggle").performClick()
@@ -1064,6 +1067,12 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("galaran_detail_t_preview").performScrollTo().assertTextContains("210")
         composeTestRule.onNodeWithTag("galaran_detail_ukuran_preview").performScrollTo().assertTextContains("211×25.5×6.7")
         composeTestRule.onNodeWithTag("galaran_detail_cbm_preview").performScrollTo().assertTextContains("0,036049 m³")
+        composeTestRule.onNodeWithText("T").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("Ukuran") and hasAnyAncestor(hasTestTag("galaran_detail_input_dialog"))
+        ).assertIsDisplayed()
+        composeTestRule.onNodeWithText("T (Batas rendah)").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Ukuran (p_jadi×l_jadi×t_jadi)").assertDoesNotExist()
 
         composeTestRule.onNodeWithTag("galaran_detail_confirm_button").performClick()
         composeTestRule.waitForIdle()
