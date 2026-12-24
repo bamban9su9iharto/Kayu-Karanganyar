@@ -337,11 +337,121 @@ object AppHelpers {
     }
 
     /**
-     * Menghitung batas rendah kelipatan 10 dari input panjang papan `P` (contoh: 165 -> 160, 211 -> 210).
+     * Daftar ukuran `T` standar tabel harga `Galaran`, berurutan naik:
+     * `120, 130, 150, 160, 170, 180, 190, 200, 210, 250`.
      */
-    fun calculateGalaranT(panjangPapan: Double): Double {
+    val DEFAULT_GALARAN_T_TIERS: List<Double> = listOf(
+        120.0, 130.0, 150.0, 160.0, 170.0, 180.0, 190.0, 200.0, 210.0, 250.0
+    )
+
+    /**
+     * Menghitung nilai `T` untuk `Galaran` dari panjang papan `P` sesuai tabel:
+     * - `0 < P <= 120` -> `120`
+     * - `130 < P <= 145` -> `130`; `145 < P < 150` -> `150`
+     * - `210 < P <= 245` -> `210`; `245 < P < 250` -> `250`
+     * - Nilai lainnya: turun ke bawah ke tier tabel terbesar yang `<= P`.
+     */
+    fun calculateGalaranT(
+        panjangPapan: Double,
+        availableTiers: List<Double> = DEFAULT_GALARAN_T_TIERS
+    ): Double {
         if (!panjangPapan.isFinite() || panjangPapan <= 0.0) return 0.0
-        return (kotlin.math.floor(panjangPapan / 10.0) * 10.0)
+        val tiers = availableTiers
+            .filter { it.isFinite() && it > 0.0 }
+            .distinct()
+            .sorted()
+            .ifEmpty { DEFAULT_GALARAN_T_TIERS }
+        if (panjangPapan <= tiers.first() + 1e-9) return tiers.first()
+
+        val has130 = tiers.any { kotlin.math.abs(it - 130.0) < 1e-6 }
+        val has150 = tiers.any { kotlin.math.abs(it - 150.0) < 1e-6 }
+        if (has130 && has150 && panjangPapan > 130.0 + 1e-9 && panjangPapan < 150.0 - 1e-9) {
+            return if (panjangPapan <= 145.0 + 1e-9) 130.0 else 150.0
+        }
+        val has210 = tiers.any { kotlin.math.abs(it - 210.0) < 1e-6 }
+        val has250 = tiers.any { kotlin.math.abs(it - 250.0) < 1e-6 }
+        if (has210 && has250 && panjangPapan > 210.0 + 1e-9 && panjangPapan < 250.0 - 1e-9) {
+            return if (panjangPapan <= 245.0 + 1e-9) 210.0 else 250.0
+        }
+        return tiers.lastOrNull { it <= panjangPapan + 1e-9 } ?: tiers.first()
+    }
+
+    /**
+     * Daftar ukuran `T` standar tabel harga papan (selain `Galaran`), berurutan naik:
+     * `2.3, 2.5, 3, 3.5, 4, 4.5, 5.5, 6, 6.5, 7.5, 8, 9, 10, 12`.
+     */
+    val DEFAULT_PAPAN_T_TIERS: List<Double> = listOf(
+        2.3, 2.5, 3.0, 3.5, 4.0, 4.5, 5.5, 6.0, 6.5, 7.5, 8.0, 9.0, 10.0, 12.0
+    )
+
+    /**
+     * Mengambil daftar nilai `T` numerik dari aturan `produksi.papan_harga` aktif untuk jenis `kayu`,
+     * atau fallback ke [DEFAULT_GALARAN_T_TIERS] (untuk `Galaran`) / [DEFAULT_PAPAN_T_TIERS] (selain `Galaran`).
+     */
+    fun extractPapanTTiers(kayu: String, rules: List<PapanHargaRule>): List<Double> {
+        val cleanKayu = kayu.trim()
+        val fallback = if (cleanKayu.equals("Galaran", ignoreCase = true) || cleanKayu.isBlank()) {
+            DEFAULT_GALARAN_T_TIERS
+        } else {
+            DEFAULT_PAPAN_T_TIERS
+        }
+        if (cleanKayu.isBlank() || cleanKayu.equals("Jati", ignoreCase = true)) {
+            return fallback
+        }
+        val parsed = rules
+            .asSequence()
+            .filter { it.papan.trim().equals(cleanKayu, ignoreCase = true) && it.hargaPerM3 > 0.0 }
+            .mapNotNull { it.tipe.trim().replace(",", ".").toDoubleOrNull() }
+            .filter { it.isFinite() && it > 0.0 }
+            .distinct()
+            .sorted()
+            .toList()
+        return parsed.ifEmpty { fallback }
+    }
+
+    /**
+     * Menghitung nilai `T` untuk papan selain `Galaran` berdasarkan `t_jadi` (turun ke bawah sesuai tabel):
+     * - Jika tabel memiliki tier dasar `2.3, 2.5, 3.0`:
+     *   - `0 < t_jadi <= 2.3` -> `2.3`
+     *   - `2.3 < t_jadi < 3.0` -> `2.5`
+     * - Untuk nilai lainnya: pilih nilai tier terbesar yang `<= t_jadi` (contoh Bayur: `4.7 -> 4.5`, `5.0 -> 4.5`, `7.2 -> 6.5`, `11.5 -> 10`).
+     */
+    fun calculatePapanTFromTJadi(
+        tJadi: Double,
+        availableTiers: List<Double> = DEFAULT_PAPAN_T_TIERS
+    ): Double {
+        if (!tJadi.isFinite() || tJadi <= 0.0) return 0.0
+        val tiers = availableTiers
+            .filter { it.isFinite() && it > 0.0 }
+            .distinct()
+            .sorted()
+            .ifEmpty { DEFAULT_PAPAN_T_TIERS }
+        val hasBaseSpecialTiers = tiers.any { kotlin.math.abs(it - 2.3) < 1e-6 } &&
+            tiers.any { kotlin.math.abs(it - 2.5) < 1e-6 } &&
+            tiers.any { kotlin.math.abs(it - 3.0) < 1e-6 }
+        if (hasBaseSpecialTiers) {
+            if (tJadi <= 2.3 + 1e-9) return 2.3
+            if (tJadi < 3.0 - 1e-9) return 2.5
+        }
+        return tiers.lastOrNull { it <= tJadi + 1e-9 } ?: tiers.first()
+    }
+
+    /**
+     * Menentukan nilai `T`:
+     * - `Galaran`: dihitung dari panjang papan (`p_jadi`) sesuai tier tabel [calculateGalaranT]
+     * - Selain `Galaran`: dihitung dari `t_jadi` turun ke bawah sesuai tier tabel [calculatePapanTFromTJadi]
+     */
+    fun calculatePapanT(
+        kayu: String,
+        panjangPapan: Double,
+        tJadi: Double,
+        availableTTiers: List<Double>? = null
+    ): Double {
+        return if (kayu.trim().equals("Galaran", ignoreCase = true) || kayu.isBlank()) {
+            calculateGalaranT(panjangPapan, availableTTiers ?: DEFAULT_GALARAN_T_TIERS)
+        } else {
+            calculatePapanTFromTJadi(tJadi, availableTTiers ?: DEFAULT_PAPAN_T_TIERS)
+        }
     }
 
     private fun trimGalaranDim(value: Double): String {
@@ -353,8 +463,8 @@ object AppHelpers {
     }
 
     /**
-     * Menghitung turunan detail papan Galaran:
-     * - `T` = batas rendah kelipatan 10 dari `P`
+     * Menghitung turunan detail papan:
+     * - `T`: `Galaran` = dari `P` sesuai tabel `Galaran`; selain `Galaran` = dari `t_jadi`
      * - `p_jadi` = `P`
      * - `l_jadi` = `(LA + LB) / 2`
      * - `t_jadi` = `(TA + TB) / 2`
@@ -366,17 +476,24 @@ object AppHelpers {
         la: Double,
         lb: Double,
         ta: Double,
-        tb: Double
+        tb: Double,
+        kayu: String = "Galaran",
+        availableTTiers: List<Double>? = null
     ): GalaranJadiMetrics {
         val pClean = panjangPapan.coerceAtLeast(0.0)
         val laClean = la.coerceAtLeast(0.0)
         val lbClean = lb.coerceAtLeast(0.0)
         val taClean = ta.coerceAtLeast(0.0)
         val tbClean = tb.coerceAtLeast(0.0)
-        val tVal = calculateGalaranT(pClean)
         val pJadi = pClean
         val lJadi = (laClean + lbClean) / 2.0
         val tJadi = (taClean + tbClean) / 2.0
+        val tVal = calculatePapanT(
+            kayu = kayu,
+            panjangPapan = pClean,
+            tJadi = tJadi,
+            availableTTiers = availableTTiers
+        )
         val rawVolum = if (pJadi > 0.0 && lJadi > 0.0 && tJadi > 0.0) {
             (pJadi * lJadi * tJadi) / 1_000_000.0
         } else {
@@ -1000,15 +1117,20 @@ object AppHelpers {
             ?: fallbackKayu
         val tipe = pickFirstValue(listOf("tipe", "type", "ukuran", "panjang", "t")).orEmpty()
 
-        val exactPriceCandidates = listOf(
-            "harga", "harga_papan", "harga_per_m3", "harga_m3", "harga_satuan", "harga_cbm",
-            "hrg", "hrg_papan", "hrg_m3", "nominal", "tarif", "rp", "rp_m3", "rp_cbm",
-            "nilai", "price", "biaya", "rate"
-        )
-        var hargaVal = parseNumeric(pickFirstValue(exactPriceCandidates))
+        val jualSubsd1Raw = lowerMap["jual_subsd1"]
+        var hargaVal = if (jualSubsd1Raw != null) {
+            parseNumeric(jualSubsd1Raw)
+        } else {
+            val exactPriceCandidates = listOf(
+                "jual_subsd1", "harga", "harga_papan", "harga_per_m3", "harga_m3", "harga_satuan", "harga_cbm",
+                "hrg", "hrg_papan", "hrg_m3", "nominal", "tarif", "rp", "rp_m3", "rp_cbm",
+                "nilai", "price", "biaya", "rate"
+            )
+            parseNumeric(pickFirstValue(exactPriceCandidates))
+        }
 
-        if (hargaVal <= 0.0) {
-            val ignoredKeys = setOf("id", "id_harga", "id_papan", "papan", "kayu", "tipe", "type", "ukuran", "aktif", "active", "status", "tgl", "tanggal", "created_at", "updated_at", "user", "admin", "ket", "keterangan")
+        if (hargaVal <= 0.0 && jualSubsd1Raw == null) {
+            val ignoredKeys = setOf("id", "id_harga", "id_papan", "papan", "kayu", "tipe", "type", "ukuran", "aktif", "active", "status", "tgl", "tanggal", "tahun", "year", "thn", "created_at", "updated_at", "user", "admin", "ket", "keterangan")
             val keywordEntry = lowerMap.entries.firstOrNull { (k, v) ->
                 k !in ignoredKeys &&
                     (k.contains("harga") || k.contains("hrg") || k.contains("tarif") || k.contains("nominal") || k.contains("price") || k.contains("rp")) &&
@@ -1019,8 +1141,8 @@ object AppHelpers {
             }
         }
 
-        if (hargaVal <= 0.0) {
-            val ignoredKeys = setOf("id", "id_harga", "id_papan", "papan", "kayu", "tipe", "type", "ukuran", "t", "aktif", "active", "status", "tgl", "tanggal", "created_at", "updated_at", "user", "admin", "ket", "keterangan")
+        if (hargaVal <= 0.0 && jualSubsd1Raw == null) {
+            val ignoredKeys = setOf("id", "id_harga", "id_papan", "papan", "kayu", "tipe", "type", "ukuran", "t", "aktif", "active", "status", "tgl", "tanggal", "tahun", "year", "thn", "created_at", "updated_at", "user", "admin", "ket", "keterangan")
             val fallbackEntry = lowerMap.entries.firstOrNull { (k, v) ->
                 k !in ignoredKeys && !k.startsWith("id_") && !k.endsWith("_id") && parseNumeric(v) >= 1000.0
             }
@@ -1055,13 +1177,16 @@ object AppHelpers {
         if (cleanKayu.equals("Jati", ignoreCase = true)) {
             return matchedKayu.first().hargaPerM3
         }
-        val targetT = tValue.toInt()
-        if (targetT <= 0) return 0.0
-        val targetText = targetT.toString()
+        if (!tValue.isFinite() || tValue <= 0.0) return 0.0
+        val targetText = trimGalaranDim(tValue)
         val exact = matchedKayu.firstOrNull { rule ->
             val rawTipe = rule.tipe.trim()
-            val parsedTipe = rawTipe.replace(",", ".").toDoubleOrNull()?.toInt()
-            parsedTipe == targetT || rawTipe.equals(targetText, ignoreCase = true)
+            val parsedTipe = rawTipe.replace(",", ".").toDoubleOrNull()
+            if (parsedTipe != null) {
+                kotlin.math.abs(parsedTipe - tValue) < 1e-6
+            } else {
+                rawTipe.equals(targetText, ignoreCase = true)
+            }
         }
         return exact?.hargaPerM3 ?: 0.0
     }

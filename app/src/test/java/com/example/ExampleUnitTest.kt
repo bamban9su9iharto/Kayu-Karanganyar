@@ -106,11 +106,30 @@ class ExampleUnitTest {
 
     @Test
     fun galaranBoardCalculations_computeTAnd6DecimalVolumeCorrectly() {
+        assertEquals(0.0, AppHelpers.calculateGalaranT(0.0), 0.0001)
+        assertEquals(120.0, AppHelpers.calculateGalaranT(95.0), 0.0001)
+        assertEquals(120.0, AppHelpers.calculateGalaranT(119.0), 0.0001)
+        assertEquals(120.0, AppHelpers.calculateGalaranT(120.0), 0.0001)
+        assertEquals(120.0, AppHelpers.calculateGalaranT(129.0), 0.0001)
+        assertEquals(130.0, AppHelpers.calculateGalaranT(130.0), 0.0001)
+        assertEquals(130.0, AppHelpers.calculateGalaranT(140.0), 0.0001)
+        assertEquals(130.0, AppHelpers.calculateGalaranT(145.0), 0.0001)
+        assertEquals(150.0, AppHelpers.calculateGalaranT(146.0), 0.0001)
+        assertEquals(150.0, AppHelpers.calculateGalaranT(149.0), 0.0001)
+        assertEquals(150.0, AppHelpers.calculateGalaranT(150.0), 0.0001)
+        assertEquals(150.0, AppHelpers.calculateGalaranT(159.0), 0.0001)
         assertEquals(160.0, AppHelpers.calculateGalaranT(162.0), 0.0001)
         assertEquals(160.0, AppHelpers.calculateGalaranT(165.0), 0.0001)
-        assertEquals(210.0, AppHelpers.calculateGalaranT(211.0), 0.0001)
+        assertEquals(170.0, AppHelpers.calculateGalaranT(179.0), 0.0001)
+        assertEquals(180.0, AppHelpers.calculateGalaranT(185.0), 0.0001)
+        assertEquals(190.0, AppHelpers.calculateGalaranT(199.0), 0.0001)
         assertEquals(200.0, AppHelpers.calculateGalaranT(200.0), 0.0001)
-        assertEquals(0.0, AppHelpers.calculateGalaranT(0.0), 0.0001)
+        assertEquals(210.0, AppHelpers.calculateGalaranT(211.0), 0.0001)
+        assertEquals(210.0, AppHelpers.calculateGalaranT(244.0), 0.0001)
+        assertEquals(210.0, AppHelpers.calculateGalaranT(245.0), 0.0001)
+        assertEquals(250.0, AppHelpers.calculateGalaranT(246.0), 0.0001)
+        assertEquals(250.0, AppHelpers.calculateGalaranT(250.0), 0.0001)
+        assertEquals(250.0, AppHelpers.calculateGalaranT(270.0), 0.0001)
 
         val m = AppHelpers.calculateGalaranMetrics(
             panjangPapan = 211.0,

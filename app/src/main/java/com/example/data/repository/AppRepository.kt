@@ -4868,7 +4868,7 @@ class AppRepository(
         val isJati = cleanKayu.equals("Jati", ignoreCase = true)
         val sql = if (isJati) {
             """
-            select *
+            select papan, tipe, jual_subsd1
             from produksi.papan_harga
             where upper(trim(papan)) = upper(trim(?))
               and aktif = 1
@@ -4876,7 +4876,7 @@ class AppRepository(
             """.trimIndent()
         } else {
             """
-            select *
+            select papan, tipe, jual_subsd1
             from produksi.papan_harga
             where upper(trim(papan)) = upper(trim(?))
               and aktif = 1
@@ -4955,7 +4955,7 @@ class AppRepository(
                 paletLocalId = savedId,
                 cbm = AppHelpers.roundCbm6(metrics?.volum ?: item.cbm),
                 ukuran = metrics?.ukuran ?: item.ukuran,
-                tValue = metrics?.tValue ?: item.tValue,
+                tValue = if (item.tValue > 0.0) item.tValue else (metrics?.tValue ?: item.tValue),
                 pJadi = metrics?.pJadi ?: item.pJadi,
                 lJadi = metrics?.lJadi ?: item.lJadi,
                 tJadi = metrics?.tJadi ?: item.tJadi,
@@ -5088,10 +5088,10 @@ class AppRepository(
             }
             conn.prepareStatement(insertItemSql, java.sql.Statement.RETURN_GENERATED_KEYS).use { stmt ->
                 for (item in items) {
-                    val effectiveT = if (item.pJadi > 0.0) {
-                        AppHelpers.calculateGalaranT(item.pJadi)
-                    } else {
-                        item.tValue
+                    val effectiveT = when {
+                        item.tValue > 0.0 -> item.tValue
+                        item.pJadi > 0.0 -> AppHelpers.calculateGalaranT(item.pJadi)
+                        else -> item.tValue
                     }
                     var pIdx = 1
                     stmt.setLong(pIdx++, generatedPaletId)
@@ -5626,7 +5626,7 @@ class AppRepository(
 
     /**
      * Mengirim palet Papan Basah dari `InputPapanScreen` ke MySQL (`produksi.papan_palet` + `produksi.papan_graji`)
-     * dengan dukungan `id_log`, `p_jadi`, `l_jadi`, `t_jadi`, `T = floor10(p_jadi)`, jenis `kayu` dinamis,
+     * dengan dukungan `id_log`, `p_jadi`, `l_jadi`, `t_jadi`, `T` (Galaran: `floor10(p_jadi)`; selain Galaran: dari `t_jadi`), jenis `kayu` dinamis,
      * serta `kode` dari `produksi.papat.nomer` (tanpa leading zero), serupa alur Galaran.
      */
     suspend fun syncPapanBasahPaletToMySql(
@@ -5762,10 +5762,17 @@ class AppRepository(
             }
             conn.prepareStatement(insertItemSql, java.sql.Statement.RETURN_GENERATED_KEYS).use { stmt ->
                 for (item in effectiveItems) {
-                    val effectiveT = if (item.pJadi > 0.0) {
-                        AppHelpers.calculateGalaranT(item.pJadi)
-                    } else {
-                        item.tValue
+                    val itemKayu = item.kayu.ifBlank { effectiveKayu }
+                    val itemTJadi = if (item.tJadi > 0.0) item.tJadi else (item.ta + item.tb) / 2.0
+                    val effectiveT = when {
+                        itemKayu.equals("Galaran", ignoreCase = true) && item.pJadi > 0.0 ->
+                            AppHelpers.calculateGalaranT(item.pJadi)
+                        item.tValue > 0.0 -> item.tValue
+                        else -> AppHelpers.calculatePapanT(
+                            kayu = itemKayu,
+                            panjangPapan = item.pJadi,
+                            tJadi = itemTJadi
+                        )
                     }
                     var pIdx = 1
                     stmt.setLong(pIdx++, generatedPaletId)

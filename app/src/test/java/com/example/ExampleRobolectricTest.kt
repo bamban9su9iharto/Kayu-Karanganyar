@@ -1241,31 +1241,71 @@ class ExampleRobolectricTest {
         val rules = listOf(
             AppHelpers.PapanHargaRule("Galaran", "160", 3_300_000.0),
             AppHelpers.PapanHargaRule("Galaran", "200", 3_500_000.0),
-            AppHelpers.PapanHargaRule("Bayur", "200", 4_100_000.0),
-            AppHelpers.PapanHargaRule("Oak KE", "160", 5_200_000.0),
-            AppHelpers.PapanHargaRule("Oak KA", "160", 5_400_000.0),
+            AppHelpers.PapanHargaRule("Bayur", "2.3", 3_500_000.0),
+            AppHelpers.PapanHargaRule("Bayur", "2.5", 3_700_000.0),
+            AppHelpers.PapanHargaRule("Bayur", "4", 3_900_000.0),
+            AppHelpers.PapanHargaRule("Bayur", "4.5", 4_100_000.0),
+            AppHelpers.PapanHargaRule("Bayur", "5", 4_300_000.0),
+            AppHelpers.PapanHargaRule("Oak KE", "3.5", 5_200_000.0),
+            AppHelpers.PapanHargaRule("Oak KA", "3.5", 5_400_000.0),
             AppHelpers.PapanHargaRule("Jati", "", 8_500_000.0)
         )
 
         // Galaran P=162 -> T=160 -> Rp 3.300.000/m³ -> harga = volume * 3.300.000
-        val metrics = AppHelpers.calculateGalaranMetrics(panjangPapan = 162.0, la = 20.0, lb = 20.0, ta = 5.0, tb = 5.0)
+        val metrics = AppHelpers.calculateGalaranMetrics(panjangPapan = 162.0, la = 20.0, lb = 20.0, ta = 5.0, tb = 5.0, kayu = "Galaran")
         assertEquals(160.0, metrics.tValue, 0.0001)
         val galaranHarga = AppHelpers.resolvePapanHargaPerM3("Galaran", metrics.tValue, rules)
         assertEquals(3_300_000.0, galaranHarga, 0.0001)
         val hargaRibuan = AppHelpers.calculatePapanHargaRibuan(metrics.volum, galaranHarga)
         assertEquals(metrics.volum * 3_300_000.0, hargaRibuan * 1000.0, 0.01)
 
-        // Selain Galaran (Bayur, Oak KE, Oak KA) cocok berdasarkan kayu dan tipe = T
-        assertEquals(4_100_000.0, AppHelpers.resolvePapanHargaPerM3("Bayur", 200.0, rules), 0.0001)
-        assertEquals(0.0, AppHelpers.resolvePapanHargaPerM3("Bayur", 160.0, rules), 0.0001)
-        assertEquals(5_200_000.0, AppHelpers.resolvePapanHargaPerM3("Oak KE", 160.0, rules), 0.0001)
-        assertEquals(5_400_000.0, AppHelpers.resolvePapanHargaPerM3("Oak KA", 160.0, rules), 0.0001)
+        // Selain Galaran: <= 2.3 -> 2.3, 2.3 < t_jadi < 3.0 -> 2.5, >= 3.0 turun ke bawah sesuai tier tabel
+        assertEquals(0.0, AppHelpers.calculatePapanTFromTJadi(0.0), 0.0001)
+        assertEquals(2.3, AppHelpers.calculatePapanTFromTJadi(0.3), 0.0001)
+        assertEquals(2.3, AppHelpers.calculatePapanTFromTJadi(2.0), 0.0001)
+        assertEquals(2.3, AppHelpers.calculatePapanTFromTJadi(2.3), 0.0001)
+        assertEquals(2.5, AppHelpers.calculatePapanTFromTJadi(2.35), 0.0001)
+        assertEquals(2.5, AppHelpers.calculatePapanTFromTJadi(2.5), 0.0001)
+        assertEquals(2.5, AppHelpers.calculatePapanTFromTJadi(2.9), 0.0001)
+        assertEquals(3.0, AppHelpers.calculatePapanTFromTJadi(3.0), 0.0001)
+        assertEquals(3.0, AppHelpers.calculatePapanTFromTJadi(3.4), 0.0001)
+        assertEquals(3.5, AppHelpers.calculatePapanTFromTJadi(3.5), 0.0001)
+        assertEquals(3.5, AppHelpers.calculatePapanTFromTJadi(3.9), 0.0001)
+        assertEquals(4.0, AppHelpers.calculatePapanTFromTJadi(4.0), 0.0001)
+        assertEquals(4.0, AppHelpers.calculatePapanTFromTJadi(4.2), 0.0001)
+        assertEquals(4.5, AppHelpers.calculatePapanTFromTJadi(4.5), 0.0001)
+        assertEquals(4.5, AppHelpers.calculatePapanTFromTJadi(4.7), 0.0001)
+        assertEquals(4.5, AppHelpers.calculatePapanTFromTJadi(5.0), 0.0001)
+        assertEquals(4.5, AppHelpers.calculatePapanTFromTJadi(5.4), 0.0001)
+        assertEquals(5.5, AppHelpers.calculatePapanTFromTJadi(5.5), 0.0001)
+        assertEquals(5.5, AppHelpers.calculatePapanTFromTJadi(5.9), 0.0001)
+        assertEquals(6.0, AppHelpers.calculatePapanTFromTJadi(6.0), 0.0001)
+        assertEquals(6.5, AppHelpers.calculatePapanTFromTJadi(7.2), 0.0001)
+        assertEquals(7.5, AppHelpers.calculatePapanTFromTJadi(7.9), 0.0001)
+        assertEquals(8.0, AppHelpers.calculatePapanTFromTJadi(8.8), 0.0001)
+        assertEquals(9.0, AppHelpers.calculatePapanTFromTJadi(9.9), 0.0001)
+        assertEquals(10.0, AppHelpers.calculatePapanTFromTJadi(11.5), 0.0001)
+        assertEquals(12.0, AppHelpers.calculatePapanTFromTJadi(13.0), 0.0001)
+        val bayurMetrics = AppHelpers.calculateGalaranMetrics(panjangPapan = 203.0, la = 21.0, lb = 26.0, ta = 4.7, tb = 4.7, kayu = "Bayur")
+        assertEquals(4.5, bayurMetrics.tValue, 0.0001)
+
+        // Selain Galaran cocok berdasarkan kayu dan tipe = T desimal (2.3, 2.5, 4.5 != 4)
+        assertEquals(3_500_000.0, AppHelpers.resolvePapanHargaPerM3("Bayur", 2.3, rules), 0.0001)
+        assertEquals(3_700_000.0, AppHelpers.resolvePapanHargaPerM3("Bayur", 2.5, rules), 0.0001)
+        assertEquals(3_900_000.0, AppHelpers.resolvePapanHargaPerM3("Bayur", 4.0, rules), 0.0001)
+        assertEquals(4_100_000.0, AppHelpers.resolvePapanHargaPerM3("Bayur", 4.5, rules), 0.0001)
+        assertEquals(4_300_000.0, AppHelpers.resolvePapanHargaPerM3("Bayur", 5.0, rules), 0.0001)
+        assertEquals(0.0, AppHelpers.resolvePapanHargaPerM3("Bayur", 3.5, rules), 0.0001)
+        assertEquals(5_200_000.0, AppHelpers.resolvePapanHargaPerM3("Oak KE", 3.5, rules), 0.0001)
+        assertEquals(5_400_000.0, AppHelpers.resolvePapanHargaPerM3("Oak KA", 3.5, rules), 0.0001)
 
         // Khusus Jati langsung ambil tarif aktif tanpa filter tipe
         assertEquals(8_500_000.0, AppHelpers.resolvePapanHargaPerM3("Jati", 120.0, rules), 0.0001)
         assertEquals(8_500_000.0, AppHelpers.resolvePapanHargaPerM3("jati", 250.0, rules), 0.0001)
 
-        // Parsing dinamis saat nama kolom harga di produksi.papan_harga bukan 'harga'
+        // Utamakan kolom jual_subsd1 meskipun ada kolom angka lain seperti tahun = 2025
+        val bayurRow = mapOf("papan" to "Bayur", "tipe" to "4.5", "tahun" to "2025", "jual_subsd1" to "4100000", "aktif" to "1")
+        assertEquals(4_100_000.0, AppHelpers.parsePapanHargaRuleRow(bayurRow, "Bayur")?.hargaPerM3 ?: 0.0, 0.0001)
         val altRow1 = mapOf("papan" to "Galaran", "tipe" to "160", "harga_papan" to "3300000", "aktif" to "1")
         val altRow2 = mapOf("papan" to "Bayur", "tipe" to "200", "rp_m3" to "4.100.000", "aktif" to "1")
         val altRow3 = mapOf("papan" to "Jati", "tipe" to "", "nominal" to "8500000", "aktif" to "1")
@@ -1299,7 +1339,7 @@ class ExampleRobolectricTest {
                     )
                 ),
                 hargaRules = listOf(
-                    AppHelpers.PapanHargaRule("Mahoni", "200", 3_500_000.0)
+                    AppHelpers.PapanHargaRule("Mahoni", "3", 3_500_000.0)
                 )
             )
         )
@@ -1411,7 +1451,7 @@ class ExampleRobolectricTest {
         val savedItem = stateHolder.value.items.first()
         assertEquals("Mahoni", savedItem.kayu)
         assertEquals("1MH1-A", savedItem.kodePapan)
-        assertEquals(200.0, savedItem.tValue, 0.0001)
+        assertEquals(3.0, savedItem.tValue, 0.0001)
         assertEquals(42.0, savedItem.hargaRibuan, 0.0001)
 
         composeTestRule.onNodeWithTag("input_papan_scroll_list")

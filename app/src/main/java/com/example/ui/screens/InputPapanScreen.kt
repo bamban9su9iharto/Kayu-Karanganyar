@@ -1325,12 +1325,14 @@ private fun InputPapanDetailDialog(
         )
     }
 
-    // Saat edit: default kolom P diambil dari Field T sesuai ketentuan
-    val initialP = remember(existingItem) {
+    // Saat edit: Galaran memakai Field T sebagai default kolom P; selain Galaran memakai p_jadi
+    val isGalaran = kayuLabel.trim().equals("Galaran", ignoreCase = true)
+    val initialP = remember(existingItem, isGalaran) {
         when {
             existingItem == null -> ""
-            existingItem.tValue > 0.0 -> formatPapanInputNumber(existingItem.tValue)
+            isGalaran && existingItem.tValue > 0.0 -> formatPapanInputNumber(existingItem.tValue)
             existingItem.pJadi > 0.0 -> formatPapanInputNumber(existingItem.pJadi)
+            isGalaran -> ""
             else -> ""
         }
     }
@@ -1346,8 +1348,19 @@ private fun InputPapanDetailDialog(
     val lbVal = lbText.replace(",", ".").toDoubleOrNull() ?: 0.0
     val taVal = taText.replace(",", ".").toDoubleOrNull() ?: 0.0
     val tbVal = tbText.replace(",", ".").toDoubleOrNull() ?: 0.0
-    val metrics = remember(pVal, laVal, lbVal, taVal, tbVal) {
-        AppHelpers.calculateGalaranMetrics(pVal, laVal, lbVal, taVal, tbVal)
+    val papanTTiers = remember(kayuLabel, hargaRules) {
+        AppHelpers.extractPapanTTiers(kayuLabel, hargaRules)
+    }
+    val metrics = remember(pVal, laVal, lbVal, taVal, tbVal, kayuLabel, papanTTiers) {
+        AppHelpers.calculateGalaranMetrics(
+            panjangPapan = pVal,
+            la = laVal,
+            lb = lbVal,
+            ta = taVal,
+            tb = tbVal,
+            kayu = kayuLabel,
+            availableTTiers = papanTTiers
+        )
     }
     val hargaPerM3 = remember(kayuLabel, metrics.tValue, hargaRules) {
         AppHelpers.resolvePapanHargaPerM3(kayuLabel, metrics.tValue, hargaRules)
