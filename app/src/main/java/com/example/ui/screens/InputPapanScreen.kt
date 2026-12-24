@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -93,6 +96,60 @@ import com.example.ui.viewmodel.InputPapanViewModel
 import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlin.math.roundToLong
+import kotlinx.coroutines.delay
+
+private const val MAX_VISIBLE_LOG_OPTIONS = 40
+
+private data class IndexedLogOption(
+    val option: GalaranKayuLogOption,
+    val kodeLower: String
+)
+
+private data class FilteredLogResult(
+    val visibleItems: List<GalaranKayuLogOption>,
+    val totalMatched: Int
+)
+
+private fun filterLogOptionsFast(
+    indexedOptions: List<IndexedLogOption>,
+    query: String,
+    filterByQuery: Boolean,
+    limit: Int = MAX_VISIBLE_LOG_OPTIONS
+): FilteredLogResult {
+    if (indexedOptions.isEmpty()) return FilteredLogResult(emptyList(), 0)
+    val q = query.trim().lowercase()
+    if (!filterByQuery || q.isEmpty()) {
+        val count = minOf(indexedOptions.size, limit)
+        val initial = ArrayList<GalaranKayuLogOption>(count)
+        for (i in 0 until count) {
+            initial.add(indexedOptions[i].option)
+        }
+        return FilteredLogResult(
+            visibleItems = initial,
+            totalMatched = indexedOptions.size
+        )
+    }
+    val prefixMatches = ArrayList<GalaranKayuLogOption>(minOf(limit, 32))
+    val containsMatches = ArrayList<GalaranKayuLogOption>(minOf(limit, 32))
+    var totalMatched = 0
+    for (entry in indexedOptions) {
+        val idx = entry.kodeLower.indexOf(q)
+        if (idx >= 0) {
+            totalMatched++
+            if (idx == 0) {
+                if (prefixMatches.size < limit) prefixMatches.add(entry.option)
+            } else if (prefixMatches.size + containsMatches.size < limit) {
+                containsMatches.add(entry.option)
+            }
+        }
+    }
+    val combined = if (prefixMatches.size >= limit) {
+        prefixMatches
+    } else {
+        prefixMatches + containsMatches.take(limit - prefixMatches.size)
+    }
+    return FilteredLogResult(visibleItems = combined, totalMatched = totalMatched)
+}
 
 /**
  * Halaman penuh Insert / Modify / Audit Penerimaan Papan Galaran
@@ -1211,22 +1268,61 @@ private fun InputPapanDetailDialog(
     var kodePapanText by remember(autoKodePapan) {
         mutableStateOf(autoKodePapan)
     }
-    var selectedLog by remember(existingItem, logOptions) {
+    val indexedLogOptions = remember(logOptions) {
+        logOptions.map { IndexedLogOption(option = it, kodeLower = it.kodeLog.trim().lowercase()) }
+    }
+    val logByLowerKode = remember(indexedLogOptions) {
+        indexedLogOptions.associate { it.kodeLower to it.option }
+    }
+    var selectedLog by remember(existingItem) {
         mutableStateOf(
             logOptions.firstOrNull { it.idLog == existingItem?.idLogServer }
                 ?: if (existingItem == null) logOptions.firstOrNull() else null
         )
     }
-    var logQuery by remember(selectedLog) {
+    var hasTypedLogQuery by remember(existingItem) { mutableStateOf(false) }
+    var logQuery by remember(existingItem) {
         mutableStateOf(selectedLog?.kodeLog ?: existingItem?.kodeLog.orEmpty())
     }
+    var debouncedLogQuery by remember(existingItem) { mutableStateOf(logQuery) }
     var logExpanded by remember { mutableStateOf(false) }
     var filterLogByQuery by remember { mutableStateOf(false) }
+    val logFieldInteractionSource = remember { MutableInteractionSource() }
 
-    val filteredLogs = remember(logOptions, logQuery, filterLogByQuery) {
-        val q = logQuery.trim()
-        if (!filterLogByQuery || q.isBlank()) logOptions
-        else logOptions.filter { it.kodeLog.contains(q, ignoreCase = true) }
+    LaunchedEffect(logFieldInteractionSource) {
+        logFieldInteractionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Release) {
+                filterLogByQuery = false
+                logExpanded = true
+            }
+        }
+    }
+
+    LaunchedEffect(logOptions, existingItem) {
+        if (hasTypedLogQuery) return@LaunchedEffect
+        val resolved = logOptions.firstOrNull { it.idLog == existingItem?.idLogServer }
+            ?: if (existingItem == null) logOptions.firstOrNull() else null
+        if (resolved != null && selectedLog?.idLog != resolved.idLog) {
+            selectedLog = resolved
+            logQuery = resolved.kodeLog
+            debouncedLogQuery = resolved.kodeLog
+        }
+    }
+
+    LaunchedEffect(logQuery, logOptions.size) {
+        if (logOptions.size > 100) {
+            delay(120L)
+        }
+        debouncedLogQuery = logQuery
+    }
+
+    val filteredLogResult = remember(indexedLogOptions, debouncedLogQuery, filterLogByQuery) {
+        filterLogOptionsFast(
+            indexedOptions = indexedLogOptions,
+            query = debouncedLogQuery,
+            filterByQuery = filterLogByQuery,
+            limit = MAX_VISIBLE_LOG_OPTIONS
+        )
     }
 
     // Saat edit: default kolom P diambil dari Field T sesuai ketentuan
@@ -1343,10 +1439,9 @@ private fun InputPapanDetailDialog(
                             OutlinedTextField(
                                 value = logQuery,
                                 onValueChange = {
+                                    hasTypedLogQuery = true
                                     logQuery = it
-                                    selectedLog = logOptions.firstOrNull { opt ->
-                                        opt.kodeLog.equals(it.trim(), ignoreCase = true)
-                                    }
+                                    selectedLog = logByLowerKode[it.trim().lowercase()]
                                     filterLogByQuery = true
                                     logExpanded = true
                                     errorText = null
@@ -1368,14 +1463,9 @@ private fun InputPapanDetailDialog(
                                         )
                                     }
                                 },
+                                interactionSource = logFieldInteractionSource,
                                 modifier = Modifier
                                     .weight(1.1f)
-                                    .onFocusChanged { focus ->
-                                        if (focus.isFocused) {
-                                            filterLogByQuery = false
-                                            logExpanded = true
-                                        }
-                                    }
                                     .testTag("galaran_detail_kode_log_input")
                             )
 
@@ -1412,21 +1502,23 @@ private fun InputPapanDetailDialog(
                                     )
                                     .testTag("galaran_detail_kode_log_list")
                             ) {
-                                if (filteredLogs.isEmpty()) {
+                                if (filteredLogResult.visibleItems.isEmpty()) {
                                     Text(
-                                        text = "Tidak ada stok Kode Log $kayuLabel yang tersisa.",
+                                        text = "Tidak ada stok Kode Log $kayuLabel yang cocok.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = ext.textSecondary,
                                         modifier = Modifier.padding(10.dp)
                                     )
                                 } else {
-                                    Column(
+                                    LazyColumn(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .heightIn(max = 150.dp)
-                                            .verticalScroll(rememberScrollState())
+                                            .heightIn(max = 160.dp)
                                     ) {
-                                        filteredLogs.forEachIndexed { idx, opt ->
+                                        itemsIndexed(
+                                            items = filteredLogResult.visibleItems,
+                                            key = { _, opt -> opt.idLog }
+                                        ) { idx, opt ->
                                             if (idx > 0) {
                                                 HorizontalDivider(color = ext.hairlineDivider.copy(alpha = 0.5f))
                                             }
@@ -1434,8 +1526,10 @@ private fun InputPapanDetailDialog(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clickable {
+                                                        hasTypedLogQuery = true
                                                         selectedLog = opt
                                                         logQuery = opt.kodeLog
+                                                        debouncedLogQuery = opt.kodeLog
                                                         logExpanded = false
                                                         errorText = null
                                                     }
@@ -1455,6 +1549,19 @@ private fun InputPapanDetailDialog(
                                                     text = "Sisa ${AppHelpers.formatDecimalId(opt.sisaCbm, 3)} / ${AppHelpers.formatDecimalId(opt.cbmLog, 3)} m³",
                                                     style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                                                     color = ext.textSecondary
+                                                )
+                                            }
+                                        }
+                                        if (filteredLogResult.totalMatched > filteredLogResult.visibleItems.size) {
+                                            item(key = "log_picker_more_hint") {
+                                                HorizontalDivider(color = ext.hairlineDivider.copy(alpha = 0.5f))
+                                                Text(
+                                                    text = "Menampilkan ${filteredLogResult.visibleItems.size} dari ${AppHelpers.formatIntId(filteredLogResult.totalMatched)} log. Ketik kode log untuk mempersempit.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ext.textSecondary,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 8.dp)
                                                 )
                                             }
                                         }
@@ -1650,7 +1757,7 @@ private fun InputPapanDetailDialog(
                     Button(
                         onClick = {
                             val matchedLog = selectedLog
-                                ?: logOptions.firstOrNull { it.kodeLog.equals(logQuery.trim(), ignoreCase = true) }
+                                ?: logByLowerKode[logQuery.trim().lowercase()]
                             val cleanKodePapan = kodePapanText.trim()
                             when {
                                 matchedLog == null && existingItem?.idLogServer == null ->

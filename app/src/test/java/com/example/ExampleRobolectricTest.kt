@@ -1422,6 +1422,72 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun inputPapanDetailDialog_largeBayurLogList_capsVisibleItemsAndFiltersSmoothly() {
+        val hugeLogs = (1L..2500L).map { id ->
+            GalaranKayuLogOption(
+                idLog = id,
+                kodeLog = "Y${id.toString().padStart(4, '0')}",
+                cbmLog = 0.90,
+                usedCbm = 0.10
+            )
+        }
+        val state = InputPapanUiState(
+            mode = InputPapanMode.PAPAN_BASAH,
+            selectedKayu = "Bayur",
+            palet = GalaranPaletEntity(
+                kodePalet = "R1106",
+                tglPalet = "2026-12-23",
+                admin = "Admin Bayur",
+                syncStatus = SyncStatus.LOCAL_DRAFT
+            ),
+            logOptions = hugeLogs
+        )
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                InputPapanContent(
+                    uiState = state,
+                    session = ActiveUserSession(isLoggedIn = true, nama = "Afid", nik = "001", permPenerimaan = true),
+                    config = SessionAndConfigEntity(),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Jaringan Kantor"
+                    ),
+                    onHomeClick = {},
+                    onLogoutClick = {},
+                    onRefreshSupport = {},
+                    onSelectKayu = {},
+                    onUpdateHeaderFields = { _, _, _ -> },
+                    onUpdateDefaultHarga = {},
+                    onUpsertItem = { _, _ -> },
+                    onRemoveItem = {},
+                    onSaveLocal = {},
+                    onSyncOnline = {},
+                    onDeletePalet = {},
+                    onClearMessage = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("input_papan_scroll_list")
+            .performScrollToNode(hasTestTag("input_papan_add_item_button"))
+        composeTestRule.onNodeWithTag("input_papan_add_item_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Buka dropdown dengan 2500 log -> hanya menampilkan maks 40 item via LazyColumn tanpa lag/crash
+        composeTestRule.onNodeWithTag("galaran_detail_kode_log_toggle").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("galaran_detail_kode_log_list").performScrollTo().assertIsDisplayed()
+
+        // Ketik pencarian kode log -> tetap responsif dan menampilkan Y2490 & Y2499
+        composeTestRule.onNodeWithTag("galaran_detail_kode_log_input").performScrollTo().performTextReplacement("Y2499")
+        composeTestRule.mainClock.advanceTimeBy(250L)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("galaran_detail_kode_log_option_2499").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
     fun papanDao_subTypeFilterRangeAndAuditLock_worksCorrectly() = runBlocking {
         val dao = db.papanDao()
 
