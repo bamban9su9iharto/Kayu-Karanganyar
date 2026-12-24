@@ -65,6 +65,7 @@ import com.example.helpers.DatabaseHelpers
 import com.example.ui.components.HasPapanGrid
 import com.example.ui.components.KayuTopBar
 import com.example.ui.components.NotaSyncBadge
+import com.example.ui.components.PapanPaletDetailDialog
 import com.example.ui.components.SepekanPeriodComboBox
 import com.example.ui.theme.LocalKayuColors
 import com.example.ui.theme.TabularNumberStyle
@@ -83,11 +84,14 @@ fun PapanListScreen(
     periods: List<SepekanPeriodEntity>,
     selectedPeriod: SepekanPeriodEntity?,
     paletsWithItems: List<PapanPaletWithItems>,
+    companyAddress: String = "PT Pijar Sukma — Karanganyar",
     isRefreshing: Boolean,
     onSelectPapanType: (PapanSubType) -> Unit,
     onSelectPeriod: (SepekanPeriodEntity) -> Unit,
     onRefresh: () -> Unit,
     onSyncAllReady: () -> Unit,
+    onAddPalet: (() -> Unit)? = null,
+    onOpenPaletForm: ((Long) -> Unit)? = null,
     onSavePalet: (PapanPaletEntity, List<PapanItemEntity>, Boolean) -> Unit,
     onDeletePalet: (Long) -> Unit,
     onHomeClick: () -> Unit,
@@ -96,6 +100,7 @@ fun PapanListScreen(
     BackHandler { onHomeClick() }
 
     var periodMenuExpanded by remember { mutableStateOf(false) }
+    var activeDetailEntry by remember { mutableStateOf<PapanPaletWithItems?>(null) }
     var activeDialogEntry by remember { mutableStateOf<PapanPaletWithItems?>(null) }
     var showFormDialog by remember { mutableStateOf(false) }
 
@@ -197,8 +202,12 @@ fun PapanListScreen(
                         }
                         Button(
                             onClick = {
-                                activeDialogEntry = null
-                                showFormDialog = true
+                                if (onAddPalet != null) {
+                                    onAddPalet()
+                                } else {
+                                    activeDialogEntry = null
+                                    showFormDialog = true
+                                }
                             },
                             modifier = Modifier
                                 .height(48.dp)
@@ -250,8 +259,12 @@ fun PapanListScreen(
                             }
                             Button(
                                 onClick = {
-                                    activeDialogEntry = null
-                                    showFormDialog = true
+                                    if (onAddPalet != null) {
+                                        onAddPalet()
+                                    } else {
+                                        activeDialogEntry = null
+                                        showFormDialog = true
+                                    }
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -273,13 +286,37 @@ fun PapanListScreen(
                     monthTitle = selectedPeriod?.wulan ?: "Periode Aktif",
                     paletsWithItems = paletsWithItems,
                     onPaletClick = { entry ->
-                        activeDialogEntry = entry
-                        showFormDialog = true
+                        activeDetailEntry = entry
                     },
                     modifier = Modifier.weight(1f)
                 )
             }
         }
+    }
+
+    activeDetailEntry?.let { selectedEntry ->
+        val latestEntry = paletsWithItems.firstOrNull {
+            selectedEntry.palet.localId > 0L && it.palet.localId == selectedEntry.palet.localId
+        } ?: selectedEntry
+        PapanPaletDetailDialog(
+            papanType = selectedPapanType,
+            entry = latestEntry,
+            companyAddress = companyAddress,
+            onEditClick = { entryToEdit ->
+                activeDetailEntry = null
+                if (onOpenPaletForm != null) {
+                    onOpenPaletForm(entryToEdit.palet.localId)
+                } else {
+                    activeDialogEntry = entryToEdit
+                    showFormDialog = true
+                }
+            },
+            onConfirmDelete = { localId ->
+                activeDetailEntry = null
+                onDeletePalet(localId)
+            },
+            onDismiss = { activeDetailEntry = null }
+        )
     }
 
     if (showFormDialog) {

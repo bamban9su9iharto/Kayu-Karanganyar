@@ -1093,14 +1093,14 @@ class MainAppViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun syncAllReadyPapan() {
-        val activeType = _selectedPapanType.value
+        val targetType = PapanSubType.BASAH
         viewModelScope.launch {
             _isRefreshingPapan.value = true
             _connectionState.value = authRepository.probeConnection()
-            val (ok, fail) = appRepository.syncAllReadyPapanPalets(activeType)
+            val (ok, fail) = appRepository.syncAllReadyPapanPalets(targetType)
             _statusBanner.value = when {
-                ok == 0 && fail == 0 -> "Semua palet ${activeType.label.lowercase()} yang lengkap sudah terkirim dan terkunci."
-                fail == 0 -> "$ok palet ${activeType.label.lowercase()} berhasil dikirim ke server & dikunci."
+                ok == 0 && fail == 0 -> "Semua palet ${targetType.label.lowercase()} yang lengkap sudah terkirim dan terkunci."
+                fail == 0 -> "$ok palet ${targetType.label.lowercase()} berhasil dikirim ke server & dikunci."
                 else -> "$ok palet terkirim & terkunci, $fail palet masih tersimpan aman di perangkat."
             }
             _isRefreshingPapan.value = false

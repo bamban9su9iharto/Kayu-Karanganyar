@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -38,6 +39,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -84,6 +87,7 @@ import com.example.ui.components.NotaSyncBadge
 import com.example.ui.components.RequiredFieldLabel
 import com.example.ui.theme.LocalKayuColors
 import com.example.ui.theme.TabularNumberStyle
+import com.example.ui.viewmodel.InputPapanMode
 import com.example.ui.viewmodel.InputPapanUiState
 import com.example.ui.viewmodel.InputPapanViewModel
 import java.math.BigDecimal
@@ -98,6 +102,7 @@ import kotlin.math.roundToLong
 @Composable
 fun InputPapanScreen(
     paletLocalId: Long,
+    mode: InputPapanMode = InputPapanMode.GALARAN,
     session: ActiveUserSession,
     config: SessionAndConfigEntity,
     connectionState: DatabaseHelpers.ConnectionProbeResult,
@@ -109,10 +114,14 @@ fun InputPapanScreen(
     BackHandler { onBackToList() }
 
     if (inputPapanViewModel == null) {
-        val previewState = remember {
+        val previewKayu = if (mode == InputPapanMode.PAPAN_BASAH) "Bayur" else "Galaran"
+        val previewKode = if (mode == InputPapanMode.PAPAN_BASAH) "R12" else "G219"
+        val previewState = remember(mode) {
             InputPapanUiState(
+                mode = mode,
+                selectedKayu = previewKayu,
                 palet = GalaranPaletEntity(
-                    kodePalet = "G219",
+                    kodePalet = previewKode,
                     tglPalet = AppHelpers.todayIsoDate(),
                     admin = "Suyono",
                     jmlPcs = 1,
@@ -122,8 +131,8 @@ fun InputPapanScreen(
                     GalaranItemEntity(
                         localId = 1L,
                         paletLocalId = 0L,
-                        kodePapan = "1G219",
-                        kodeLog = "G0101",
+                        kodePapan = "1$previewKode",
+                        kodeLog = if (mode == InputPapanMode.PAPAN_BASAH) "Y1024" else "G0101",
                         tValue = 210.0,
                         pJadi = 211.0,
                         lJadi = 25.5,
@@ -134,7 +143,7 @@ fun InputPapanScreen(
                         tb = 6.7,
                         ukuran = "211×25.5×6.7",
                         cbm = 0.036049,
-                        kayu = "Galaran",
+                        kayu = previewKayu,
                         urutU1 = 1
                     )
                 ),
@@ -143,7 +152,7 @@ fun InputPapanScreen(
                 logOptions = listOf(
                     GalaranKayuLogOption(
                         idLog = 101L,
-                        kodeLog = "G0101",
+                        kodeLog = if (mode == InputPapanMode.PAPAN_BASAH) "Y1024" else "G0101",
                         cbmLog = 0.50,
                         usedCbm = 0.10
                     )
@@ -158,6 +167,7 @@ fun InputPapanScreen(
             onHomeClick = onHomeClick,
             onLogoutClick = onLogoutClick,
             onRefreshSupport = {},
+            onSelectKayu = {},
             onUpdateHeaderFields = { _, _, _ -> },
             onUpdateDefaultHarga = {},
             onUpsertItem = { _, _ -> },
@@ -172,8 +182,8 @@ fun InputPapanScreen(
 
     val uiState by inputPapanViewModel.uiState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(paletLocalId) {
-        inputPapanViewModel.initializeForm(paletLocalId)
+    LaunchedEffect(paletLocalId, mode) {
+        inputPapanViewModel.initializeForm(paletLocalId, mode)
     }
 
     LaunchedEffect(uiState.deletedSuccessfully) {
@@ -189,7 +199,8 @@ fun InputPapanScreen(
         connectionState = connectionState,
         onHomeClick = onHomeClick,
         onLogoutClick = onLogoutClick,
-        onRefreshSupport = inputPapanViewModel::refreshSupportData,
+        onRefreshSupport = { inputPapanViewModel.refreshSupportData() },
+        onSelectKayu = inputPapanViewModel::selectKayu,
         onUpdateHeaderFields = inputPapanViewModel::updateHeaderFields,
         onUpdateDefaultHarga = inputPapanViewModel::updateDefaultHargaRibuan,
         onUpsertItem = inputPapanViewModel::upsertItem,
@@ -210,6 +221,7 @@ internal fun InputPapanContent(
     onHomeClick: () -> Unit,
     onLogoutClick: () -> Unit,
     onRefreshSupport: () -> Unit,
+    onSelectKayu: (String) -> Unit = {},
     onUpdateHeaderFields: (kodePalet: String?, tglPalet: String?, admin: String?) -> Unit,
     onUpdateDefaultHarga: (String) -> Unit,
     onUpsertItem: (GalaranItemEntity, Int?) -> Unit,
@@ -237,7 +249,7 @@ internal fun InputPapanContent(
     ) {
         KayuTopBar(
             title = uiState.formCaption,
-            subtitle = "Penerimaan Galaran • Admin: ${uiState.palet.admin.ifBlank { "-" }}",
+            subtitle = "Penerimaan ${uiState.kayuDisplayTitle} • Admin: ${uiState.palet.admin.ifBlank { "-" }}",
             showHomeButton = true,
             isLoggedIn = session.isLoggedIn,
             connectionState = connectionState,
@@ -275,6 +287,7 @@ internal fun InputPapanContent(
                         InputPapanLockBannerIfAny(uiState = uiState)
                         InputPapanMasterCard(
                             uiState = uiState,
+                            onSelectKayu = onSelectKayu,
                             onUpdateHeader = onUpdateHeaderFields,
                             onUpdateDefaultHarga = onUpdateDefaultHarga,
                             onRefreshSupport = onRefreshSupport
@@ -297,6 +310,7 @@ internal fun InputPapanContent(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         InputPapanAddButton(
+                            kayuLabel = uiState.effectiveKayuLabel,
                             isLocked = uiState.isLocked,
                             onAddClick = {
                                 editingItemIndex = null
@@ -304,6 +318,7 @@ internal fun InputPapanContent(
                             }
                         )
                         InputPapanDetailTableCard(
+                            kayuLabel = uiState.effectiveKayuLabel,
                             items = uiState.items,
                             isLocked = uiState.isLocked,
                             isWideTable = true,
@@ -330,6 +345,7 @@ internal fun InputPapanContent(
                     item {
                         InputPapanMasterCard(
                             uiState = uiState,
+                            onSelectKayu = onSelectKayu,
                             onUpdateHeader = onUpdateHeaderFields,
                             onUpdateDefaultHarga = onUpdateDefaultHarga,
                             onRefreshSupport = onRefreshSupport
@@ -337,6 +353,7 @@ internal fun InputPapanContent(
                     }
                     item {
                         InputPapanAddButton(
+                            kayuLabel = uiState.effectiveKayuLabel,
                             isLocked = uiState.isLocked,
                             onAddClick = {
                                 editingItemIndex = null
@@ -346,6 +363,7 @@ internal fun InputPapanContent(
                     }
                     item {
                         InputPapanDetailTableCard(
+                            kayuLabel = uiState.effectiveKayuLabel,
                             items = uiState.items,
                             isLocked = uiState.isLocked,
                             isWideTable = false,
@@ -384,12 +402,15 @@ internal fun InputPapanContent(
         }
 
         InputPapanDetailDialog(
+            kayuLabel = uiState.effectiveKayuLabel,
+            isKodePapanEditable = uiState.isKodePapanEditable,
             tglPalet = uiState.palet.tglPalet.trim().ifBlank { AppHelpers.todayIsoDate() },
             kodePalet = uiState.palet.kodePalet.trim(),
             idPaletServer = uiState.palet.serverId,
             paletLocalId = uiState.palet.localId,
             urutU1 = nextSeq,
             defaultHargaRibuan = defaultHargaVal,
+            hargaRules = uiState.hargaRules,
             existingItem = editingItem,
             logOptions = adjustedLogs,
             onConfirm = { savedItem ->
@@ -405,19 +426,21 @@ internal fun InputPapanContent(
     }
 
     if (showPrintDialog) {
+        val kayuLabel = uiState.effectiveKayuLabel
         AlertDialog(
             onDismissRequest = { showPrintDialog = false },
             title = { Text("Cetak Palet ${uiState.palet.kodePalet}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Pilih format cetak untuk penerimaan galaran ini:")
+                    Text("Pilih format cetak untuk penerimaan ${uiState.kayuDisplayTitle.lowercase()} ini:")
                     OutlinedButton(
                         onClick = {
                             AppHelpers.printA4GalaranDocument(
                                 context = context,
                                 palet = uiState.palet,
                                 items = uiState.items,
-                                companyAddress = companyAddr
+                                companyAddress = companyAddr,
+                                kayuLabel = kayuLabel
                             )
                             showPrintDialog = false
                         },
@@ -435,7 +458,8 @@ internal fun InputPapanContent(
                                 palet = uiState.palet,
                                 items = uiState.items,
                                 companyAddress = companyAddr,
-                                paperMm = 58
+                                paperMm = 58,
+                                kayuLabel = kayuLabel
                             )
                             showPrintDialog = false
                         },
@@ -452,7 +476,8 @@ internal fun InputPapanContent(
                                 palet = uiState.palet,
                                 items = uiState.items,
                                 companyAddress = companyAddr,
-                                paperMm = 80
+                                paperMm = 80,
+                                kayuLabel = kayuLabel
                             )
                             showPrintDialog = false
                         },
@@ -478,7 +503,7 @@ internal fun InputPapanContent(
     if (showLockedDeleteWarning) {
         LockedDocumentDeleteWarningDialog(
             docCode = uiState.palet.kodePalet,
-            docType = "palet galaran",
+            docType = "palet ${uiState.effectiveKayuLabel.lowercase()}",
             onDismiss = { showLockedDeleteWarning = false },
             testTagPrefix = "galaran_locked_delete_warning"
         )
@@ -489,7 +514,7 @@ internal fun InputPapanContent(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("Hapus Palet ${uiState.palet.kodePalet}?") },
             text = {
-                Text("Palet lokal ${uiState.palet.kodePalet} beserta ${uiState.items.size} detail papan galaran akan dihapus dari perangkat. Lanjutkan?")
+                Text("Palet lokal ${uiState.palet.kodePalet} beserta ${uiState.items.size} detail papan ${uiState.effectiveKayuLabel.lowercase()} akan dihapus dari perangkat. Lanjutkan?")
             },
             confirmButton = {
                 Button(
@@ -551,7 +576,7 @@ private fun InputPapanLockBannerIfAny(uiState: InputPapanUiState) {
                 Icon(Icons.Rounded.Lock, contentDescription = "Terkunci", tint = ext.systemGreen)
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    text = "Palet galaran ini telah tersinkronisasi di pusat data perusahaan dan TERKUNCI PENUH untuk menjaga integritas audit.",
+                    text = "Palet ${uiState.effectiveKayuLabel.lowercase()} ini telah tersinkronisasi di pusat data perusahaan dan TERKUNCI PENUH untuk menjaga integritas audit.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -578,6 +603,7 @@ private fun InputPapanLockBannerIfAny(uiState: InputPapanUiState) {
 @Composable
 private fun InputPapanMasterCard(
     uiState: InputPapanUiState,
+    onSelectKayu: (String) -> Unit,
     onUpdateHeader: (kodePalet: String?, tglPalet: String?, admin: String?) -> Unit,
     onUpdateDefaultHarga: (String) -> Unit,
     onRefreshSupport: () -> Unit
@@ -585,7 +611,9 @@ private fun InputPapanMasterCard(
     val palet = uiState.palet
     val locked = uiState.isLocked
     val ext = LocalKayuColors.current
+    val kayuLabel = uiState.effectiveKayuLabel
 
+    var kayuExpanded by remember { mutableStateOf(false) }
     var adminExpanded by remember { mutableStateOf(false) }
     var filterAdminByQuery by remember { mutableStateOf(false) }
     val filteredAdminOptions = remember(palet.admin, uiState.adminOptions, filterAdminByQuery) {
@@ -594,7 +622,7 @@ private fun InputPapanMasterCard(
         else uiState.adminOptions.filter { it.contains(q, ignoreCase = true) }
     }
 
-    AppleSectionCard(title = "Data Master Palet Galaran") {
+    AppleSectionCard(title = "Data Master Palet $kayuLabel") {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -644,30 +672,102 @@ private fun InputPapanMasterCard(
                     .weight(1f)
                     .testTag("input_papan_tgl_input")
             )
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier.border(
-                    1.dp,
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                    MaterialTheme.shapes.small
-                )
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+            if (uiState.isPapanBasah) {
+                Box {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                MaterialTheme.shapes.small
+                            )
+                            .heightIn(min = 48.dp)
+                            .clickable(enabled = !locked) { kayuExpanded = true }
+                            .testTag("input_papan_kayu_combobox")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Column(horizontalAlignment = Alignment.Start) {
+                                Text(
+                                    text = "Kayu",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                                )
+                                Text(
+                                    text = kayuLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            if (!locked) {
+                                Icon(
+                                    imageVector = if (kayuExpanded) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
+                                    contentDescription = "Pilih Jenis Kayu",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = kayuExpanded && !locked,
+                        onDismissRequest = { kayuExpanded = false }
+                    ) {
+                        AppHelpers.PAPAN_BASAH_KAYU_OPTIONS.forEach { option ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = option,
+                                        fontWeight = if (option.equals(kayuLabel, ignoreCase = true)) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.Normal
+                                        }
+                                    )
+                                },
+                                onClick = {
+                                    kayuExpanded = false
+                                    onSelectKayu(option)
+                                },
+                                modifier = Modifier.testTag(
+                                    "input_papan_kayu_option_${option.lowercase().replace(" ", "_")}"
+                                )
+                            )
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.border(
+                        1.dp,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                        MaterialTheme.shapes.small
+                    )
                 ) {
-                    Text(
-                        text = "Kayu",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
-                    )
-                    Text(
-                        text = "Galaran",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "Kayu",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                        )
+                        Text(
+                            text = "Galaran",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
                 }
             }
         }
@@ -710,7 +810,7 @@ private fun InputPapanMasterCard(
                             ) {
                                 Icon(
                                     imageVector = if (adminExpanded) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
-                                    contentDescription = "Daftar Admin Galaran"
+                                    contentDescription = "Daftar Admin $kayuLabel"
                                 )
                             }
                         }
@@ -798,11 +898,11 @@ private fun InputPapanMasterCard(
                     .testTag("input_papan_cbm_input")
             )
             OutlinedTextField(
-                value = uiState.defaultHargaRibuan,
-                onValueChange = { if (!locked) onUpdateDefaultHarga(it) },
-                enabled = !locked,
+                value = uiState.latestHargaDisplay,
+                onValueChange = {},
+                enabled = false,
+                readOnly = true,
                 label = { Text("Harga(rb)") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true,
                 modifier = Modifier
                     .weight(0.75f)
@@ -814,6 +914,7 @@ private fun InputPapanMasterCard(
 
 @Composable
 private fun InputPapanAddButton(
+    kayuLabel: String,
     isLocked: Boolean,
     onAddClick: () -> Unit
 ) {
@@ -825,15 +926,16 @@ private fun InputPapanAddButton(
                 .height(48.dp)
                 .testTag("input_papan_add_item_button")
         ) {
-            Icon(Icons.Rounded.Add, contentDescription = "Tambah Papan Galaran")
+            Icon(Icons.Rounded.Add, contentDescription = "Tambah Papan $kayuLabel")
             Spacer(Modifier.width(6.dp))
-            Text("Tambah Papan Galaran", fontWeight = FontWeight.SemiBold)
+            Text("Tambah Papan $kayuLabel", fontWeight = FontWeight.SemiBold)
         }
     }
 }
 
 @Composable
 private fun InputPapanDetailTableCard(
+    kayuLabel: String,
     items: List<GalaranItemEntity>,
     isLocked: Boolean,
     isWideTable: Boolean,
@@ -843,12 +945,12 @@ private fun InputPapanDetailTableCard(
 ) {
     val ext = LocalKayuColors.current
     AppleSectionCard(
-        title = "Detail Papan Galaran (${items.size} Pcs)",
+        title = "Detail Papan $kayuLabel (${items.size} Pcs)",
         modifier = modifier
     ) {
         if (items.isEmpty()) {
             Text(
-                text = "Belum ada papan galaran dipilih. Tekan + Tambah Papan Galaran di atas untuk memilih kode log dan mengisi ukuran papan.",
+                text = "Belum ada papan ${kayuLabel.lowercase()} dipilih. Tekan + Tambah Papan $kayuLabel di atas untuk memilih kode log dan mengisi ukuran papan.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = ext.textSecondary
             )
@@ -1003,7 +1105,7 @@ private fun InputPapanSummaryAndActions(
         if (uiState.ukuranSummary != "-") {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Galaran: ${uiState.ukuranSummary}",
+                text = "${uiState.effectiveKayuLabel}: ${uiState.ukuranSummary}",
                 style = MaterialTheme.typography.labelSmall,
                 color = ext.textSecondary
             )
@@ -1087,12 +1189,15 @@ private fun InputPapanSummaryAndActions(
 
 @Composable
 private fun InputPapanDetailDialog(
+    kayuLabel: String = "Galaran",
+    isKodePapanEditable: Boolean = false,
     tglPalet: String,
     kodePalet: String,
     idPaletServer: Long?,
     paletLocalId: Long,
     urutU1: Int,
     defaultHargaRibuan: Double,
+    hargaRules: List<AppHelpers.PapanHargaRule> = emptyList(),
     existingItem: GalaranItemEntity?,
     logOptions: List<GalaranKayuLogOption>,
     onConfirm: (GalaranItemEntity) -> Unit,
@@ -1102,6 +1207,9 @@ private fun InputPapanDetailDialog(
     val autoKodePapan = remember(existingItem, urutU1, kodePalet) {
         existingItem?.kodePapan?.takeIf { it.isNotBlank() }
             ?: AppHelpers.buildGalaranKodePapan(urutU1, kodePalet)
+    }
+    var kodePapanText by remember(autoKodePapan) {
+        mutableStateOf(autoKodePapan)
     }
     var selectedLog by remember(existingItem, logOptions) {
         mutableStateOf(
@@ -1145,6 +1253,19 @@ private fun InputPapanDetailDialog(
     val metrics = remember(pVal, laVal, lbVal, taVal, tbVal) {
         AppHelpers.calculateGalaranMetrics(pVal, laVal, lbVal, taVal, tbVal)
     }
+    val hargaPerM3 = remember(kayuLabel, metrics.tValue, hargaRules) {
+        AppHelpers.resolvePapanHargaPerM3(kayuLabel, metrics.tValue, hargaRules)
+    }
+    val resolvedHargaRibuan = remember(hargaPerM3, metrics.volum, metrics.tValue, existingItem, defaultHargaRibuan) {
+        when {
+            hargaPerM3 > 0.0 -> AppHelpers.calculatePapanHargaRibuan(metrics.volum, hargaPerM3)
+            existingItem != null && existingItem.tValue == metrics.tValue && existingItem.cbm == metrics.volum ->
+                existingItem.hargaRibuan
+            hargaRules.isEmpty() -> defaultHargaRibuan
+            else -> 0.0
+        }
+    }
+    val resolvedHargaRp = resolvedHargaRibuan * 1000.0
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1166,7 +1287,7 @@ private fun InputPapanDetailDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = if (existingItem != null) "Ubah Detail Galaran" else "Tambah Detail Galaran",
+                    text = if (existingItem != null) "Ubah Detail $kayuLabel" else "Tambah Detail $kayuLabel",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -1243,7 +1364,7 @@ private fun InputPapanDetailDialog(
                                     ) {
                                         Icon(
                                             imageVector = if (logExpanded) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
-                                            contentDescription = "Daftar Kode Log Galaran"
+                                            contentDescription = "Daftar Kode Log $kayuLabel"
                                         )
                                     }
                                 },
@@ -1259,10 +1380,15 @@ private fun InputPapanDetailDialog(
                             )
 
                             OutlinedTextField(
-                                value = autoKodePapan,
-                                onValueChange = {},
-                                enabled = false,
-                                readOnly = true,
+                                value = kodePapanText,
+                                onValueChange = {
+                                    if (isKodePapanEditable) {
+                                        kodePapanText = it
+                                        errorText = null
+                                    }
+                                },
+                                enabled = isKodePapanEditable,
+                                readOnly = !isKodePapanEditable,
                                 label = { Text("KODE PAPAN *", maxLines = 1) },
                                 singleLine = true,
                                 modifier = Modifier
@@ -1288,7 +1414,7 @@ private fun InputPapanDetailDialog(
                             ) {
                                 if (filteredLogs.isEmpty()) {
                                     Text(
-                                        text = "Tidak ada stok Kode Log Galaran yang tersisa.",
+                                        text = "Tidak ada stok Kode Log $kayuLabel yang tersisa.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = ext.textSecondary,
                                         modifier = Modifier.padding(10.dp)
@@ -1463,11 +1589,39 @@ private fun InputPapanDetailDialog(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("Kayu • Harga", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
                                 Text(
-                                    text = "Galaran • Rp ${AppHelpers.formatIntId((defaultHargaRibuan * 1000.0).toInt())}",
+                                    text = "$kayuLabel • Harga/m³",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = ext.textSecondary
+                                )
+                                Text(
+                                    text = if (hargaPerM3 > 0.0) {
+                                        "Rp ${AppHelpers.formatIntId(hargaPerM3.roundToLong().toInt())}"
+                                    } else {
+                                        "Tarif belum ada"
+                                    },
+                                    style = TabularNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                                    color = ext.textSecondary,
+                                    modifier = Modifier.testTag("galaran_detail_harga_satuan_preview")
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Harga Papan",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.textSecondary
+                                )
+                                Text(
+                                    text = "Rp ${AppHelpers.formatIntId(resolvedHargaRp.roundToLong().toInt())}",
+                                    style = TabularNumberStyle.copy(
+                                        fontSize = MaterialTheme.typography.labelSmall.fontSize,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = ext.teakAmber,
+                                    modifier = Modifier.testTag("galaran_detail_harga_preview")
                                 )
                             }
                         }
@@ -1497,9 +1651,12 @@ private fun InputPapanDetailDialog(
                         onClick = {
                             val matchedLog = selectedLog
                                 ?: logOptions.firstOrNull { it.kodeLog.equals(logQuery.trim(), ignoreCase = true) }
+                            val cleanKodePapan = kodePapanText.trim()
                             when {
                                 matchedLog == null && existingItem?.idLogServer == null ->
-                                    errorText = "Pilih Kode Log Galaran terlebih dahulu."
+                                    errorText = "Pilih Kode Log $kayuLabel terlebih dahulu."
+                                cleanKodePapan.isBlank() ->
+                                    errorText = "Kode Papan wajib diisi."
                                 pVal <= 0.0 || laVal <= 0.0 || lbVal <= 0.0 || taVal <= 0.0 || tbVal <= 0.0 ->
                                     errorText = "Lengkapi Panjang Papan, LA, LB, TA, dan TB (> 0)."
                                 metrics.volum <= 0.0 ->
@@ -1513,7 +1670,7 @@ private fun InputPapanDetailDialog(
                                             idPaletServer = idPaletServer,
                                             idLogServer = matchedLog?.idLog ?: existingItem?.idLogServer,
                                             kodeLog = matchedLog?.kodeLog ?: existingItem?.kodeLog.orEmpty(),
-                                            kodePapan = autoKodePapan,
+                                            kodePapan = cleanKodePapan,
                                             tValue = metrics.tValue,
                                             pJadi = metrics.pJadi,
                                             lJadi = metrics.lJadi,
@@ -1522,10 +1679,10 @@ private fun InputPapanDetailDialog(
                                             lb = lbVal,
                                             ta = taVal,
                                             tb = tbVal,
-                                            hargaRibuan = defaultHargaRibuan,
+                                            hargaRibuan = resolvedHargaRibuan,
                                             ukuran = metrics.ukuran,
                                             cbm = metrics.volum,
-                                            kayu = "Galaran",
+                                            kayu = kayuLabel,
                                             urutU1 = urutU1,
                                             syncStatus = existingItem?.syncStatus ?: SyncStatus.LOCAL_DRAFT
                                         )
@@ -1619,6 +1776,7 @@ private fun InputPapanScreenPreview() {
     com.example.ui.theme.KayuKaranganyarTheme {
         InputPapanScreen(
             paletLocalId = 0L,
+            mode = InputPapanMode.GALARAN,
             session = ActiveUserSession(
                 isLoggedIn = true,
                 nama = "Suyono",
@@ -1638,3 +1796,35 @@ private fun InputPapanScreenPreview() {
         )
     }
 }
+
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Preview Input Papan Basah Screen",
+    showBackground = true,
+    showSystemUi = true
+)
+@Composable
+private fun InputPapanBasahScreenPreview() {
+    com.example.ui.theme.KayuKaranganyarTheme {
+        InputPapanScreen(
+            paletLocalId = 0L,
+            mode = InputPapanMode.PAPAN_BASAH,
+            session = ActiveUserSession(
+                isLoggedIn = true,
+                nama = "Suyono",
+                nik = "PB01",
+                permPenerimaan = true
+            ),
+            config = SessionAndConfigEntity(
+                alamatPerusahaan = "PT Pijar Sukma — Karanganyar"
+            ),
+            connectionState = DatabaseHelpers.ConnectionProbeResult(
+                routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                detailMessage = "Jaringan Kantor"
+            ),
+            onHomeClick = {},
+            onLogoutClick = {},
+            onBackToList = {}
+        )
+    }
+}
+

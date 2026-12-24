@@ -53,6 +53,7 @@ object AppHelpers {
     val TIPE_LOG_OPTIONS: List<String> = (2..10).map { "A$it" }
     val JENIS_KAYU_OPTIONS: List<String> = listOf("Bayur", "Jati", "Galaran", "Mahoni", "Standart")
     val LAIN_KAYU_OPTIONS: List<String> = listOf("Galaran", "Mahoni", "Standart")
+    val PAPAN_BASAH_KAYU_OPTIONS: List<String> = listOf("Bayur", "Mahoni", "Tebal", "Jati", "Oak KE", "Oak KA")
     val KATEGORI_KAYU_LOG_OPTIONS: List<String> = listOf("-", "Kempleng")
     val GUDANG_OPTIONS: List<String> = listOf("KARANG ANYAR", "KECAPI")
 
@@ -261,6 +262,49 @@ object AppHelpers {
     }
 
     /**
+     * Mengembalikan prefix otomatis kode palet berdasarkan jenis kayu:
+     * - Bayur -> R
+     * - Jati -> T
+     * - Tebal -> H
+     * - Mahoni -> MH
+     * - Oak KE -> KE
+     * - Oak KA -> KA
+     * - Galaran -> G
+     */
+    fun papanPaletPrefixForKayu(kayu: String): String {
+        return when (kayu.trim().lowercase(Locale.ROOT)) {
+            "bayur" -> "R"
+            "jati" -> "T"
+            "tebal" -> "H"
+            "mahoni" -> "MH"
+            "oak ke" -> "KE"
+            "oak ka" -> "KA"
+            "galaran" -> "G"
+            else -> "G"
+        }
+    }
+
+    /**
+     * Mengekstrak angka urut dari kode palet sesuai prefix tertentu secara ketat
+     * (contoh: "MH12" dengan prefix "MH" -> 12; "MH12" dengan prefix "H" -> null).
+     */
+    fun extractPaletNumberByPrefix(kodePalet: String, prefix: String): Int? {
+        val clean = kodePalet.trim().uppercase(Locale.ROOT)
+        val p = prefix.trim().uppercase(Locale.ROOT)
+        if (clean.isEmpty() || p.isEmpty()) return null
+        val match = Regex("^${Regex.escape(p)}(\\d+)$").matchEntire(clean) ?: return null
+        return match.groupValues[1].toIntOrNull()
+    }
+
+    /**
+     * Menghasilkan kode palet baru sesuai jenis kayu dan nomor berikutnya
+     * (contoh: Bayur + 1 -> "R1", Mahoni + 1 -> "MH1", Tebal + 1 -> "H1", Jati + 1 -> "T1", Galaran + 1 -> "G1").
+     */
+    fun buildPaletCodeForKayu(kayu: String, nextNumber: Int): String {
+        return "${papanPaletPrefixForKayu(kayu)}${nextNumber.coerceAtLeast(1)}"
+    }
+
+    /**
      * Mengekstrak angka dari kode palet Galaran (menghapus karakter non-angka).
      * Contoh: "G218" -> 218.
      */
@@ -273,7 +317,7 @@ object AppHelpers {
      * Menghasilkan kode palet Galaran baru format "G" + nomor terakhir + 1 (contoh: "G219").
      */
     fun buildGalaranPaletCode(nextNumber: Int): String {
-        return "G${nextNumber.coerceAtLeast(1)}"
+        return buildPaletCodeForKayu("Galaran", nextNumber)
     }
 
     data class GalaranJadiMetrics(
@@ -893,14 +937,160 @@ object AppHelpers {
     }
 
     /**
+     * Menyusun ringkasan papan berdasarkan ukuran (`p_jadi×l_jadi×t_jadi`),
+     * contoh: `3× 200×20×2.5 | 2× 211×25.5×6.7`.
+     */
+    fun buildPapanUkuranSummary(items: List<com.example.data.local.PapanItemEntity>): String {
+        if (items.isEmpty()) return "-"
+        val grouped = items
+            .groupBy { it.ukuran.trim().ifBlank { "-" } }
+            .entries
+            .sortedByDescending { it.value.size }
+        val preview = grouped.take(3).joinToString(" | ") { (ukuran, groupItems) ->
+            "${groupItems.size}× $ukuran"
+        }
+        return if (grouped.size > 3) "$preview | +${grouped.size - 3} ukuran" else preview
+    }
+
+    /**
+     * Aturan harga per m³ dari tabel `produksi.papan_harga` (`aktif = 1`).
+     */
+    data class PapanHargaRule(
+        val papan: String,
+        val tipe: String,
+        val hargaPerM3: Double
+    )
+
+    /**
+     * Mengekstrak aturan harga dari baris hasil `SELECT * FROM produksi.papan_harga` secara aman
+     * tanpa bergantung kaku pada satu nama kolom harga saja (mis. `harga`, `harga_papan`, `hrg`, `nominal`, `rp`).
+     */
+    fun parsePapanHargaRuleRow(
+        row: Map<String, String>,
+        fallbackKayu: String
+    ): PapanHargaRule? {
+        if (row.isEmpty()) return null
+        val lowerMap = row.entries.associateBy({ it.key.trim().lowercase(Locale.ROOT) }, { it.value.trim() })
+
+        fun pickFirstValue(candidates: List<String>): String? {
+            for (name in candidates) {
+                val v = lowerMap[name]
+                if (!v.isNullOrBlank()) return v
+            }
+            return null
+        }
+
+        fun parseNumeric(raw: String?): Double {
+            if (raw.isNullOrBlank()) return 0.0
+            val cleaned = raw.replace("Rp", "", ignoreCase = true)
+                .replace("rp", "", ignoreCase = true)
+                .trim()
+            val normalized = if (cleaned.contains('.') && cleaned.contains(',')) {
+                cleaned.replace(".", "").replace(",", ".")
+            } else if (cleaned.count { it == '.' } > 1) {
+                cleaned.replace(".", "")
+            } else {
+                cleaned.replace(",", ".")
+            }
+            return normalized.toDoubleOrNull() ?: 0.0
+        }
+
+        val papan = pickFirstValue(listOf("papan", "kayu", "jenis", "jenis_kayu"))
+            ?.ifBlank { fallbackKayu }
+            ?: fallbackKayu
+        val tipe = pickFirstValue(listOf("tipe", "type", "ukuran", "panjang", "t")).orEmpty()
+
+        val exactPriceCandidates = listOf(
+            "harga", "harga_papan", "harga_per_m3", "harga_m3", "harga_satuan", "harga_cbm",
+            "hrg", "hrg_papan", "hrg_m3", "nominal", "tarif", "rp", "rp_m3", "rp_cbm",
+            "nilai", "price", "biaya", "rate"
+        )
+        var hargaVal = parseNumeric(pickFirstValue(exactPriceCandidates))
+
+        if (hargaVal <= 0.0) {
+            val ignoredKeys = setOf("id", "id_harga", "id_papan", "papan", "kayu", "tipe", "type", "ukuran", "aktif", "active", "status", "tgl", "tanggal", "created_at", "updated_at", "user", "admin", "ket", "keterangan")
+            val keywordEntry = lowerMap.entries.firstOrNull { (k, v) ->
+                k !in ignoredKeys &&
+                    (k.contains("harga") || k.contains("hrg") || k.contains("tarif") || k.contains("nominal") || k.contains("price") || k.contains("rp")) &&
+                    parseNumeric(v) > 0.0
+            }
+            if (keywordEntry != null) {
+                hargaVal = parseNumeric(keywordEntry.value)
+            }
+        }
+
+        if (hargaVal <= 0.0) {
+            val ignoredKeys = setOf("id", "id_harga", "id_papan", "papan", "kayu", "tipe", "type", "ukuran", "t", "aktif", "active", "status", "tgl", "tanggal", "created_at", "updated_at", "user", "admin", "ket", "keterangan")
+            val fallbackEntry = lowerMap.entries.firstOrNull { (k, v) ->
+                k !in ignoredKeys && !k.startsWith("id_") && !k.endsWith("_id") && parseNumeric(v) >= 1000.0
+            }
+            if (fallbackEntry != null) {
+                hargaVal = parseNumeric(fallbackEntry.value)
+            }
+        }
+
+        return if (hargaVal > 0.0) {
+            PapanHargaRule(papan = papan, tipe = tipe, hargaPerM3 = hargaVal)
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Mencari harga satuan per m³ dari daftar aturan `produksi.papan_harga` aktif:
+     * - Khusus `Jati`: langsung ambil harga aktif pertama tanpa filter `tipe`.
+     * - Selain `Jati` (termasuk `Galaran`, `Bayur`, `Mahoni`, `Tebal`): cocokkan `papan = kayu` dan `tipe = T`.
+     */
+    fun resolvePapanHargaPerM3(
+        kayu: String,
+        tValue: Double,
+        rules: List<PapanHargaRule>
+    ): Double {
+        val cleanKayu = kayu.trim()
+        if (cleanKayu.isBlank() || rules.isEmpty()) return 0.0
+        val matchedKayu = rules.filter {
+            it.papan.trim().equals(cleanKayu, ignoreCase = true) && it.hargaPerM3 > 0.0
+        }
+        if (matchedKayu.isEmpty()) return 0.0
+        if (cleanKayu.equals("Jati", ignoreCase = true)) {
+            return matchedKayu.first().hargaPerM3
+        }
+        val targetT = tValue.toInt()
+        if (targetT <= 0) return 0.0
+        val targetText = targetT.toString()
+        val exact = matchedKayu.firstOrNull { rule ->
+            val rawTipe = rule.tipe.trim()
+            val parsedTipe = rawTipe.replace(",", ".").toDoubleOrNull()?.toInt()
+            parsedTipe == targetT || rawTipe.equals(targetText, ignoreCase = true)
+        }
+        return exact?.hargaPerM3 ?: 0.0
+    }
+
+    /**
+     * Menghitung harga item papan dalam satuan ribuan Rupiah (`Volume * hargaPerM3 / 1000.0`).
+     * Saat disinkronkan ke MySQL (`hargaRibuan * 1000.0`), nilainya kembali tepat `Volume * hargaPerM3`.
+     */
+    fun calculatePapanHargaRibuan(volume: Double, hargaPerM3: Double): Double {
+        if (volume <= 0.0 || hargaPerM3 <= 0.0) return 0.0
+        return (volume * hargaPerM3) / 1000.0
+    }
+
+    /**
      * Mencetak dokumen Penerimaan Galaran format A4 (PDF via Android PrintManager).
      */
     fun printA4GalaranDocument(
         context: Context,
         palet: GalaranPaletEntity,
         items: List<GalaranItemEntity>,
-        companyAddress: String
+        companyAddress: String,
+        kayuLabel: String = "Galaran"
     ) {
+        val effectiveKayu = kayuLabel.trim().ifBlank { "Galaran" }
+        val effectiveTitle = if (effectiveKayu.equals("Galaran", ignoreCase = true)) {
+            "PENERIMAAN GALARAN"
+        } else {
+            "PENERIMAAN PAPAN ${effectiveKayu.uppercase(Locale.ROOT)}"
+        }
         val totalCbm = if (items.isNotEmpty()) items.sumOf { it.cbm } else palet.totalCbm
         val totalRp = items.sumOf { it.hargaRibuan * 1000.0 }
         val tglSlash = formatDateSlashId(palet.tglPalet)
@@ -951,7 +1141,7 @@ object AppHelpers {
             </head>
             <body>
               <div class="banner">
-                <span>PENERIMAAN GALARAN</span>
+                <span>${escapeHtml(effectiveTitle)}</span>
                 <span>PALET ${escapeHtml(palet.kodePalet.uppercase(Locale.ROOT))} • TGL ${escapeHtml(tglSlash)}</span>
               </div>
               <div class="sub">${escapeHtml(companyAddress)}</div>
@@ -965,7 +1155,7 @@ object AppHelpers {
                 </tr>
                 <tr>
                   <td class="label">Jenis Kayu</td>
-                  <td class="val">Galaran</td>
+                  <td class="val">${escapeHtml(effectiveKayu)}</td>
                   <td class="label">Status</td>
                   <td class="val">${escapeHtml(statusLabel(palet.syncStatus))}</td>
                   <td></td>
@@ -998,7 +1188,7 @@ object AppHelpers {
 
         triggerHtmlPrintJob(
             context = context,
-            jobName = "Penerimaan_Galaran_${palet.kodePalet}",
+            jobName = "Penerimaan_${effectiveKayu}_${palet.kodePalet}",
             htmlContent = html,
             mediaSize = PrintAttributes.MediaSize.ISO_A4
         )
@@ -1012,15 +1202,22 @@ object AppHelpers {
         palet: GalaranPaletEntity,
         items: List<GalaranItemEntity>,
         companyAddress: String,
-        paperMm: Int
+        paperMm: Int,
+        kayuLabel: String = "Galaran"
     ) {
+        val effectiveKayu = kayuLabel.trim().ifBlank { "Galaran" }
+        val effectiveTitle = if (effectiveKayu.equals("Galaran", ignoreCase = true)) {
+            "PENERIMAAN GALARAN"
+        } else {
+            "PENERIMAAN PAPAN ${effectiveKayu.uppercase(Locale.ROOT)}"
+        }
         val chars = if (paperMm >= 80) 48 else 32
         val line = "-".repeat(chars)
         val totalCbm = if (items.isNotEmpty()) items.sumOf { it.cbm } else palet.totalCbm
         val totalRp = items.sumOf { it.hargaRibuan * 1000.0 }
         val text = buildString {
             appendLine("PT PIJAR SUKMA")
-            appendLine("PENERIMAAN GALARAN")
+            appendLine(effectiveTitle)
             if (companyAddress.isNotBlank()) appendLine(companyAddress.take(chars))
             appendLine(line)
             appendLine("PALET  : ${palet.kodePalet}")
@@ -1049,7 +1246,7 @@ object AppHelpers {
         val media = if (paperMm >= 80) PrintAttributes.MediaSize.ISO_C7 else PrintAttributes.MediaSize.ISO_C8
         triggerHtmlPrintJob(
             context = context,
-            jobName = "Struk_Galaran_${paperMm}mm_${palet.kodePalet}",
+            jobName = "Struk_${effectiveKayu}_${paperMm}mm_${palet.kodePalet}",
             htmlContent = html,
             mediaSize = media
         )

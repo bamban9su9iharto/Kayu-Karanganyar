@@ -4658,41 +4658,61 @@ class AppRepository(
         return@withContext Result.success(entries.size)
     }
 
-    suspend fun getLocalNextGalaranPaletNumber(): Int {
-        val localMax = galaranDao.getAllKodePalet()
-            .mapNotNull { AppHelpers.extractGalaranNumber(it) }
+    suspend fun getLocalNextPaletNumberByKayu(kayu: String): Int {
+        val prefix = AppHelpers.papanPaletPrefixForKayu(kayu)
+        val galaranCodes = runCatching { galaranDao.getAllKodePalet() }.getOrDefault(emptyList())
+        val papanCodes = runCatching { papanDao.getAllKodePalet() }.getOrDefault(emptyList())
+        val localMax = (galaranCodes + papanCodes)
+            .mapNotNull { AppHelpers.extractPaletNumberByPrefix(it, prefix) }
             .maxOrNull() ?: 0
         return localMax + 1
     }
 
+    suspend fun getLocalNextGalaranPaletNumber(): Int = getLocalNextPaletNumberByKayu("Galaran")
+
     /**
-     * Mengambil nomor urut palet Galaran berikutnya (`"G" + (angka terakhir + 1)`)
-     * dari `produksi.papan_palet` (kompatibel dengan MySQL 5.x maupun MySQL 8.x) serta draf lokal SQLite.
+     * Mengambil nomor urut palet berikutnya sesuai jenis kayu:
+     * - Bayur -> R(n+1)
+     * - Jati -> T(n+1)
+     * - Tebal -> H(n+1)
+     * - Mahoni -> MH(n+1)
+     * - Oak KE -> KE(n+1)
+     * - Oak KA -> KA(n+1)
+     * - Galaran -> G(n+1)
      */
-    suspend fun getNextGalaranPaletNumber(): Int {
-        val galaranSql = """
-            select max(cast(substring(kode, 2) as unsigned)) as angka
+    suspend fun getNextPaletNumberByKayu(kayu: String): Int {
+        val cleanKayu = kayu.trim().ifBlank { "Galaran" }
+        val prefix = AppHelpers.papanPaletPrefixForKayu(cleanKayu)
+        val prefixLen = prefix.length
+        val byPrefixSql = """
+            select max(cast(substring(kode, ?) as unsigned)) as angka
             from produksi.papan_palet
-            where left(kode, 1) = 'G'
-              and substring(kode, 2) regexp '^[0-9]+$'
+            where upper(left(kode, ?)) = ?
+              and substring(kode, ?) regexp '^[0-9]+$'
         """.trimIndent()
-        var serverMax = DatabaseHelpers.selQr(context, sessionDao, "produksi", galaranSql)
-            ?.trim()
-            ?.toIntOrNull()
+        var serverMax = DatabaseHelpers.selQr(
+            context,
+            sessionDao,
+            "produksi",
+            byPrefixSql,
+            listOf(prefixLen + 1, prefixLen, prefix.uppercase(), prefixLen + 1)
+        )?.trim()?.toIntOrNull()
 
         if (serverMax == null) {
-            val galaranCodesSql = """
+            val byKayuSql = """
                 select b.kode
                 from produksi.papan_graji a
                 inner join produksi.papan_palet b on b.ID = a.id_palet
-                where a.kayu = 'Galaran'
+                where upper(trim(a.kayu)) = upper(trim(?))
                 group by b.ID, b.kode
                 order by b.ID desc
-                limit 200
+                limit 300
             """.trimIndent()
-            val rows = DatabaseHelpers.selQry(context, sessionDao, "produksi", galaranCodesSql)
+            val rows = DatabaseHelpers.selQry(context, sessionDao, "produksi", byKayuSql, listOf(cleanKayu))
                 .getOrDefault(emptyList())
-            serverMax = rows.mapNotNull { AppHelpers.extractGalaranNumber(it["kode"].orEmpty()) }.maxOrNull()
+            serverMax = rows.mapNotNull {
+                AppHelpers.extractPaletNumberByPrefix(it["kode"].orEmpty(), prefix)
+            }.maxOrNull()
         }
 
         if (serverMax == null) {
@@ -4700,19 +4720,23 @@ class AppRepository(
                 select kode
                 from produksi.papan_palet
                 order by ID desc
-                limit 200
+                limit 300
             """.trimIndent()
             val rows = DatabaseHelpers.selQry(context, sessionDao, "produksi", allCodesSql)
                 .getOrDefault(emptyList())
-            serverMax = rows.mapNotNull { AppHelpers.extractGalaranNumber(it["kode"].orEmpty()) }.maxOrNull()
+            serverMax = rows.mapNotNull {
+                AppHelpers.extractPaletNumberByPrefix(it["kode"].orEmpty(), prefix)
+            }.maxOrNull()
         }
 
-        val localNext = getLocalNextGalaranPaletNumber()
+        val localNext = getLocalNextPaletNumberByKayu(cleanKayu)
         return maxOf((serverMax ?: 0) + 1, localNext, 1)
     }
 
+    suspend fun getNextGalaranPaletNumber(): Int = getNextPaletNumberByKayu("Galaran")
+
     /**
-     * Mengambil daftar nama Admin / Teli Galaran 8 bulan terakhir dari `produksi.papan_palet`
+     * Mengambil daftar nama Admin / Teli 8 bulan terakhir dari `produksi.papan_palet`
      * digabung dengan histori lokal agar muncul saat pengguna mengetik pada ComboBox.
      */
     suspend fun fetchGalaranAdminSuggestions(): List<String> {
@@ -4726,53 +4750,54 @@ class AppRepository(
         val remoteAdmins = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql)
             .getOrDefault(emptyList())
             .mapNotNull { row -> row["admin"]?.trim()?.takeIf { it.isNotBlank() } }
-        val localAdmins = galaranDao.getDistinctAdmins()
+        val localGalaranAdmins = runCatching { galaranDao.getDistinctAdmins() }.getOrDefault(emptyList())
+        val localPapanAdmins = runCatching { papanDao.getDistinctAdmins() }.getOrDefault(emptyList())
+        return (remoteAdmins + localGalaranAdmins + localPapanAdmins)
             .map { it.trim() }
             .filter { it.isNotBlank() }
-        return (remoteAdmins + localAdmins)
             .distinctBy { it.lowercase() }
             .sortedBy { it.lowercase() }
     }
 
     /**
-     * Mengambil nama Admin / Teli terakhir yang diinput pada palet Galaran (`produksi.papan_palet`),
-     * dengan fallback ke admin palet terakhir secara umum lalu cache lokal SQLite.
+     * Mengambil nama Admin / Teli terakhir yang diinput berdasarkan jenis kayu
+     * (`WHERE upper(trim(a.kayu)) = upper(trim(?))`), disertai fallback cache lokal dengan kayu sama.
      */
-    suspend fun fetchLatestGalaranAdmin(): String {
-        val galaranSql = """
+    suspend fun fetchLatestAdminByKayu(kayu: String): String {
+        val cleanKayu = kayu.trim().ifBlank { "Galaran" }
+        val sql = """
             select trim(b.admin) as admin
             from produksi.papan_graji a
             inner join produksi.papan_palet b on b.ID = a.id_palet
-            where upper(trim(a.kayu)) = 'GALARAN'
+            where upper(trim(a.kayu)) = upper(trim(?))
               and ifnull(trim(b.admin), '') <> ''
             order by b.ID desc
             limit 1
         """.trimIndent()
-        val galaranAdmin = DatabaseHelpers.selQr(context, sessionDao, "produksi", galaranSql)
+        val remoteAdmin = DatabaseHelpers.selQr(context, sessionDao, "produksi", sql, listOf(cleanKayu))
             ?.trim()
             ?.takeIf { it.isNotBlank() }
-        if (galaranAdmin != null) return galaranAdmin
+        if (remoteAdmin != null) return remoteAdmin
 
-        val anyPaletSql = """
-            select trim(admin) as admin
-            from produksi.papan_palet
-            where ifnull(trim(admin), '') <> ''
-            order by ID desc
-            limit 1
-        """.trimIndent()
-        val anyAdmin = DatabaseHelpers.selQr(context, sessionDao, "produksi", anyPaletSql)
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
-        if (anyAdmin != null) return anyAdmin
-
-        return galaranDao.getLatestAdmin()?.trim().orEmpty()
+        val localAdmin = if (cleanKayu.equals("Galaran", ignoreCase = true)) {
+            runCatching { galaranDao.getLatestAdminByKayu(cleanKayu) }.getOrNull()
+                ?: runCatching { galaranDao.getLatestAdmin() }.getOrNull()
+        } else {
+            runCatching { papanDao.getLatestAdminByKayu(cleanKayu) }.getOrNull()
+                ?: runCatching { galaranDao.getLatestAdminByKayu(cleanKayu) }.getOrNull()
+        }
+        return localAdmin?.trim().orEmpty()
     }
 
+    suspend fun fetchLatestGalaranAdmin(): String = fetchLatestAdminByKayu("Galaran")
+
     /**
-     * Mengambil daftar `produksi.kayu_log` berjenis `Galaran` yang volume log-nya masih tersisa
-     * (`SUM(papan_graji.volum) < kayu_log.cbm_log`), disertai fallback cache lokal SQLite saat offline.
+     * Mengambil daftar `produksi.kayu_log` sesuai jenis kayu yang dipilih
+     * dan volume log-nya masih tersisa (`SUM(papan_graji.volum) < kayu_log.cbm_log`),
+     * disertai fallback cache lokal SQLite saat offline.
      */
-    suspend fun fetchAvailableGalaranKayuLogs(): List<GalaranKayuLogOption> {
+    suspend fun fetchAvailableKayuLogsByKayu(kayu: String): List<GalaranKayuLogOption> {
+        val cleanKayu = kayu.trim().ifBlank { "Galaran" }
         val sql = """
             select
                 k.id as id_log,
@@ -4786,14 +4811,14 @@ class AppRepository(
                 where id_log is not null and id_log > 0
                 group by id_log
             ) p on p.id_log = k.id
-            where upper(trim(k.kayu)) = 'GALARAN'
+            where upper(trim(k.kayu)) = upper(trim(?))
               and coalesce(k.cbm_log, 0) > 0
               and coalesce(p.used_cbm, 0) < coalesce(k.cbm_log, 0)
             order by k.id desc
         """.trimIndent()
-        val remoteRes = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql)
+        val remoteRes = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql, listOf(cleanKayu))
         if (remoteRes.isSuccess) {
-            val remoteList = remoteRes.getOrDefault(emptyList()).mapNotNull { row ->
+            return remoteRes.getOrDefault(emptyList()).mapNotNull { row ->
                 val idLog = (row["id_log"] ?: row["id"])?.trim()?.toLongOrNull() ?: return@mapNotNull null
                 val kode = row["kode_log"]?.trim().orEmpty()
                 if (idLog <= 0L || kode.isBlank()) return@mapNotNull null
@@ -4810,10 +4835,9 @@ class AppRepository(
                     null
                 }
             }
-            return remoteList
         }
 
-        val localLogs = timberDao.getLogsByKayu("Galaran")
+        val localLogs = timberDao.getLogsByKayu(cleanKayu)
         val fallback = mutableListOf<GalaranKayuLogOption>()
         for (log in localLogs) {
             val idLog = log.serverId ?: log.localId
@@ -4832,6 +4856,42 @@ class AppRepository(
         }
         return fallback
     }
+
+    /**
+     * Mengambil daftar tarif aktif dari `produksi.papan_harga`:
+     * - Khusus `Jati`: langsung ambil 1 baris aktif (`limit 1`) tanpa filter `tipe`.
+     * - Selain `Jati` (Galaran, Bayur, Mahoni, Tebal, dll.): ambil semua tarif aktif sesuai `papan = kayu`
+     *   untuk dicocokkan langsung dengan `tipe = T` saat pengguna menginput panjang papan.
+     */
+    suspend fun fetchPapanHargaRulesByKayu(kayu: String): List<AppHelpers.PapanHargaRule> {
+        val cleanKayu = kayu.trim().ifBlank { "Galaran" }
+        val isJati = cleanKayu.equals("Jati", ignoreCase = true)
+        val sql = if (isJati) {
+            """
+            select *
+            from produksi.papan_harga
+            where upper(trim(papan)) = upper(trim(?))
+              and aktif = 1
+            limit 1
+            """.trimIndent()
+        } else {
+            """
+            select *
+            from produksi.papan_harga
+            where upper(trim(papan)) = upper(trim(?))
+              and aktif = 1
+            """.trimIndent()
+        }
+        val remoteRes = DatabaseHelpers.selQry(context, sessionDao, "produksi", sql, listOf(cleanKayu))
+        if (remoteRes.isFailure) return emptyList()
+        val rows = remoteRes.getOrDefault(emptyList())
+        return rows.mapNotNull { row ->
+            AppHelpers.parsePapanHargaRuleRow(row, cleanKayu)
+        }
+    }
+
+    suspend fun fetchAvailableGalaranKayuLogs(): List<GalaranKayuLogOption> =
+        fetchAvailableKayuLogsByKayu("Galaran")
 
     suspend fun saveLocalGalaranPalet(
         paletInput: GalaranPaletEntity,
@@ -5441,7 +5501,7 @@ class AppRepository(
             wk = if (paletInput.wk > 0) paletInput.wk else grouping.weekNumber,
             wln = paletInput.wln.ifBlank { paletInput.tglDisplay.drop(5).take(2).ifBlank { "01" } },
             jmlPcs = itemsInput.size,
-            totalCbm = (totalCbm * 1000.0).toLong() / 1000.0,
+            totalCbm = AppHelpers.roundCbm6(totalCbm),
             syncStatus = nextStatus,
             lastSyncError = null,
             updatedAtMs = System.currentTimeMillis()
@@ -5555,6 +5615,216 @@ class AppRepository(
         )
         papanDao.updatePalet(lockedPalet)
         val lockedItems = items.map {
+            it.copy(
+                idDetailServer = serverId,
+                syncStatus = SyncStatus.SYNCED_LOCKED
+            )
+        }
+        papanDao.insertItems(lockedItems)
+        return Result.success(lockedPalet)
+    }
+
+    /**
+     * Mengirim palet Papan Basah dari `InputPapanScreen` ke MySQL (`produksi.papan_palet` + `produksi.papan_graji`)
+     * dengan dukungan `id_log`, `p_jadi`, `l_jadi`, `t_jadi`, `T = floor10(p_jadi)`, jenis `kayu` dinamis,
+     * serta `kode` dari `produksi.papat.nomer` (tanpa leading zero), serupa alur Galaran.
+     */
+    suspend fun syncPapanBasahPaletToMySql(
+        localId: Long,
+        selectedKayu: String,
+        fullItems: List<GalaranItemEntity>
+    ): Result<PapanPaletEntity> {
+        val palet = papanDao.getPaletById(localId)
+            ?: return Result.failure(IllegalArgumentException("Palet papan tidak ditemukan."))
+        if (palet.syncStatus == SyncStatus.SYNCED_LOCKED) {
+            return Result.success(palet)
+        }
+        val dbItems = papanDao.getItemsForPalet(localId)
+        val effectiveItems = fullItems.ifEmpty {
+            dbItems.map { item ->
+                GalaranItemEntity(
+                    localId = item.localId,
+                    serverId = item.serverId,
+                    paletLocalId = item.paletLocalId,
+                    idPaletServer = item.idDetailServer,
+                    kodePapan = item.kodePapan,
+                    tValue = item.tValue,
+                    pJadi = item.tValue,
+                    la = item.la,
+                    lb = item.lb,
+                    ta = item.ta,
+                    tb = item.tb,
+                    hargaRibuan = item.hargaRibuan,
+                    ukuran = item.ukuran,
+                    cbm = item.cbm,
+                    kayu = item.kayu.ifBlank { selectedKayu },
+                    urutU1 = item.urutU1,
+                    syncStatus = item.syncStatus
+                )
+            }
+        }
+        if (palet.kode.isBlank() || palet.tglDisplay.isBlank() || effectiveItems.isEmpty()) {
+            return Result.failure(
+                IllegalStateException("Lengkapi Kode Palet, Tanggal Palet, dan minimal 1 item papan.")
+            )
+        }
+
+        val effectiveKayu = selectedKayu.trim().ifBlank { "Bayur" }
+        val txResult = DatabaseHelpers.execTransaction(context, sessionDao, "produksi") { conn ->
+            val paletCols = runCatching { readColumnsFromTable(conn, "produksi", "papan_palet") }
+                .getOrDefault(emptyList())
+            val hasKayuCol = paletCols.any { it.name.equals("kayu", ignoreCase = true) }
+
+            val insertPaletSql = if (hasKayuCol) {
+                """
+                insert into produksi.papan_palet(kode, tgl_palet, cbm, admin, kayu)
+                values (?, ?, ?, ?, ?)
+                """.trimIndent()
+            } else {
+                """
+                insert into produksi.papan_palet(kode, tgl_palet, cbm, admin)
+                values (?, ?, ?, ?)
+                """.trimIndent()
+            }
+            val generatedPaletId = conn.prepareStatement(
+                insertPaletSql,
+                java.sql.Statement.RETURN_GENERATED_KEYS
+            ).use { stmt ->
+                stmt.setString(1, palet.kode)
+                stmt.setString(2, palet.tglDisplay)
+                stmt.setDouble(3, palet.totalCbm)
+                stmt.setString(4, palet.admin)
+                if (hasKayuCol) {
+                    stmt.setString(5, effectiveKayu)
+                }
+                stmt.executeUpdate()
+                stmt.generatedKeys.use { rs ->
+                    if (rs.next()) rs.getLong(1) else 0L
+                }
+            }
+            if (generatedPaletId <= 0L) {
+                throw IllegalStateException("Server tidak mengembalikan ID palet baru.")
+            }
+
+            val allItemCols = runCatching { readColumnsFromTable(conn, "produksi", "papan_graji") }
+                .getOrDefault(emptyList())
+            val itemCols = allItemCols.filter { !it.isGenerated }
+            val papanIdColName = findRemoteColumn(allItemCols, "ID", "id")?.name ?: "ID"
+            val kodeColMeta = findRemoteColumn(itemCols, "kode")
+            val hasIdLogCol = itemCols.isEmpty() || itemCols.any { it.name.equals("id_log", ignoreCase = true) }
+            val hasPJadiCol = itemCols.any { it.name.equals("p_jadi", ignoreCase = true) }
+            val hasLJadiCol = itemCols.any { it.name.equals("l_jadi", ignoreCase = true) }
+            val hasTJadiCol = itemCols.any { it.name.equals("t_jadi", ignoreCase = true) }
+
+            val papatCols = runCatching { readColumnsFromTable(conn, "produksi", "papat") }
+                .getOrDefault(emptyList())
+            val papatIdColName = findRemoteColumn(papatCols, "ID", "id")?.name ?: "id"
+            val papatNomerColName = findRemoteColumn(papatCols, "nomer", "no_urut", "nomor")?.name ?: "nomer"
+
+            fun lookupPapatNomer(detailId: Long): String? {
+                if (papatCols.isEmpty() || detailId <= 0L) return null
+                return runCatching {
+                    conn.prepareStatement(
+                        "select ${safeSqlIdent(papatNomerColName)} from produksi.papat where ${safeSqlIdent(papatIdColName)} = ? limit 1"
+                    ).use { pStmt ->
+                        pStmt.setLong(1, detailId)
+                        pStmt.executeQuery().use { rs ->
+                            if (rs.next()) rs.getString(1) else null
+                        }
+                    }
+                }.getOrNull()
+            }
+
+            val colNames = mutableListOf("id_palet", "kode_papan", "T", "LA", "LB", "TA", "TB", "volum", "harga", "kayu", "id_jual", "id_oven")
+            val valPlaceholders = mutableListOf("?", "?", "?", "?", "?", "?", "?", "?", "?", "?", "0", "0")
+            if (hasIdLogCol) {
+                colNames.add("id_log")
+                valPlaceholders.add("?")
+            }
+            if (hasPJadiCol) {
+                colNames.add("p_jadi")
+                valPlaceholders.add("?")
+            }
+            if (hasLJadiCol) {
+                colNames.add("l_jadi")
+                valPlaceholders.add("?")
+            }
+            if (hasTJadiCol) {
+                colNames.add("t_jadi")
+                valPlaceholders.add("?")
+            }
+
+            val insertItemSql = "insert into produksi.papan_graji(${colNames.joinToString(", ")}) values (${valPlaceholders.joinToString(", ")})"
+            val updateKodeSql = if (kodeColMeta != null) {
+                "update produksi.papan_graji set ${safeSqlIdent(kodeColMeta.name)} = ? where ${safeSqlIdent(papanIdColName)} = ?"
+            } else {
+                null
+            }
+            conn.prepareStatement(insertItemSql, java.sql.Statement.RETURN_GENERATED_KEYS).use { stmt ->
+                for (item in effectiveItems) {
+                    val effectiveT = if (item.pJadi > 0.0) {
+                        AppHelpers.calculateGalaranT(item.pJadi)
+                    } else {
+                        item.tValue
+                    }
+                    var pIdx = 1
+                    stmt.setLong(pIdx++, generatedPaletId)
+                    stmt.setString(pIdx++, item.kodePapan)
+                    stmt.setDouble(pIdx++, effectiveT)
+                    stmt.setDouble(pIdx++, item.la)
+                    stmt.setDouble(pIdx++, item.lb)
+                    stmt.setDouble(pIdx++, item.ta)
+                    stmt.setDouble(pIdx++, item.tb)
+                    stmt.setDouble(pIdx++, AppHelpers.roundCbm6(item.cbm))
+                    stmt.setDouble(pIdx++, item.hargaRibuan * 1000.0)
+                    stmt.setString(pIdx++, item.kayu.ifBlank { effectiveKayu })
+                    if (hasIdLogCol) {
+                        val logId = item.idLogServer
+                        if (logId != null && logId > 0L) {
+                            stmt.setLong(pIdx++, logId)
+                        } else {
+                            stmt.setNull(pIdx++, java.sql.Types.BIGINT)
+                        }
+                    }
+                    if (hasPJadiCol) stmt.setDouble(pIdx++, item.pJadi)
+                    if (hasLJadiCol) stmt.setDouble(pIdx++, item.lJadi)
+                    if (hasTJadiCol) stmt.setDouble(pIdx++, item.tJadi)
+                    stmt.executeUpdate()
+
+                    val generatedItemId = stmt.generatedKeys.use { rs ->
+                        if (rs.next()) rs.getLong(1) else 0L
+                    }
+                    if (updateKodeSql != null && generatedItemId > 0L) {
+                        val papatNomer = lookupPapatNomer(generatedItemId)
+                        val trimmedKode = papatNomer?.let { AppHelpers.buildKayuLogFcode(it) }.orEmpty()
+                        if (trimmedKode.isNotBlank()) {
+                            conn.prepareStatement(updateKodeSql).use { uStmt ->
+                                uStmt.setString(1, trimmedKode)
+                                uStmt.setLong(2, generatedItemId)
+                                uStmt.executeUpdate()
+                            }
+                        }
+                    }
+                }
+            }
+            generatedPaletId
+        }
+
+        if (txResult.isFailure) {
+            val errMsg = txResult.exceptionOrNull()?.localizedMessage ?: "Gagal mengirim palet papan ke server."
+            papanDao.updatePalet(palet.copy(lastSyncError = errMsg))
+            return Result.failure(IllegalStateException(errMsg))
+        }
+
+        val serverId = txResult.getOrThrow()
+        val lockedPalet = palet.copy(
+            serverId = serverId,
+            syncStatus = SyncStatus.SYNCED_LOCKED,
+            lastSyncError = null,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        papanDao.updatePalet(lockedPalet)
+        val lockedItems = dbItems.map {
             it.copy(
                 idDetailServer = serverId,
                 syncStatus = SyncStatus.SYNCED_LOCKED

@@ -580,6 +580,18 @@ interface GalaranDao {
     @Query("SELECT admin FROM galaran_palet WHERE TRIM(admin) != '' ORDER BY COALESCE(serverId, localId) DESC LIMIT 1")
     suspend fun getLatestAdmin(): String?
 
+    @Query(
+        """
+        SELECT p.admin FROM galaran_palet p
+        INNER JOIN galaran_graji i ON i.paletLocalId = p.localId
+        WHERE UPPER(TRIM(i.kayu)) = UPPER(TRIM(:kayu))
+          AND TRIM(p.admin) != ''
+        ORDER BY COALESCE(p.serverId, p.localId) DESC
+        LIMIT 1
+        """
+    )
+    suspend fun getLatestAdminByKayu(kayu: String): String?
+
     @Query("SELECT COALESCE(SUM(cbm), 0.0) FROM galaran_graji WHERE idLogServer = :idLog")
     suspend fun getSumCbmByLogId(idLog: Long): Double
 
@@ -680,6 +692,24 @@ interface PapanDao {
 
     @Query("SELECT * FROM papan_graji WHERE paletLocalId = :paletLocalId ORDER BY urutU1 ASC, kodePapan ASC, localId ASC")
     suspend fun getItemsForPalet(paletLocalId: Long): List<PapanItemEntity>
+
+    @Query("SELECT kode FROM papan_palet")
+    suspend fun getAllKodePalet(): List<String>
+
+    @Query("SELECT DISTINCT admin FROM papan_palet WHERE TRIM(admin) != '' ORDER BY admin ASC")
+    suspend fun getDistinctAdmins(): List<String>
+
+    @Query(
+        """
+        SELECT p.admin FROM papan_palet p
+        INNER JOIN papan_graji i ON i.paletLocalId = p.localId
+        WHERE UPPER(TRIM(i.kayu)) = UPPER(TRIM(:kayu))
+          AND TRIM(p.admin) != ''
+        ORDER BY COALESCE(p.serverId, p.localId) DESC
+        LIMIT 1
+        """
+    )
+    suspend fun getLatestAdminByKayu(kayu: String): String?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPalet(palet: PapanPaletEntity): Long

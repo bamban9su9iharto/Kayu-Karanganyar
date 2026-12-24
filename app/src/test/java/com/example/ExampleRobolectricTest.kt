@@ -80,6 +80,7 @@ import com.example.ui.screens.TeliFormContent
 import com.example.ui.theme.KayuKaranganyarTheme
 import com.example.ui.viewmodel.ChangePasswordUiState
 import com.example.ui.viewmodel.ConnectionTestUiState
+import com.example.ui.viewmodel.InputPapanMode
 import com.example.ui.viewmodel.InputPapanUiState
 import com.example.ui.viewmodel.JualFormUiState
 import com.example.ui.viewmodel.TeliFormUiState
@@ -1210,6 +1211,217 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun appHelpers_papanPaletCodeByKayu_mapsPrefixesAndExtractsStrictly() {
+        assertEquals(
+            listOf("Bayur", "Mahoni", "Tebal", "Jati", "Oak KE", "Oak KA"),
+            AppHelpers.PAPAN_BASAH_KAYU_OPTIONS
+        )
+        assertEquals("R1", AppHelpers.buildPaletCodeForKayu("Bayur", 1))
+        assertEquals("MH1", AppHelpers.buildPaletCodeForKayu("Mahoni", 1))
+        assertEquals("H1", AppHelpers.buildPaletCodeForKayu("Tebal", 1))
+        assertEquals("T1", AppHelpers.buildPaletCodeForKayu("Jati", 1))
+        assertEquals("KE1", AppHelpers.buildPaletCodeForKayu("Oak KE", 1))
+        assertEquals("KA1", AppHelpers.buildPaletCodeForKayu("Oak KA", 1))
+        assertEquals("G1", AppHelpers.buildPaletCodeForKayu("Galaran", 1))
+
+        assertEquals(12, AppHelpers.extractPaletNumberByPrefix("MH12", "MH"))
+        assertNull(AppHelpers.extractPaletNumberByPrefix("MH12", "H"))
+        assertEquals(7, AppHelpers.extractPaletNumberByPrefix("KE7", "KE"))
+        assertNull(AppHelpers.extractPaletNumberByPrefix("KA7", "KE"))
+        assertEquals(9, AppHelpers.extractPaletNumberByPrefix("KA9", "KA"))
+        assertNull(AppHelpers.extractPaletNumberByPrefix("KE9", "KA"))
+        assertEquals(8, AppHelpers.extractPaletNumberByPrefix("H8", "H"))
+        assertEquals(21, AppHelpers.extractPaletNumberByPrefix("R21", "R"))
+        assertEquals(5, AppHelpers.extractPaletNumberByPrefix("T5", "T"))
+        assertEquals(218, AppHelpers.extractPaletNumberByPrefix("G218", "G"))
+    }
+
+    @Test
+    fun appHelpers_resolvePapanHargaPerM3_matchesKayuTAndJatiWithoutTipe() {
+        val rules = listOf(
+            AppHelpers.PapanHargaRule("Galaran", "160", 3_300_000.0),
+            AppHelpers.PapanHargaRule("Galaran", "200", 3_500_000.0),
+            AppHelpers.PapanHargaRule("Bayur", "200", 4_100_000.0),
+            AppHelpers.PapanHargaRule("Oak KE", "160", 5_200_000.0),
+            AppHelpers.PapanHargaRule("Oak KA", "160", 5_400_000.0),
+            AppHelpers.PapanHargaRule("Jati", "", 8_500_000.0)
+        )
+
+        // Galaran P=162 -> T=160 -> Rp 3.300.000/m³ -> harga = volume * 3.300.000
+        val metrics = AppHelpers.calculateGalaranMetrics(panjangPapan = 162.0, la = 20.0, lb = 20.0, ta = 5.0, tb = 5.0)
+        assertEquals(160.0, metrics.tValue, 0.0001)
+        val galaranHarga = AppHelpers.resolvePapanHargaPerM3("Galaran", metrics.tValue, rules)
+        assertEquals(3_300_000.0, galaranHarga, 0.0001)
+        val hargaRibuan = AppHelpers.calculatePapanHargaRibuan(metrics.volum, galaranHarga)
+        assertEquals(metrics.volum * 3_300_000.0, hargaRibuan * 1000.0, 0.01)
+
+        // Selain Galaran (Bayur, Oak KE, Oak KA) cocok berdasarkan kayu dan tipe = T
+        assertEquals(4_100_000.0, AppHelpers.resolvePapanHargaPerM3("Bayur", 200.0, rules), 0.0001)
+        assertEquals(0.0, AppHelpers.resolvePapanHargaPerM3("Bayur", 160.0, rules), 0.0001)
+        assertEquals(5_200_000.0, AppHelpers.resolvePapanHargaPerM3("Oak KE", 160.0, rules), 0.0001)
+        assertEquals(5_400_000.0, AppHelpers.resolvePapanHargaPerM3("Oak KA", 160.0, rules), 0.0001)
+
+        // Khusus Jati langsung ambil tarif aktif tanpa filter tipe
+        assertEquals(8_500_000.0, AppHelpers.resolvePapanHargaPerM3("Jati", 120.0, rules), 0.0001)
+        assertEquals(8_500_000.0, AppHelpers.resolvePapanHargaPerM3("jati", 250.0, rules), 0.0001)
+
+        // Parsing dinamis saat nama kolom harga di produksi.papan_harga bukan 'harga'
+        val altRow1 = mapOf("papan" to "Galaran", "tipe" to "160", "harga_papan" to "3300000", "aktif" to "1")
+        val altRow2 = mapOf("papan" to "Bayur", "tipe" to "200", "rp_m3" to "4.100.000", "aktif" to "1")
+        val altRow3 = mapOf("papan" to "Jati", "tipe" to "", "nominal" to "8500000", "aktif" to "1")
+        assertEquals(3_300_000.0, AppHelpers.parsePapanHargaRuleRow(altRow1, "Galaran")?.hargaPerM3 ?: 0.0, 0.0001)
+        assertEquals(4_100_000.0, AppHelpers.parsePapanHargaRuleRow(altRow2, "Bayur")?.hargaPerM3 ?: 0.0, 0.0001)
+        assertEquals(8_500_000.0, AppHelpers.parsePapanHargaRuleRow(altRow3, "Jati")?.hargaPerM3 ?: 0.0, 0.0001)
+    }
+
+    @Test
+    fun inputPapanScreen_papanBasahMode_allowsKayuComboBoxAndEditableKodePapan() {
+        val stateHolder = androidx.compose.runtime.mutableStateOf(
+            InputPapanUiState(
+                mode = InputPapanMode.PAPAN_BASAH,
+                selectedKayu = "Bayur",
+                palet = GalaranPaletEntity(
+                    kodePalet = "R1",
+                    tglPalet = "2026-12-23",
+                    admin = "Admin Bayur",
+                    jmlPcs = 0,
+                    totalCbm = 0.0,
+                    syncStatus = SyncStatus.LOCAL_DRAFT
+                ),
+                adminOptions = listOf("Admin Bayur", "Admin Mahoni"),
+                latestAdmin = "Admin Bayur",
+                logOptions = listOf(
+                    GalaranKayuLogOption(
+                        idLog = 202L,
+                        kodeLog = "M5001",
+                        cbmLog = 0.80,
+                        usedCbm = 0.10
+                    )
+                ),
+                hargaRules = listOf(
+                    AppHelpers.PapanHargaRule("Mahoni", "200", 3_500_000.0)
+                )
+            )
+        )
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                InputPapanContent(
+                    uiState = stateHolder.value,
+                    session = ActiveUserSession(
+                        isLoggedIn = true,
+                        nama = "Afid",
+                        nik = "001",
+                        permPenerimaan = true
+                    ),
+                    config = SessionAndConfigEntity(),
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Jaringan Kantor"
+                    ),
+                    onHomeClick = {},
+                    onLogoutClick = {},
+                    onRefreshSupport = {},
+                    onSelectKayu = { nextKayu ->
+                        val s = stateHolder.value
+                        val nextKode = AppHelpers.buildPaletCodeForKayu(nextKayu, 1)
+                        val nextAdmin = if (nextKayu == "Mahoni") "Admin Mahoni" else "Admin Bayur"
+                        stateHolder.value = s.copy(
+                            selectedKayu = nextKayu,
+                            palet = s.palet.copy(kodePalet = nextKode, admin = nextAdmin),
+                            latestAdmin = nextAdmin
+                        )
+                    },
+                    onUpdateHeaderFields = { kode, tgl, admin ->
+                        val s = stateHolder.value
+                        stateHolder.value = s.copy(
+                            palet = s.palet.copy(
+                                kodePalet = kode ?: s.palet.kodePalet,
+                                tglPalet = tgl ?: s.palet.tglPalet,
+                                admin = admin ?: s.palet.admin
+                            )
+                        )
+                    },
+                    onUpdateDefaultHarga = {},
+                    onUpsertItem = { item, index ->
+                        val list = stateHolder.value.items.toMutableList()
+                        if (index == null) list.add(item) else list[index] = item
+                        stateHolder.value = stateHolder.value.copy(items = list)
+                    },
+                    onRemoveItem = {},
+                    onSaveLocal = {},
+                    onSyncOnline = {},
+                    onDeletePalet = {},
+                    onClearMessage = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // Default mode Papan Basah = Bayur, kode palet R1, caption sesuai Bayur
+        composeTestRule.onNodeWithText("Palet Baru : Penerimaan Papan Bayur").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("input_papan_kode_input").assertTextContains("R1")
+        composeTestRule.onNodeWithTag("input_papan_admin_input").assertTextContains("Admin Bayur")
+        composeTestRule.onNodeWithTag("input_papan_scroll_list")
+            .performScrollToNode(hasTestTag("input_papan_add_item_button"))
+        composeTestRule.onNodeWithText("Tambah Papan Bayur").assertIsDisplayed()
+
+        // Ubah ComboBox Kayu -> Mahoni (MH1 & Admin Mahoni)
+        composeTestRule.onNodeWithTag("input_papan_scroll_list")
+            .performScrollToNode(hasTestTag("input_papan_kayu_combobox"))
+        composeTestRule.onNodeWithTag("input_papan_kayu_combobox").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("input_papan_kayu_option_bayur").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("input_papan_kayu_option_tebal").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("input_papan_kayu_option_jati").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("input_papan_kayu_option_oak_ke").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("input_papan_kayu_option_oak_ka").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("input_papan_kayu_option_mahoni").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Palet Baru : Penerimaan Papan Mahoni").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("input_papan_kode_input").assertTextContains("MH1")
+        composeTestRule.onNodeWithTag("input_papan_admin_input").assertTextContains("Admin Mahoni")
+        composeTestRule.onNodeWithTag("input_papan_scroll_list")
+            .performScrollToNode(hasTestTag("input_papan_add_item_button"))
+        composeTestRule.onNodeWithText("Tambah Papan Mahoni").assertIsDisplayed()
+
+        // Buka popup detail -> kode papan otomatis 1MH1 DAN bisa diedit (enable = true)
+        composeTestRule.onNodeWithTag("input_papan_add_item_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Tambah Detail Mahoni").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("galaran_detail_kode_papan_input")
+            .assertIsEnabled()
+            .assertTextContains("1MH1")
+            .performTextReplacement("1MH1-A")
+
+        composeTestRule.onNodeWithTag("galaran_detail_p_input").performScrollTo().performTextInput("200")
+        composeTestRule.onNodeWithTag("galaran_detail_la_input").performScrollTo().performTextInput("20")
+        composeTestRule.onNodeWithTag("galaran_detail_lb_input").performScrollTo().performTextInput("20")
+        composeTestRule.onNodeWithTag("galaran_detail_ta_input").performScrollTo().performTextInput("3")
+        composeTestRule.onNodeWithTag("galaran_detail_tb_input").performScrollTo().performTextInput("3")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("galaran_detail_harga_satuan_preview").performScrollTo().assertTextContains("Rp 3.500.000")
+        composeTestRule.onNodeWithTag("galaran_detail_harga_preview").performScrollTo().assertTextContains("Rp 42.000")
+
+        composeTestRule.onNodeWithTag("galaran_detail_confirm_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(1, stateHolder.value.items.size)
+        val savedItem = stateHolder.value.items.first()
+        assertEquals("Mahoni", savedItem.kayu)
+        assertEquals("1MH1-A", savedItem.kodePapan)
+        assertEquals(200.0, savedItem.tValue, 0.0001)
+        assertEquals(42.0, savedItem.hargaRibuan, 0.0001)
+
+        composeTestRule.onNodeWithTag("input_papan_scroll_list")
+            .performScrollToNode(hasTestTag("input_papan_harga_input"))
+        composeTestRule.onNodeWithTag("input_papan_harga_input")
+            .assertIsNotEnabled()
+            .assertTextContains("42")
+    }
+
+    @Test
     fun papanDao_subTypeFilterRangeAndAuditLock_worksCorrectly() = runBlocking {
         val dao = db.papanDao()
 
@@ -1351,7 +1563,10 @@ class ExampleRobolectricTest {
         )
         var selectedType = PapanSubType.BASAH
         var selectedPeriod = periods.first()
+        var addPaletClicks = 0
+        var openedEditId = 0L
         var savedCalled = false
+        var deletedId = 0L
 
         composeTestRule.setContent {
             KayuKaranganyarTheme {
@@ -1375,8 +1590,10 @@ class ExampleRobolectricTest {
                     onSelectPeriod = { selectedPeriod = it },
                     onRefresh = {},
                     onSyncAllReady = {},
+                    onAddPalet = { addPaletClicks++ },
+                    onOpenPaletForm = { openedEditId = it },
                     onSavePalet = { _, _, _ -> savedCalled = true },
-                    onDeletePalet = {},
+                    onDeletePalet = { deletedId = it },
                     onHomeClick = {},
                     onLogoutClick = {}
                 )
@@ -1386,14 +1603,30 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("DAFTAR PAPAN BASAH BULAN NOVEMBER 2026").assertIsDisplayed()
         composeTestRule.onNodeWithTag("has_papan_grid").assertIsDisplayed()
+        // Tampilan awal hanya summary (baris kode papan detail belum tampil sebelum diklik)
+        composeTestRule.onNodeWithTag("has_papan_grid")
+            .performScrollToNode(hasTestTag("papan_palet_card_1"))
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("PP2611-011").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Bayur: 1× 200×20×2.5").assertIsDisplayed()
 
         // Filter 1: Tipe Papan (Papan Basah, Papan Kering, Papan Siap Pakai)
         composeTestRule.onNodeWithTag("papan_filter_kering").performClick()
         assertEquals(PapanSubType.KERING, selectedType)
+        // Tombol + Penerimaan disamakan untuk tab Papan Kering
+        composeTestRule.onNodeWithTag("papan_add_button").performClick()
+        assertEquals(1, addPaletClicks)
+
         composeTestRule.onNodeWithTag("papan_filter_siap_pakai").performClick()
         assertEquals(PapanSubType.SIAP_PAKAI, selectedType)
+        // Tombol + Penerimaan disamakan untuk tab Papan Siap Pakai
+        composeTestRule.onNodeWithTag("papan_add_button").performClick()
+        assertEquals(2, addPaletClicks)
+
         composeTestRule.onNodeWithTag("papan_filter_basah").performClick()
         assertEquals(PapanSubType.BASAH, selectedType)
+        composeTestRule.onNodeWithTag("papan_add_button").performClick()
+        assertEquals(3, addPaletClicks)
 
         // Filter 2: Bulan (ComboBox SepekanPeriodComboBox)
         composeTestRule.onNodeWithTag("period_combobox").performClick()
@@ -1402,26 +1635,32 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         assertEquals("Desember 2026", selectedPeriod.wulan)
 
-        // Tap palet terkunci -> buka dialog detail rapat lalu tutup
+        // Tap palet terkunci -> buka PapanPaletDetailDialog dengan tombol Print, Edit, Hapus
         composeTestRule.onNodeWithTag("has_papan_grid")
             .performScrollToNode(hasTestTag("papan_palet_card_1"))
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("papan_palet_card_1").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("papan_detail_table").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("papan_form_close_button").assertIsDisplayed().performClick()
-        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("papan_palet_detail_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("papan_detail_dialog_table").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("PP2611-011").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("papan_detail_print_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("papan_detail_edit_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("papan_detail_delete_button").performScrollTo().assertIsDisplayed()
 
-        // Tap +Penerimaan -> tambah item papan pada tabel rapat dan simpan draf lokal
-        composeTestRule.onNodeWithTag("papan_add_button").performClick()
+        // Tap Hapus pada dokumen terkunci -> muncul peringatan tidak bisa dihapus (seperti Galaran)
+        composeTestRule.onNodeWithTag("papan_detail_delete_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("papan_detail_table").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("papan_form_add_item_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("papan_locked_delete_warning_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("papan_locked_delete_warning_ok_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("papan_form_save_button").performClick()
-        composeTestRule.waitForIdle()
+        assertEquals(0L, deletedId)
 
-        assertTrue(savedCalled)
+        // Tap Edit -> memanggil onOpenPaletForm dengan localId palet
+        composeTestRule.onNodeWithTag("papan_detail_edit_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1L, openedEditId)
+        assertEquals(false, savedCalled)
     }
 
     @Test

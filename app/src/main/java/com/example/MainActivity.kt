@@ -44,6 +44,7 @@ import com.example.ui.screens.PenjualanListScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TeliFormScreen
 import com.example.ui.theme.KayuKaranganyarTheme
+import com.example.ui.viewmodel.InputPapanMode
 import com.example.ui.viewmodel.MainAppViewModel
 import android.net.Uri
 
@@ -58,14 +59,17 @@ object AppRoutes {
     const val ROUTE_PAPAN_LIST = "papan_list"
     const val ROUTE_OVEN_LIST = "oven_list"
     const val ROUTE_GALARAN_LIST = "galaran_list"
-    const val ROUTE_INPUT_PAPAN = "input_papan/{paletId}"
+    const val ROUTE_INPUT_PAPAN = "input_papan/{paletId}/{mode}"
     const val ROUTE_TELI_FORM = "teli_form/{notaId}/{kayu}"
     const val ROUTE_PENJUALAN = "penjualan/{jenis}/{title}"
     const val ROUTE_JUAL_FORM = "jual_form/{penjualanId}"
     const val ROUTE_AI_CHAT = "ai_chat"
     const val ROUTE_AI_IMAGE = "ai_image"
 
-    fun inputPapanRoute(paletId: Long = 0L): String = "input_papan/$paletId"
+    fun inputPapanRoute(
+        paletId: Long = 0L,
+        mode: InputPapanMode = InputPapanMode.GALARAN
+    ): String = "input_papan/$paletId/${mode.key}"
     fun teliFormRoute(notaId: Long, kayu: String): String = "teli_form/$notaId/${Uri.encode(kayu)}"
     fun jualFormRoute(penjualanId: Long = 0L): String = "jual_form/$penjualanId"
     fun penerimaanRoute(
@@ -339,11 +343,22 @@ class MainActivity : ComponentActivity() {
                                     periods = periods,
                                     selectedPeriod = selectedPeriod,
                                     paletsWithItems = papanWithItems,
+                                    companyAddress = config.alamatPerusahaan,
                                     isRefreshing = isRefreshingPapan,
                                     onSelectPapanType = mainVm::selectPapanType,
                                     onSelectPeriod = mainVm::selectPeriodForPapan,
                                     onRefresh = mainVm::refreshPapanList,
                                     onSyncAllReady = mainVm::syncAllReadyPapan,
+                                    onAddPalet = {
+                                        navController.navigate(
+                                            AppRoutes.inputPapanRoute(0L, InputPapanMode.PAPAN_BASAH)
+                                        )
+                                    },
+                                    onOpenPaletForm = { localId ->
+                                        navController.navigate(
+                                            AppRoutes.inputPapanRoute(localId, InputPapanMode.PAPAN_BASAH)
+                                        )
+                                    },
                                     onSavePalet = mainVm::savePapanPalet,
                                     onDeletePalet = mainVm::deletePapanPalet,
                                     onHomeClick = navigateHome,
@@ -393,10 +408,14 @@ class MainActivity : ComponentActivity() {
                                     onRefresh = mainVm::refreshGalaranList,
                                     onSyncAllReady = mainVm::syncAllReadyGalaran,
                                     onAddPalet = {
-                                        navController.navigate(AppRoutes.inputPapanRoute(0L))
+                                        navController.navigate(
+                                            AppRoutes.inputPapanRoute(0L, InputPapanMode.GALARAN)
+                                        )
                                     },
                                     onOpenPaletForm = { localId ->
-                                        navController.navigate(AppRoutes.inputPapanRoute(localId))
+                                        navController.navigate(
+                                            AppRoutes.inputPapanRoute(localId, InputPapanMode.GALARAN)
+                                        )
                                     },
                                     onDeletePalet = mainVm::deleteGalaranPalet,
                                     onHomeClick = navigateHome,
@@ -407,12 +426,15 @@ class MainActivity : ComponentActivity() {
                             composable(
                                 route = AppRoutes.ROUTE_INPUT_PAPAN,
                                 arguments = listOf(
-                                    navArgument("paletId") { type = NavType.LongType }
+                                    navArgument("paletId") { type = NavType.LongType },
+                                    navArgument("mode") { type = NavType.StringType }
                                 )
                             ) { backStack ->
                                 val paletId = backStack.arguments?.getLong("paletId") ?: 0L
+                                val mode = InputPapanMode.fromKey(backStack.arguments?.getString("mode"))
                                 InputPapanScreen(
                                     paletLocalId = paletId,
+                                    mode = mode,
                                     session = session,
                                     config = config,
                                     connectionState = connectionState,
