@@ -145,6 +145,7 @@ fun DashboardScreen(
     onOpenPapanList: () -> Unit = {},
     onOpenOvenList: () -> Unit = {},
     onOpenGalaranList: () -> Unit = {},
+    onOpenRebusan: () -> Unit = {},
     onOpenPenjualan: (String, String) -> Unit = { _, _ -> },
     onOpenSettings: () -> Unit,
     onOpenAiChat: () -> Unit,
@@ -231,12 +232,12 @@ fun DashboardScreen(
         DashboardMenuItem(
             id = "rebusan",
             title = "Aktivitas Rebusan",
-            subtitle = "Departemen Rebusan Kayu/Papan",
+            subtitle = "Planning & Input Harian Sawmill",
             icon = Icons.Rounded.LocalFireDepartment,
             accentColor = ext.systemRed,
             enabled = canRebusan,
             testTag = "btn_rebusan",
-            onClick = { onOpenPenerimaan("REBUSAN", "Aktivitas Rebusan") }
+            onClick = onOpenRebusan
         ),
         DashboardMenuItem(
             id = "jual_kayu",

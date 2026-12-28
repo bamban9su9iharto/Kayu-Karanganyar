@@ -41,6 +41,7 @@ import com.example.ui.screens.PENERIMAAN_JENIS_KAYU_LOG
 import com.example.ui.screens.PapanListScreen
 import com.example.ui.screens.PenerimaanListScreen
 import com.example.ui.screens.PenjualanListScreen
+import com.example.ui.screens.RebusanScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TeliFormScreen
 import com.example.ui.theme.KayuKaranganyarTheme
@@ -59,6 +60,7 @@ object AppRoutes {
     const val ROUTE_PAPAN_LIST = "papan_list"
     const val ROUTE_OVEN_LIST = "oven_list"
     const val ROUTE_GALARAN_LIST = "galaran_list"
+    const val ROUTE_REBUSAN = "rebusan"
     const val ROUTE_INPUT_PAPAN = "input_papan/{paletId}/{mode}"
     const val ROUTE_TELI_FORM = "teli_form/{notaId}/{kayu}"
     const val ROUTE_PENJUALAN = "penjualan/{jenis}/{title}"
@@ -195,6 +197,9 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onOpenGalaranList = {
                                         navController.navigate(AppRoutes.ROUTE_GALARAN_LIST)
+                                    },
+                                    onOpenRebusan = {
+                                        navController.navigate(AppRoutes.ROUTE_REBUSAN)
                                     },
                                     onOpenPenjualan = { jenis, title ->
                                         navController.navigate(AppRoutes.penjualanRoute(jenis, title))
@@ -418,6 +423,16 @@ class MainActivity : ComponentActivity() {
                                         )
                                     },
                                     onDeletePalet = mainVm::deleteGalaranPalet,
+                                    onHomeClick = navigateHome,
+                                    onLogoutClick = handleLogout
+                                )
+                            }
+
+                            composable(AppRoutes.ROUTE_REBUSAN) {
+                                RebusanScreen(
+                                    session = session,
+                                    connectionState = connectionState,
+                                    initialPeriod = selectedPeriod,
                                     onHomeClick = navigateHome,
                                     onLogoutClick = handleLogout
                                 )

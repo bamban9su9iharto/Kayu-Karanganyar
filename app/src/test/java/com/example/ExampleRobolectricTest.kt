@@ -5524,6 +5524,245 @@ class ExampleRobolectricTest {
             )
         }
     }
+
+    @Test
+    fun `rebusan mappers normalize dates and filter by selected period`() {
+        val planningDecDone = com.example.ui.viewmodel.mapRebusPlanningRow(
+            mapOf(
+                "id" to "10",
+                "stt" to "1",
+                "nama_tugas" to "Sawmill",
+                "catatan" to "Prioritas pagi",
+                "waktu_mulai" to "12:57:26",
+                "waktu_selesai" to "10:17:52",
+                "tgl" to "2026-12-21",
+                "foto_1" to "foto_a.jpg",
+                "foto_2" to ""
+            )
+        )
+        val planningDecPending = com.example.ui.viewmodel.mapRebusPlanningRow(
+            mapOf(
+                "id" to "12",
+                "st" to "1",
+                "stt" to "0",
+                "nama_tugas" to "Ripsaw",
+                "tgl" to "2026-12-22",
+                "waktu_mulai" to "08:00:00",
+                "waktu_selesai" to "09:00:00"
+            )
+        )
+        val planningNov = com.example.ui.viewmodel.mapRebusPlanningRow(
+            mapOf(
+                "id" to "11",
+                "stt" to "0",
+                "nama_tugas" to "Langsir log",
+                "tgl" to "2026-11-15",
+                "waktu_mulai" to "08:00:00",
+                "waktu_selesai" to "09:00:00"
+            )
+        )
+        assertEquals("2026-12-21", planningDecDone.tanggal)
+        assertEquals("21/12/2026", planningDecDone.tanggalDisplay)
+        assertTrue(planningDecDone.statusDone)
+        assertEquals(1, planningDecDone.stt)
+        assertEquals("12.57.26", planningDecDone.waktuMulai)
+        assertEquals("ADA", planningDecDone.adaFotoDisplay)
+        // stt=0 must override st=1
+        assertFalse(planningDecPending.statusDone)
+        assertEquals(0, planningDecPending.stt)
+        assertFalse(planningNov.statusDone)
+
+        val harianJan = com.example.ui.viewmodel.mapRebusanHarianRow(
+            mapOf(
+                "id" to "20",
+                "ada_foto" to "FOTO",
+                "jenis_pekerjaan" to "Rebus Balok",
+                "waktu_mulai" to "21/1/2026 15.50.00",
+                "waktu_selesai" to "21/1/2026 18.00.00",
+                "orang" to "3",
+                "keterangan" to "Oven 2"
+            )
+        )
+        val harianDec = com.example.ui.viewmodel.mapRebusanHarianRow(
+            mapOf(
+                "id" to "21",
+                "ada_foto" to "TIDAK ADA",
+                "jenis_pekerjaan" to "Bongkar Rebusan",
+                "waktu_mulai" to "2026-12-21 07:30:00",
+                "waktu_selesai" to "2026-12-21 10:00:00",
+                "orang" to "4",
+                "keterangan" to "Selesai"
+            )
+        )
+        assertEquals("2026-01-21", harianJan.tanggal)
+        assertEquals("21/01/2026", harianJan.tanggalDisplay)
+        assertEquals("21/01/2026 15.50.00", harianJan.waktuMulai)
+        assertEquals("3", harianJan.orang)
+
+        val decPeriod = SepekanPeriodEntity(
+            wulan = "Desember 2026",
+            tglAwal = "2026-12-01",
+            tglAkhir = "2026-12-31",
+            sortOrder = 0
+        )
+        val stateBelum = com.example.ui.viewmodel.RebusanUiState(
+            selectedPlanningTab = com.example.ui.viewmodel.PlanningChecklistTab.BELUM_CHECKLIST,
+            periods = listOf(decPeriod),
+            selectedPeriod = decPeriod,
+            planningRows = listOf(planningDecDone, planningDecPending, planningNov),
+            harianRows = listOf(harianJan, harianDec)
+        )
+        assertEquals(1, stateBelum.belumChecklistCount)
+        assertEquals(1, stateBelum.checklistCount)
+        assertEquals(listOf(planningDecPending), stateBelum.filteredPlanningRows)
+        assertEquals(listOf(harianDec), stateBelum.filteredHarianRows)
+
+        val stateChecklist = stateBelum.copy(
+            selectedPlanningTab = com.example.ui.viewmodel.PlanningChecklistTab.CHECKLIST
+        )
+        assertEquals(listOf(planningDecDone), stateChecklist.filteredPlanningRows)
+
+        val searched = stateChecklist.copy(searchQuery = "tidak ada")
+        assertTrue(searched.filteredPlanningRows.isEmpty())
+        assertEquals(listOf(harianDec), searched.filteredHarianRows)
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp-xhdpi")
+    fun `rebusan screen displays two tabs required columns and add dialog`() {
+        val period = SepekanPeriodEntity(
+            wulan = "Desember 2026",
+            tglAwal = "2026-12-01",
+            tglAkhir = "2026-12-31",
+            sortOrder = 0
+        )
+        val planningPending = com.example.ui.viewmodel.RebusPlanningRow(
+            id = 1L,
+            tanggal = "2026-12-22",
+            tanggalDisplay = "22/12/2026",
+            statusDone = false,
+            stt = 0,
+            namaTugas = "Ripsaw",
+            catatan = "Menunggu",
+            waktuMulai = "08.00.00",
+            waktuSelesai = ""
+        )
+        val planningDone = com.example.ui.viewmodel.RebusPlanningRow(
+            id = 2L,
+            tanggal = "2026-12-21",
+            tanggalDisplay = "21/12/2026",
+            statusDone = true,
+            stt = 1,
+            namaTugas = "Sawmill",
+            catatan = "Shift pagi",
+            waktuMulai = "10.18.46",
+            waktuSelesai = "10.17.31",
+            adaFoto = "ADA"
+        )
+        val harianRow = com.example.ui.viewmodel.RebusanHarianRow(
+            id = 3L,
+            tanggal = "2026-12-21",
+            tanggalDisplay = "21/12/2026",
+            adaFoto = "FOTO",
+            jenisPekerjaan = "Rebus Papan",
+            waktuMulai = "21/12/2026 08.00.00",
+            waktuSelesai = "21/12/2026 11.00.00",
+            orang = "2",
+            keterangan = "Normal"
+        )
+        val session = ActiveUserSession(isLoggedIn = true, userName = "Tester")
+        var uiState by mutableStateOf(
+            com.example.ui.viewmodel.RebusanUiState(
+                selectedTab = com.example.ui.viewmodel.RebusanTab.PLANNING_SAWMILL,
+                selectedPlanningTab = com.example.ui.viewmodel.PlanningChecklistTab.BELUM_CHECKLIST,
+                periods = listOf(period),
+                selectedPeriod = period,
+                planningRows = listOf(planningPending, planningDone),
+                harianRows = listOf(harianRow)
+            )
+        )
+
+        composeTestRule.setContent {
+            KayuKaranganyarTheme {
+                com.example.ui.screens.RebusanContent(
+                    uiState = uiState,
+                    session = session,
+                    connectionState = DatabaseHelpers.ConnectionProbeResult(
+                        routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                        detailMessage = "Terhubung"
+                    ),
+                    onSelectTab = { uiState = uiState.copy(selectedTab = it) },
+                    onSelectPlanningTab = { uiState = uiState.copy(selectedPlanningTab = it) },
+                    onSelectPeriod = { uiState = uiState.copy(selectedPeriod = it) },
+                    onSearchQueryChange = { uiState = uiState.copy(searchQuery = it) },
+                    onRefresh = {},
+                    onSavePlanning = {},
+                    onTogglePlanningStatus = {},
+                    onDeletePlanning = {},
+                    onSaveHarian = {},
+                    onDeleteHarian = {},
+                    onDismissMessage = {},
+                    onHomeClick = {},
+                    onLogoutClick = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Verify top 2 tabs share equal width
+        val topLeftBounds = composeTestRule.onNodeWithTag("rebusan_tab_planning").getUnclippedBoundsInRoot()
+        val topRightBounds = composeTestRule.onNodeWithTag("rebusan_tab_harian").getUnclippedBoundsInRoot()
+        assertEquals(
+            (topLeftBounds.right - topLeftBounds.left).value,
+            (topRightBounds.right - topRightBounds.left).value,
+            1.5f
+        )
+
+        // Verify bottom 2 tabs on Planning Sawmill share equal width
+        val bottomLeftBounds = composeTestRule.onNodeWithTag("rebusan_planning_tab_belum").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val bottomRightBounds = composeTestRule.onNodeWithTag("rebusan_planning_tab_checklist").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertEquals(
+            (bottomLeftBounds.right - bottomLeftBounds.left).value,
+            (bottomRightBounds.right - bottomRightBounds.left).value,
+            1.5f
+        )
+
+        // Belum Checklist (stt = 0) is active by default
+        composeTestRule.onNodeWithTag("rebusan_planning_grid").assertIsDisplayed()
+        listOf("ST", "NAMA TUGAS", "CATATAN", "WAKTU MULAI", "WAKTU SELESAI", "FOTO 1", "FOTO 2", "ADA FOTO")
+            .forEach { header ->
+                composeTestRule.onNodeWithText(header, useUnmergedTree = true).assertExists()
+            }
+        composeTestRule.onNodeWithText("Ripsaw", useUnmergedTree = true).assertExists()
+        composeTestRule.onNodeWithText("Sawmill", useUnmergedTree = true).assertDoesNotExist()
+
+        // Switch bottom tab to Checklist (stt = 1)
+        composeTestRule.onNodeWithTag("rebusan_planning_tab_checklist").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Sawmill", useUnmergedTree = true).assertExists()
+        composeTestRule.onNodeWithText("Ripsaw", useUnmergedTree = true).assertDoesNotExist()
+
+        // Open + Tambah dialog on Planning tab
+        composeTestRule.onNodeWithTag("rebusan_add_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("rebusan_planning_form_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Batal").performClick()
+        composeTestRule.waitForIdle()
+
+        // Switch to Input Harian Sawmill tab & verify bottom Planning tabs are hidden
+        composeTestRule.onNodeWithTag("rebusan_tab_harian").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("rebusan_planning_bottom_tabs").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("rebusan_harian_grid").assertIsDisplayed()
+        listOf("ADA FOTO", "JENIS PEKERJAAN", "WAKTU MULAI", "WAKTU SELESAI", "ORANG", "KETERANGAN", "FOTO 1", "FOTO 2")
+            .forEach { header ->
+                composeTestRule.onNodeWithText(header, useUnmergedTree = true).assertExists()
+            }
+        composeTestRule.onNodeWithText("Rebus Papan", useUnmergedTree = true).assertExists()
+
+        // Open + Tambah dialog on Input Harian tab
+        composeTestRule.onNodeWithTag("rebusan_add_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("rebusan_harian_form_dialog").assertIsDisplayed()
+    }
 }
-
-
