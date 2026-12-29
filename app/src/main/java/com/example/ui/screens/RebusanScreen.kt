@@ -96,6 +96,7 @@ import com.example.ui.viewmodel.RebusanHarianRow
 import com.example.ui.viewmodel.RebusanTab
 import com.example.ui.viewmodel.RebusanUiState
 import com.example.ui.viewmodel.RebusanViewModel
+import com.example.ui.viewmodel.formatDurationSeconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -465,12 +466,12 @@ fun RebusanContent(
                         val summaryLine = if (uiState.selectedTab == RebusanTab.PLANNING_SAWMILL) {
                             val belumCount = uiState.belumChecklistCount
                             val doneCount = uiState.checklistCount
-                            val photoCount = planningList.count { it.hasFoto }
-                            "${uiState.selectedPlanningTab.label}: ${planningList.size} Tugas • Belum $belumCount • Selesai $doneCount • $photoCount Foto"
+                            val totalDurasiText = formatDurationSeconds(uiState.totalPlanningDurasiDetik)
+                            "${uiState.selectedPlanningTab.label}: ${planningList.size} Tugas • Belum $belumCount • Selesai $doneCount • Durasi $totalDurasiText"
                         } else {
                             val totalOrang = harianList.sumOf { it.orang.toIntOrNull() ?: 0 }
-                            val photoCount = harianList.count { it.hasFoto }
-                            "${harianList.size} Aktivitas • $totalOrang Orang • $photoCount Ada Foto"
+                            val totalCbmText = AppHelpers.formatDecimalId(uiState.totalHarianCbm, 2)
+                            "${harianList.size} Aktivitas • $totalOrang Orang • Total CBM $totalCbmText"
                         }
                         Text(
                             text = summaryLine,
@@ -700,7 +701,6 @@ private fun RebusanPlanningGrid(
     val grouped = remember(rows) {
         rows.groupBy { it.tanggalDisplay.ifBlank { "Tanpa Tanggal" } }
     }
-    val hScroll = rememberScrollState()
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -711,112 +711,196 @@ private fun RebusanPlanningGrid(
             .testTag("rebusan_planning_grid")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Box(
+            // Header kolom ringkas pas di layar:
+            // Cek | Tugas | Catatan | Durasi | Foto
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .horizontalScroll(hScroll)
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Header kolom sesuai gambar 1:
-                    // ST | NAMA TUGAS | CATATAN | WAKTU MULAI | WAKTU SELESAI | FOTO 1 | FOTO 2 | ADA FOTO
-                    Row(
-                        modifier = Modifier
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        GridHeaderCell("ST", 48.dp, TextAlign.Center)
-                        GridHeaderCell("NAMA TUGAS", 190.dp)
-                        GridHeaderCell("CATATAN", 160.dp)
-                        GridHeaderCell("WAKTU MULAI", 104.dp, TextAlign.Center)
-                        GridHeaderCell("WAKTU SELESAI", 108.dp, TextAlign.Center)
-                        GridHeaderCell("FOTO 1", 68.dp, TextAlign.Center)
-                        GridHeaderCell("FOTO 2", 68.dp, TextAlign.Center)
-                        GridHeaderCell("ADA FOTO", 88.dp, TextAlign.Center)
-                    }
-                    HorizontalDivider(color = ext.hairlineDivider)
+                Text(
+                    text = "Cek",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    modifier = Modifier.width(48.dp)
+                )
+                Text(
+                    text = "Tugas",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .padding(horizontal = 4.dp)
+                )
+                Text(
+                    text = "Catatan",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1.05f)
+                        .padding(horizontal = 4.dp)
+                )
+                Text(
+                    text = "Durasi",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .width(64.dp)
+                        .padding(horizontal = 2.dp)
+                )
+                Text(
+                    text = "Foto",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    modifier = Modifier.width(40.dp)
+                )
+            }
+            HorizontalDivider(color = ext.hairlineDivider)
 
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        grouped.forEach { (dateLabel, groupRows) ->
-                            item(key = "plan_date_$dateLabel") {
-                                Row(
-                                    modifier = Modifier
-                                        .width(850.dp)
-                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f))
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = dateLabel,
-                                        style = TabularNumberStyle.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = MaterialTheme.typography.labelMedium.fontSize
-                                        ),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        text = "${groupRows.size} Tugas",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ext.textSecondary
-                                    )
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                grouped.forEach { (dateLabel, groupRows) ->
+                    item(key = "plan_date_$dateLabel") {
+                        val groupDurasi = formatDurationSeconds(
+                            groupRows.sumOf { (it.durasiDetik ?: 0L).coerceAtLeast(0L) }
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = dateLabel,
+                                style = TabularNumberStyle.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = MaterialTheme.typography.labelMedium.fontSize
+                                ),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "${groupRows.size} Tugas • Durasi $groupDurasi",
+                                style = TabularNumberStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize
+                                ),
+                                color = ext.textSecondary
+                            )
+                        }
+                        HorizontalDivider(color = ext.hairlineDivider.copy(alpha = 0.6f))
+                    }
+                    itemsIndexed(
+                        items = groupRows,
+                        key = { idx, item -> "plan_${item.id}_${item.namaTugas}_$idx" }
+                    ) { idx, row ->
+                        val bg = if (idx % 2 == 1) {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .background(bg)
+                                .clickable { onRowClick(row) }
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier.width(48.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                IconButton(onClick = { onToggleStatus(row) }) {
+                                    if (selectedPlanningTab == PlanningChecklistTab.CHECKLIST && row.statusDone) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Selesai",
+                                            tint = ext.systemGreen,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "-",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = ext.textSecondary,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
                                 }
-                                HorizontalDivider(color = ext.hairlineDivider.copy(alpha = 0.6f))
                             }
-                            itemsIndexed(
-                                items = groupRows,
-                                key = { idx, item -> "plan_${item.id}_${item.namaTugas}_$idx" }
-                            ) { idx, row ->
-                                val bg = if (idx % 2 == 1) {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f)
+                            Text(
+                                text = row.namaTugas.ifBlank { "-" },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .padding(horizontal = 4.dp)
+                            )
+                            Text(
+                                text = row.catatan.ifBlank { "-" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (row.catatan.isBlank()) ext.textSecondary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1.05f)
+                                    .padding(horizontal = 4.dp)
+                            )
+                            Text(
+                                text = row.durasiDisplay,
+                                style = TabularNumberStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize
+                                ),
+                                color = if (row.durasiDisplay == "-") ext.textSecondary else MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .width(64.dp)
+                                    .padding(horizontal = 2.dp)
+                            )
+                            Box(
+                                modifier = Modifier.width(40.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (row.hasFoto) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Ada foto",
+                                        tint = ext.systemGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 } else {
-                                    MaterialTheme.colorScheme.surface
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .width(850.dp)
-                                        .heightIn(min = 48.dp)
-                                        .background(bg)
-                                        .clickable { onRowClick(row) }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier.width(48.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        IconButton(onClick = { onToggleStatus(row) }) {
-                                            Icon(
-                                                imageVector = if (row.statusDone) {
-                                                    Icons.Rounded.Check
-                                                } else {
-                                                    Icons.Rounded.RadioButtonUnchecked
-                                                },
-                                                contentDescription = if (row.statusDone) "Selesai" else "Belum selesai",
-                                                tint = if (row.statusDone) ext.systemGreen else ext.textSecondary,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
-                                    GridTextCell(row.namaTugas.ifBlank { "-" }, 190.dp, bold = true)
-                                    GridTextCell(row.catatan.ifBlank { "-" }, 160.dp, secondary = row.catatan.isBlank())
-                                    GridTextCell(row.waktuMulai.ifBlank { "-" }, 104.dp, TextAlign.Center, tabular = true)
-                                    GridTextCell(row.waktuSelesai.ifBlank { "-" }, 108.dp, TextAlign.Center, tabular = true)
-                                    Box(modifier = Modifier.width(68.dp), contentAlignment = Alignment.Center) {
-                                        RebusanPhotoThumb(row.foto1, size = 34.dp)
-                                    }
-                                    Box(modifier = Modifier.width(68.dp), contentAlignment = Alignment.Center) {
-                                        RebusanPhotoThumb(row.foto2, size = 34.dp)
-                                    }
-                                    GridTextCell(
-                                        text = row.adaFotoDisplay.ifBlank { "-" },
-                                        width = 88.dp,
-                                        align = TextAlign.Center,
-                                        secondary = row.adaFotoDisplay.isBlank()
+                                    Text(
+                                        text = "-",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ext.textSecondary,
+                                        textAlign = TextAlign.Center
                                     )
                                 }
-                                HorizontalDivider(color = ext.hairlineDivider.copy(alpha = 0.5f))
                             }
                         }
+                        HorizontalDivider(color = ext.hairlineDivider.copy(alpha = 0.5f))
                     }
                 }
             }
@@ -844,7 +928,6 @@ private fun RebusanHarianGrid(
     val grouped = remember(rows) {
         rows.groupBy { it.tanggalDisplay.ifBlank { "Tanpa Tanggal" } }
     }
-    val hScroll = rememberScrollState()
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -855,112 +938,209 @@ private fun RebusanHarianGrid(
             .testTag("rebusan_harian_grid")
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Box(
+            // Header kolom ringkas pas di layar:
+            // Foto | Tugas | Keterangan | CBM | Orang | Durasi
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .horizontalScroll(hScroll)
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Header kolom sesuai gambar 2:
-                    // ADA FOTO | JENIS PEKERJAAN | WAKTU MULAI | WAKTU SELESAI | ORANG | KETERANGAN | FOTO 1 | FOTO 2
-                    Row(
-                        modifier = Modifier
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        GridHeaderCell("ADA FOTO", 120.dp)
-                        GridHeaderCell("JENIS PEKERJAAN", 150.dp)
-                        GridHeaderCell("WAKTU MULAI", 146.dp, TextAlign.Center)
-                        GridHeaderCell("WAKTU SELESAI", 146.dp, TextAlign.Center)
-                        GridHeaderCell("ORANG", 62.dp, TextAlign.Center)
-                        GridHeaderCell("KETERANGAN", 180.dp)
-                        GridHeaderCell("FOTO 1", 68.dp, TextAlign.Center)
-                        GridHeaderCell("FOTO 2", 68.dp, TextAlign.Center)
-                    }
-                    HorizontalDivider(color = ext.hairlineDivider)
+                Text(
+                    text = "Foto",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    modifier = Modifier.width(36.dp)
+                )
+                Text(
+                    text = "Tugas",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .padding(horizontal = 4.dp)
+                )
+                Text(
+                    text = "Keterangan",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .padding(horizontal = 4.dp)
+                )
+                Text(
+                    text = "CBM",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .width(48.dp)
+                        .padding(horizontal = 2.dp)
+                )
+                Text(
+                    text = "Orang",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .width(42.dp)
+                        .padding(horizontal = 2.dp)
+                )
+                Text(
+                    text = "Durasi",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .width(62.dp)
+                        .padding(horizontal = 2.dp)
+                )
+            }
+            HorizontalDivider(color = ext.hairlineDivider)
 
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
-                        grouped.forEach { (dateLabel, groupRows) ->
-                            item(key = "harian_date_$dateLabel") {
-                                Row(
-                                    modifier = Modifier
-                                        .width(956.dp)
-                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f))
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = dateLabel,
-                                        style = TabularNumberStyle.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = MaterialTheme.typography.labelMedium.fontSize
-                                        ),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        text = "${groupRows.size} Aktivitas",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ext.textSecondary
-                                    )
-                                }
-                                HorizontalDivider(color = ext.hairlineDivider.copy(alpha = 0.6f))
-                            }
-                            itemsIndexed(
-                                items = groupRows,
-                                key = { idx, item -> "harian_${item.id}_${item.jenisPekerjaan}_$idx" }
-                            ) { idx, row ->
-                                val bg = if (idx % 2 == 1) {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .width(956.dp)
-                                        .heightIn(min = 48.dp)
-                                        .background(bg)
-                                        .clickable { onRowClick(row) }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(modifier = Modifier.width(120.dp)) {
-                                        val label = row.adaFotoDisplay.ifBlank { "-" }
-                                        val isFoto = label.equals("FOTO", ignoreCase = true)
-                                        Surface(
-                                            color = if (isFoto) {
-                                                ext.systemTeal.copy(alpha = 0.16f)
-                                            } else {
-                                                MaterialTheme.colorScheme.surfaceVariant
-                                            },
-                                            shape = RoundedCornerShape(6.dp)
-                                        ) {
-                                            Text(
-                                                text = label,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (isFoto) ext.systemTeal else ext.textSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                            )
-                                        }
-                                    }
-                                    GridTextCell(row.jenisPekerjaan.ifBlank { "-" }, 150.dp, bold = true)
-                                    GridTextCell(row.waktuMulai.ifBlank { "-" }, 146.dp, TextAlign.Center, tabular = true)
-                                    GridTextCell(row.waktuSelesai.ifBlank { "-" }, 146.dp, TextAlign.Center, tabular = true)
-                                    GridTextCell(row.orang.ifBlank { "-" }, 62.dp, TextAlign.Center, tabular = true)
-                                    GridTextCell(row.keterangan.ifBlank { "-" }, 180.dp, secondary = row.keterangan.isBlank())
-                                    Box(modifier = Modifier.width(68.dp), contentAlignment = Alignment.Center) {
-                                        RebusanPhotoThumb(row.foto1, size = 34.dp)
-                                    }
-                                    Box(modifier = Modifier.width(68.dp), contentAlignment = Alignment.Center) {
-                                        RebusanPhotoThumb(row.foto2, size = 34.dp)
-                                    }
-                                }
-                                HorizontalDivider(color = ext.hairlineDivider.copy(alpha = 0.5f))
-                            }
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                grouped.forEach { (dateLabel, groupRows) ->
+                    item(key = "harian_date_$dateLabel") {
+                        val groupCbm = AppHelpers.formatDecimalId(groupRows.sumOf { it.cbm }, 2)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = dateLabel,
+                                style = TabularNumberStyle.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = MaterialTheme.typography.labelMedium.fontSize
+                                ),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "${groupRows.size} Aktivitas • CBM $groupCbm",
+                                style = TabularNumberStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize
+                                ),
+                                color = ext.textSecondary
+                            )
                         }
+                        HorizontalDivider(color = ext.hairlineDivider.copy(alpha = 0.6f))
+                    }
+                    itemsIndexed(
+                        items = groupRows,
+                        key = { idx, item -> "harian_${item.id}_${item.jenisPekerjaan}_$idx" }
+                    ) { idx, row ->
+                        val bg = if (idx % 2 == 1) {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .background(bg)
+                                .clickable { onRowClick(row) }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier.width(36.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (row.hasFoto) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Ada foto",
+                                        tint = ext.systemGreen,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        text = "-",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = ext.textSecondary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                            Text(
+                                text = row.jenisPekerjaan.ifBlank { "-" },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1.25f)
+                                    .padding(horizontal = 4.dp)
+                            )
+                            Text(
+                                text = row.keterangan.ifBlank { "-" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (row.keterangan.isBlank()) ext.textSecondary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1.1f)
+                                    .padding(horizontal = 4.dp)
+                            )
+                            Text(
+                                text = row.cbmDisplay,
+                                style = TabularNumberStyle.copy(
+                                    fontSize = MaterialTheme.typography.bodySmall.fontSize
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .width(48.dp)
+                                    .padding(horizontal = 2.dp)
+                            )
+                            Text(
+                                text = row.orang.ifBlank { "-" },
+                                style = TabularNumberStyle.copy(
+                                    fontSize = MaterialTheme.typography.bodySmall.fontSize
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .width(42.dp)
+                                    .padding(horizontal = 2.dp)
+                            )
+                            Text(
+                                text = row.durasiDisplay,
+                                style = TabularNumberStyle.copy(
+                                    fontSize = MaterialTheme.typography.labelSmall.fontSize
+                                ),
+                                color = if (row.durasiDisplay == "-") ext.textSecondary else MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .width(62.dp)
+                                    .padding(horizontal = 2.dp)
+                            )
+                        }
+                        HorizontalDivider(color = ext.hairlineDivider.copy(alpha = 0.5f))
                     }
                 }
             }
@@ -1165,11 +1345,12 @@ private fun PlanningDetailDialog(
             ) {
                 DetailField("Status", if (row.statusDone) "Selesai" else "Belum Selesai")
                 DetailField("Tanggal", row.tanggalDisplay.ifBlank { "-" })
-                DetailField("Nama Tugas", row.namaTugas.ifBlank { "-" })
+                DetailField("Tugas", row.namaTugas.ifBlank { "-" })
                 DetailField("Catatan", row.catatan.ifBlank { "-" })
+                DetailField("Durasi", row.durasiDisplay)
                 DetailField("Waktu Mulai", row.waktuMulai.ifBlank { "-" })
                 DetailField("Waktu Selesai", row.waktuSelesai.ifBlank { "-" })
-                DetailField("Ada Foto", row.adaFotoDisplay.ifBlank { "-" })
+                DetailField("Foto", if (row.hasFoto) "Ada Foto" else "Tidak Ada Foto")
                 if (row.hasFoto) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (row.foto1.isNotBlank()) {
@@ -1254,12 +1435,14 @@ private fun HarianDetailDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                DetailField("Ada Foto / Kategori", row.adaFotoDisplay.ifBlank { "-" })
-                DetailField("Jenis Pekerjaan", row.jenisPekerjaan.ifBlank { "-" })
+                DetailField("Foto", if (row.hasFoto) "Ada Foto" else "Tidak Ada Foto")
+                DetailField("Tugas", row.jenisPekerjaan.ifBlank { "-" })
+                DetailField("Keterangan", row.keterangan.ifBlank { "-" })
+                DetailField("CBM", row.cbmDisplay)
+                DetailField("Orang", row.orang.ifBlank { "-" })
+                DetailField("Durasi", row.durasiDisplay)
                 DetailField("Waktu Mulai", row.waktuMulai.ifBlank { "-" })
                 DetailField("Waktu Selesai", row.waktuSelesai.ifBlank { "-" })
-                DetailField("Orang", row.orang.ifBlank { "-" })
-                DetailField("Keterangan", row.keterangan.ifBlank { "-" })
                 if (row.hasFoto) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (row.foto1.isNotBlank()) {
@@ -1472,6 +1655,11 @@ private fun HarianFormDialog(
     var jenisPekerjaan by remember(existing) { mutableStateOf(existing?.jenisPekerjaan.orEmpty()) }
     var waktuMulai by remember(existing) { mutableStateOf(existing?.waktuMulai.orEmpty()) }
     var waktuSelesai by remember(existing) { mutableStateOf(existing?.waktuSelesai.orEmpty()) }
+    var cbm by remember(existing) {
+        mutableStateOf(
+            if (existing != null && existing.cbm > 0.0) existing.cbmDisplay else ""
+        )
+    }
     var orang by remember(existing) { mutableStateOf(existing?.orang?.ifBlank { "1" } ?: "1") }
     var keterangan by remember(existing) { mutableStateOf(existing?.keterangan.orEmpty()) }
     var foto1 by remember(existing) { mutableStateOf(existing?.foto1.orEmpty()) }
@@ -1537,14 +1725,24 @@ private fun HarianFormDialog(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                OutlinedTextField(
-                    value = orang,
-                    onValueChange = { orang = it },
-                    label = { Text("Orang") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = cbm,
+                        onValueChange = { cbm = it },
+                        label = { Text("CBM") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = orang,
+                        onValueChange = { orang = it },
+                        label = { Text("Orang") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
                 OutlinedTextField(
                     value = keterangan,
                     onValueChange = { keterangan = it },
@@ -1580,6 +1778,7 @@ private fun HarianFormDialog(
                             jenisPekerjaan = jenisPekerjaan,
                             waktuMulai = waktuMulai,
                             waktuSelesai = waktuSelesai,
+                            cbm = cbm,
                             orang = orang,
                             keterangan = keterangan,
                             foto1 = foto1,

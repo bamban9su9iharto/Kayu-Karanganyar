@@ -5529,75 +5529,92 @@ class ExampleRobolectricTest {
     fun `rebusan mappers normalize dates and filter by selected period`() {
         val planningDecDone = com.example.ui.viewmodel.mapRebusPlanningRow(
             mapOf(
-                "id" to "10",
+                "ID" to "10",
                 "stt" to "1",
-                "nama_tugas" to "Sawmill",
+                "tugas" to "Sawmill",
                 "catatan" to "Prioritas pagi",
-                "waktu_mulai" to "12:57:26",
-                "waktu_selesai" to "10:17:52",
+                "mulai" to "10:00:00",
+                "selesei" to "12:15:30",
+                "durasi" to "8130",
+                "fotoada" to "1",
                 "tgl" to "2026-12-21",
-                "foto_1" to "foto_a.jpg",
-                "foto_2" to ""
+                "foto1" to "foto_a.jpg",
+                "foto2" to ""
             )
         )
         val planningDecPending = com.example.ui.viewmodel.mapRebusPlanningRow(
             mapOf(
-                "id" to "12",
+                "ID" to "12",
                 "st" to "1",
                 "stt" to "0",
-                "nama_tugas" to "Ripsaw",
+                "tugas" to "Ripsaw",
                 "tgl" to "2026-12-22",
-                "waktu_mulai" to "08:00:00",
-                "waktu_selesai" to "09:00:00"
+                "mulai" to "08:00:00",
+                "selesei" to "09:00:00",
+                "fotoada" to "0"
             )
         )
         val planningNov = com.example.ui.viewmodel.mapRebusPlanningRow(
             mapOf(
-                "id" to "11",
+                "ID" to "11",
                 "stt" to "0",
-                "nama_tugas" to "Langsir log",
+                "tugas" to "Langsir log",
                 "tgl" to "2026-11-15",
-                "waktu_mulai" to "08:00:00",
-                "waktu_selesai" to "09:00:00"
+                "mulai" to "08:00:00",
+                "selesei" to "09:00:00"
             )
         )
         assertEquals("2026-12-21", planningDecDone.tanggal)
         assertEquals("21/12/2026", planningDecDone.tanggalDisplay)
         assertTrue(planningDecDone.statusDone)
         assertEquals(1, planningDecDone.stt)
-        assertEquals("12.57.26", planningDecDone.waktuMulai)
-        assertEquals("ADA", planningDecDone.adaFotoDisplay)
+        assertEquals("02:15:30", planningDecDone.durasiDisplay)
+        assertTrue(planningDecDone.hasFoto)
         // stt=0 must override st=1
         assertFalse(planningDecPending.statusDone)
         assertEquals(0, planningDecPending.stt)
+        assertEquals("01:00:00", planningDecPending.durasiDisplay)
+        assertFalse(planningDecPending.hasFoto)
         assertFalse(planningNov.statusDone)
 
         val harianJan = com.example.ui.viewmodel.mapRebusanHarianRow(
             mapOf(
                 "id" to "20",
-                "ada_foto" to "FOTO",
-                "jenis_pekerjaan" to "Rebus Balok",
-                "waktu_mulai" to "21/1/2026 15.50.00",
-                "waktu_selesai" to "21/1/2026 18.00.00",
+                "foto_ada" to "1",
+                "photo1" to "p1.jpg",
+                "kegiatan" to "Rebus Balok",
+                "jam_mulai" to "21/1/2026 15.50.00",
+                "jam_selesai" to "21/1/2026 18.00.00",
+                "cbm" to "1.5",
                 "orang" to "3",
-                "keterangan" to "Oven 2"
+                "ket" to "Oven 2",
+                "durasi" to "7800"
             )
         )
         val harianDec = com.example.ui.viewmodel.mapRebusanHarianRow(
             mapOf(
                 "id" to "21",
-                "ada_foto" to "TIDAK ADA",
-                "jenis_pekerjaan" to "Bongkar Rebusan",
-                "waktu_mulai" to "2026-12-21 07:30:00",
-                "waktu_selesai" to "2026-12-21 10:00:00",
+                "foto_ada" to "0",
+                "photo1" to "",
+                "photo2" to "",
+                "kegiatan" to "Bongkar Rebusan",
+                "tgl" to "2026-12-21",
+                "jam_mulai" to "07:30:00",
+                "jam_selesai" to "08:35:30",
+                "cbm" to "2.346",
                 "orang" to "4",
-                "keterangan" to "Selesai"
+                "ket" to "Selesai"
             )
         )
         assertEquals("2026-01-21", harianJan.tanggal)
         assertEquals("21/01/2026", harianJan.tanggalDisplay)
-        assertEquals("21/01/2026 15.50.00", harianJan.waktuMulai)
+        assertTrue(harianJan.hasFoto)
+        assertEquals("1,50", harianJan.cbmDisplay)
+        assertEquals("02:10:00", harianJan.durasiDisplay)
         assertEquals("3", harianJan.orang)
+        assertFalse(harianDec.hasFoto)
+        assertEquals("2,35", harianDec.cbmDisplay)
+        assertEquals("01:05:30", harianDec.durasiDisplay)
 
         val decPeriod = SepekanPeriodEntity(
             wulan = "Desember 2026",
@@ -5615,14 +5632,17 @@ class ExampleRobolectricTest {
         assertEquals(1, stateBelum.belumChecklistCount)
         assertEquals(1, stateBelum.checklistCount)
         assertEquals(listOf(planningDecPending), stateBelum.filteredPlanningRows)
+        assertEquals(3600L, stateBelum.totalPlanningDurasiDetik)
         assertEquals(listOf(harianDec), stateBelum.filteredHarianRows)
+        assertEquals(2.346, stateBelum.totalHarianCbm, 0.0001)
 
         val stateChecklist = stateBelum.copy(
             selectedPlanningTab = com.example.ui.viewmodel.PlanningChecklistTab.CHECKLIST
         )
         assertEquals(listOf(planningDecDone), stateChecklist.filteredPlanningRows)
+        assertEquals(8130L, stateChecklist.totalPlanningDurasiDetik)
 
-        val searched = stateChecklist.copy(searchQuery = "tidak ada")
+        val searched = stateChecklist.copy(searchQuery = "selesai")
         assertTrue(searched.filteredPlanningRows.isEmpty())
         assertEquals(listOf(harianDec), searched.filteredHarianRows)
     }
@@ -5645,7 +5665,9 @@ class ExampleRobolectricTest {
             namaTugas = "Ripsaw",
             catatan = "Menunggu",
             waktuMulai = "08.00.00",
-            waktuSelesai = ""
+            waktuSelesai = "09.00.00",
+            durasiDetik = 3600L,
+            fotoAdaFlag = 0
         )
         val planningDone = com.example.ui.viewmodel.RebusPlanningRow(
             id = 2L,
@@ -5655,20 +5677,23 @@ class ExampleRobolectricTest {
             stt = 1,
             namaTugas = "Sawmill",
             catatan = "Shift pagi",
-            waktuMulai = "10.18.46",
-            waktuSelesai = "10.17.31",
-            adaFoto = "ADA"
+            waktuMulai = "10.00.00",
+            waktuSelesai = "12.15.30",
+            durasiDetik = 8130L,
+            fotoAdaFlag = 1
         )
         val harianRow = com.example.ui.viewmodel.RebusanHarianRow(
             id = 3L,
             tanggal = "2026-12-21",
             tanggalDisplay = "21/12/2026",
-            adaFoto = "FOTO",
+            fotoAdaFlag = 1,
             jenisPekerjaan = "Rebus Papan",
             waktuMulai = "21/12/2026 08.00.00",
-            waktuSelesai = "21/12/2026 11.00.00",
+            waktuSelesai = "21/12/2026 09.05.30",
+            cbm = 2.35,
             orang = "2",
-            keterangan = "Normal"
+            keterangan = "Normal",
+            durasiDetik = 3930L
         )
         val session = ActiveUserSession(isLoggedIn = true, userName = "Tester")
         var uiState by mutableStateOf(
@@ -5727,19 +5752,23 @@ class ExampleRobolectricTest {
             1.5f
         )
 
-        // Belum Checklist (stt = 0) is active by default
+        // Belum Checklist (stt = 0) is active by default with 5 compact columns & Durasi summary
         composeTestRule.onNodeWithTag("rebusan_planning_grid").assertIsDisplayed()
-        listOf("ST", "NAMA TUGAS", "CATATAN", "WAKTU MULAI", "WAKTU SELESAI", "FOTO 1", "FOTO 2", "ADA FOTO")
+        listOf("Cek", "Tugas", "Catatan", "Durasi", "Foto")
             .forEach { header ->
-                composeTestRule.onNodeWithText(header, useUnmergedTree = true).assertExists()
+                composeTestRule.onNodeWithText(header, useUnmergedTree = true).assertIsDisplayed()
             }
-        composeTestRule.onNodeWithText("Ripsaw", useUnmergedTree = true).assertExists()
+        composeTestRule.onNodeWithText("Belum Checklist: 1 Tugas • Belum 1 • Selesai 1 • Durasi 01:00:00", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Ripsaw", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("01:00:00", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("Sawmill", useUnmergedTree = true).assertDoesNotExist()
 
         // Switch bottom tab to Checklist (stt = 1)
         composeTestRule.onNodeWithTag("rebusan_planning_tab_checklist").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Sawmill", useUnmergedTree = true).assertExists()
+        composeTestRule.onNodeWithText("Checklist: 1 Tugas • Belum 1 • Selesai 1 • Durasi 02:15:30", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sawmill", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("02:15:30", useUnmergedTree = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("Ripsaw", useUnmergedTree = true).assertDoesNotExist()
 
         // Open + Tambah dialog on Planning tab
@@ -5749,16 +5778,19 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithText("Batal").performClick()
         composeTestRule.waitForIdle()
 
-        // Switch to Input Harian Sawmill tab & verify bottom Planning tabs are hidden
+        // Switch to Input Harian Sawmill tab & verify bottom Planning tabs are hidden + 6 compact columns + Total CBM summary
         composeTestRule.onNodeWithTag("rebusan_tab_harian").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("rebusan_planning_bottom_tabs").assertDoesNotExist()
         composeTestRule.onNodeWithTag("rebusan_harian_grid").assertIsDisplayed()
-        listOf("ADA FOTO", "JENIS PEKERJAAN", "WAKTU MULAI", "WAKTU SELESAI", "ORANG", "KETERANGAN", "FOTO 1", "FOTO 2")
+        listOf("Foto", "Tugas", "Keterangan", "CBM", "Orang", "Durasi")
             .forEach { header ->
-                composeTestRule.onNodeWithText(header, useUnmergedTree = true).assertExists()
+                composeTestRule.onNodeWithText(header, useUnmergedTree = true).assertIsDisplayed()
             }
-        composeTestRule.onNodeWithText("Rebus Papan", useUnmergedTree = true).assertExists()
+        composeTestRule.onNodeWithText("1 Aktivitas • 2 Orang • Total CBM 2,35", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Rebus Papan", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("2,35", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("01:05:30", useUnmergedTree = true).assertIsDisplayed()
 
         // Open + Tambah dialog on Input Harian tab
         composeTestRule.onNodeWithTag("rebusan_add_button").performClick()
