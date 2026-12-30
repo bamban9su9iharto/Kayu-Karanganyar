@@ -3,7 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,10 +25,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -46,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -138,30 +141,114 @@ fun PapanListScreen(
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             val isLandscape = maxWidth >= 680.dp
+            val useInlineTabContent = maxWidth >= 520.dp
+            val ext = LocalKayuColors.current
 
             Column(modifier = Modifier.fillMaxSize()) {
-                // Filter 1: Tipe Papan (Papan Basah, Papan Kering, Papan Siap Pakai)
+                // Filter 1: 3 Tab Tipe Papan simetris sama lebar & adaptif dengan ikon (gaya Aktivitas Rebusan)
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     PapanSubType.entries.forEach { subType ->
+                        val selected = selectedPapanType == subType
                         val tag = when (subType) {
                             PapanSubType.BASAH -> "papan_filter_basah"
                             PapanSubType.KERING -> "papan_filter_kering"
                             PapanSubType.SIAP_PAKAI -> "papan_filter_siap_pakai"
                         }
-                        FilterChip(
-                            selected = selectedPapanType == subType,
-                            onClick = { onSelectPapanType(subType) },
-                            label = { Text(subType.label, maxLines = 1) },
+                        val icon = when (subType) {
+                            PapanSubType.BASAH -> Icons.Rounded.WaterDrop
+                            PapanSubType.KERING -> Icons.Rounded.WbSunny
+                            PapanSubType.SIAP_PAKAI -> Icons.Rounded.Inventory2
+                        }
+                        val contentTint = if (selected) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            ext.textSecondary
+                        }
+                        val textTint = if (selected) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                        Surface(
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            shape = MaterialTheme.shapes.small,
                             modifier = Modifier
-                                .height(48.dp)
+                                .weight(1f)
+                                .heightIn(min = if (useInlineTabContent) 48.dp else 56.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.secondary
+                                    } else {
+                                        ext.hairlineDivider
+                                    },
+                                    shape = MaterialTheme.shapes.small
+                                )
+                                .clip(MaterialTheme.shapes.small)
+                                .clickable { onSelectPapanType(subType) }
                                 .testTag(tag)
-                        )
+                        ) {
+                            if (useInlineTabContent) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = subType.label,
+                                        tint = contentTint,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = subType.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = textTint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
+                                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = subType.label,
+                                        tint = contentTint,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = subType.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = textTint,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
