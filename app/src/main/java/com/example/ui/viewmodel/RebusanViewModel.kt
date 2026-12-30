@@ -1,6 +1,7 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppDatabase
@@ -8,6 +9,7 @@ import com.example.data.local.SepekanPeriodEntity
 import com.example.data.repository.AppRepository
 import com.example.helpers.AppHelpers
 import com.example.helpers.DatabaseHelpers
+import com.example.helpers.GoogleDriveUploadHelper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,8 +17,22 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.sql.Connection
 import java.sql.PreparedStatement
+import java.sql.Statement
 import java.sql.Types
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+
+/**
+ * Daftar opsi checkbox Jenis Pekerjaan pada form Input Harian Sawmill.
+ */
+val REBUSAN_JENIS_PEKERJAAN_OPTIONS = listOf(
+    "OBAT LOG",
+    "OBAT PAPAN",
+    "OVEN",
+    "KEGIATAN LAINNYA",
+    "MASALAH"
+)
 
 /**
  * Tab utama pada layar Aktivitas Rebusan (`RebusanScreen`).
@@ -95,13 +111,15 @@ data class RebusanHarianRow(
     val durasiDetik: Long? = null,
     val foto1: String = "",
     val foto2: String = "",
+    val gbr1: String = "",
+    val gbr2: String = "",
     val rawColumns: Map<String, String> = emptyMap()
 ) {
     val hasFoto: Boolean
         get() = when (fotoAdaFlag) {
             1 -> true
             0 -> false
-            else -> foto1.isNotBlank() || foto2.isNotBlank()
+            else -> foto1.isNotBlank() || foto2.isNotBlank() || gbr1.isNotBlank() || gbr2.isNotBlank()
         }
     val adaFotoDisplay: String
         get() = adaFoto.ifBlank { if (hasFoto) "FOTO" else "" }
@@ -133,7 +151,6 @@ data class PlanningFormInput(
 data class HarianFormInput(
     val existing: RebusanHarianRow? = null,
     val tanggal: String = AppHelpers.todayIsoDate(),
-    val adaFoto: String = "FOTO",
     val jenisPekerjaan: String = "",
     val waktuMulai: String = "",
     val waktuSelesai: String = "",
@@ -141,7 +158,11 @@ data class HarianFormInput(
     val orang: String = "1",
     val keterangan: String = "",
     val foto1: String = "",
-    val foto2: String = ""
+    val foto2: String = "",
+    val gbr1: String = "",
+    val gbr2: String = "",
+    val foto1Uri: String = "",
+    val foto2Uri: String = ""
 )
 
 /**
@@ -385,30 +406,33 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun fetchHarianRows(period: SepekanPeriodEntity?): Result<List<RebusanHarianRow>> {
         val ctx = getApplication<Application>()
         if (period != null && period.tglAwal.isNotBlank() && period.tglAkhir.isNotBlank()) {
-            val exactSql = """
-                select
-                    a.*,
-                    if(coalesce(a.photo1, '') <> '' or coalesce(a.photo2, '') <> '', 1, 0) as foto_ada,
-                    time_to_sec(timediff(a.jam_selesai, a.jam_mulai)) as durasi
-                from produksi.rebusan a
-                where date(a.tgl) between ? and ?
-                order by a.tgl
-            """.trimIndent()
-            val exactRes = DatabaseHelpers.selQry(
-                ctx,
-                sessionDao,
-                "produksi",
-                exactSql,
-                listOf(period.tglAwal, period.tglAkhir)
-            )
-            if (exactRes.isSuccess) {
-                return exactRes.map { rows -> rows.map(::mapRebusanHarianRow) }
-            }
-            val errMsg = exactRes.exceptionOrNull()?.message.orEmpty()
-            if (!errMsg.contains("Unknown column", ignoreCase = true)) {
-                return Result.failure(
-                    exactRes.exceptionOrNull() ?: IllegalStateException("Gagal memuat data rebusan")
+            val endColCandidates = listOf("jam_selesai", "jam_selesei")
+            for (endCol in endColCandidates) {
+                val exactSql = """
+                    select
+                        a.*,
+                        if(coalesce(a.photo1, '') <> '' or coalesce(a.photo2, '') <> '', 1, 0) as foto_ada,
+                        time_to_sec(timediff(a.$endCol, a.jam_mulai)) as durasi
+                    from produksi.rebusan a
+                    where date(a.tgl) between ? and ?
+                    order by a.tgl
+                """.trimIndent()
+                val exactRes = DatabaseHelpers.selQry(
+                    ctx,
+                    sessionDao,
+                    "produksi",
+                    exactSql,
+                    listOf(period.tglAwal, period.tglAkhir)
                 )
+                if (exactRes.isSuccess) {
+                    return exactRes.map { rows -> rows.map(::mapRebusanHarianRow) }
+                }
+                val errMsg = exactRes.exceptionOrNull()?.message.orEmpty()
+                if (!errMsg.contains("Unknown column", ignoreCase = true)) {
+                    return Result.failure(
+                        exactRes.exceptionOrNull() ?: IllegalStateException("Gagal memuat data rebusan")
+                    )
+                }
             }
         }
         val fallbackSql = "select a.* from produksi.rebusan a"
@@ -579,42 +603,64 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
 
     fun saveHarian(input: HarianFormInput) {
         if (input.jenisPekerjaan.trim().isBlank()) {
-            _uiState.update { it.copy(errorMessage = "Jenis pekerjaan wajib diisi.") }
+            _uiState.update { it.copy(errorMessage = "Pilih minimal satu Jenis Pekerjaan.") }
             return
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, errorMessage = null, statusMessage = null) }
-            val result = DatabaseHelpers.execTransaction(getApplication(), sessionDao, "produksi") { conn ->
+            val ctx = getApplication<Application>()
+            val todayIso = input.tanggal.trim().ifBlank { AppHelpers.todayIsoDate() }
+            val startTime = normalizeTimeHhMmSs(input.waktuMulai, fallback = currentTimeHhMmSs())
+            val endTime = normalizeTimeHhMmSs(input.waktuSelesai, fallback = "")
+            val hasAnyPhoto = input.foto1.isNotBlank() || input.foto2.isNotBlank() ||
+                input.foto1Uri.isNotBlank() || input.foto2Uri.isNotBlank()
+            val autoAdaFoto = if (hasAnyPhoto) "FOTO" else "KEGIATAN LAINNYA"
+
+            // 1. Simpan/update data utama terlebih dahulu untuk mendapatkan ID asli dari MySQL
+            var savedKeyCol = input.existing?.idKeyColumn.orEmpty()
+            var savedIdRaw = input.existing?.idRawValue.orEmpty()
+            var savedRecordId = input.existing?.id ?: 0L
+            var cachedColumns: List<RebusanColumnMeta> = emptyList()
+
+            val result = DatabaseHelpers.execTransaction(ctx, sessionDao, "produksi") { conn ->
                 val cols = readColumns(conn, "produksi", "rebusan")
                 require(cols.isNotEmpty()) { "Struktur tabel produksi.rebusan tidak ditemukan." }
+                cachedColumns = cols
                 val writable = cols.filter { !it.isAutoIncrement && !it.isGenerated }
                 val values = LinkedHashMap<String, Any?>()
 
-                val todayIso = input.tanggal.trim().ifBlank { AppHelpers.todayIsoDate() }
-                val adaFotoText = input.adaFoto.trim().ifBlank {
-                    if (input.foto1.isNotBlank() || input.foto2.isNotBlank()) "FOTO" else "KEGIATAN LAINNYA"
-                }
-
-                findCol(writable, "ada_foto", "kategori", "status_foto", "tipe")?.let { col ->
-                    values[col.name] = adaFotoText
+                findExactCol(writable, "ada_foto", "kategori", "status_foto")?.let { col ->
+                    values[col.name] = autoAdaFoto
                 }
                 findCol(writable, "kegiatan", "jenis_pekerjaan", "pekerjaan", "jenis", "aktivitas")?.let { col ->
                     values[col.name] = input.jenisPekerjaan.trim()
                 }
-                findCol(writable, "tgl", "tanggal", "date", "tgl_rebus")?.let { col ->
-                    values[col.name] = formatDateTimeValueForColumn(col, todayIso, input.waktuMulai)
+                findExactCol(writable, "tgl", "tanggal", "date", "tgl_rebus")?.let { col ->
+                    values[col.name] = formatDateTimeValueForColumn(col, todayIso, startTime)
                 }
-                findCol(writable, "jam_mulai", "waktu_mulai", "mulai", "start")?.let { col ->
-                    values[col.name] = formatDateTimeValueForColumn(col, todayIso, input.waktuMulai)
+                // Waktu Mulai -> jam_mulai (datetime) & mulai (time otomatis)
+                findExactCol(writable, "jam_mulai", "waktu_mulai")?.let { col ->
+                    values[col.name] = "$todayIso $startTime"
                 }
-                findCol(writable, "jam_selesai", "waktu_selesai", "selesai", "end")?.let { col ->
-                    values[col.name] = if (input.waktuSelesai.isBlank()) {
+                findExactCol(writable, "mulai")?.let { col ->
+                    values[col.name] = startTime
+                }
+                // Waktu Selesai -> jam_selesai / jam_selesei (datetime) & selesai / selesei (time otomatis)
+                findExactCol(writable, "jam_selesai", "jam_selesei", "waktu_selesai")?.let { col ->
+                    values[col.name] = if (endTime.isBlank()) {
                         if (col.isNullable) null else ""
                     } else {
-                        formatDateTimeValueForColumn(col, todayIso, input.waktuSelesai)
+                        "$todayIso $endTime"
                     }
                 }
-                findCol(writable, "cbm", "volume", "vol")?.let { col ->
+                findExactCol(writable, "selesai", "selesei")?.let { col ->
+                    values[col.name] = if (endTime.isBlank()) {
+                        if (col.isNullable) null else ""
+                    } else {
+                        endTime
+                    }
+                }
+                findExactCol(writable, "cbm", "volume", "vol")?.let { col ->
                     val parsed = parseDecimalFlexible(input.cbm)
                     values[col.name] = if (col.dataType in FLOAT_TYPES) parsed else input.cbm.trim()
                 }
@@ -622,14 +668,25 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                     val parsed = input.orang.trim().toIntOrNull()
                     values[col.name] = if (col.dataType in INT_TYPES) (parsed ?: 0) else input.orang.trim()
                 }
-                findCol(writable, "ket", "keterangan", "catatan", "note")?.let { col ->
+                findExactCol(writable, "ket", "keterangan", "catatan", "note")?.let { col ->
                     values[col.name] = input.keterangan.trim()
                 }
-                findCol(writable, "photo1", "photo_1", "foto1", "foto_1", "gambar1", "gbr1")?.let { col ->
-                    values[col.name] = input.foto1.trim()
+                // Pertahankan nilai foto/gambar lama jika user tidak mengganti
+                if (input.foto1Uri.isBlank()) {
+                    findExactCol(writable, "photo1", "photo_1", "foto1", "foto_1")?.let { col ->
+                        values[col.name] = input.foto1.trim()
+                    }
+                    findExactCol(writable, "gbr1", "gambar1", "gambar_1")?.let { col ->
+                        values[col.name] = input.gbr1.trim()
+                    }
                 }
-                findCol(writable, "photo2", "photo_2", "foto2", "foto_2", "gambar2", "gbr2")?.let { col ->
-                    values[col.name] = input.foto2.trim()
+                if (input.foto2Uri.isBlank()) {
+                    findExactCol(writable, "photo2", "photo_2", "foto2", "foto_2")?.let { col ->
+                        values[col.name] = input.foto2.trim()
+                    }
+                    findExactCol(writable, "gbr2", "gambar2", "gambar_2")?.let { col ->
+                        values[col.name] = input.gbr2.trim()
+                    }
                 }
 
                 val existing = input.existing
@@ -637,26 +694,112 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                     executeDynamicUpdate(conn, "produksi", "rebusan", existing.idKeyColumn, existing.idRawValue, values)
                 } else {
                     fillRequiredDefaults(writable, values, todayIso)
-                    executeDynamicInsert(conn, "produksi", "rebusan", values)
+                    val insertedId = executeDynamicInsertReturningId(conn, "produksi", "rebusan", values)
+                    if (insertedId > 0L) {
+                        savedRecordId = insertedId
+                        savedIdRaw = insertedId.toString()
+                        if (savedKeyCol.isBlank()) {
+                            savedKeyCol = findExactCol(cols, "id", "ID", "id_rebusan", "id_rebus")?.name ?: "id"
+                        }
+                    }
                 }
             }
 
-            if (result.isSuccess) {
-                _uiState.update {
-                    it.copy(
-                        isSaving = false,
-                        statusMessage = if (input.existing != null) "Input Harian Sawmill berhasil diperbarui." else "Input Harian Sawmill berhasil ditambahkan."
-                    )
-                }
-                loadPeriodsAndData(preferSelected = _uiState.value.selectedPeriod)
-            } else {
+            if (result.isFailure) {
                 _uiState.update {
                     it.copy(
                         isSaving = false,
                         errorMessage = "Gagal menyimpan Input Harian Sawmill: ${result.exceptionOrNull()?.message ?: "Terjadi kesalahan"}"
                     )
                 }
+                return@launch
             }
+
+            // 2. Upload foto baru (jika dipilih/dijepret) ke Google Drive dengan format ID.FOTO 1.HHMMSS.ext
+            val hhmmss = currentTimeHhMmSs().replace(":", "")
+            val photoUpdates = LinkedHashMap<String, Any?>()
+            val uploadWarnings = mutableListOf<String>()
+
+            if (input.foto1Uri.isNotBlank()) {
+                val uri1 = Uri.parse(input.foto1Uri)
+                val (ext1, mime1) = GoogleDriveUploadHelper.resolveImageExtensionAndMime(ctx, uri1)
+                val fileName1 = GoogleDriveUploadHelper.buildRebusanPhotoFileName(savedRecordId, "FOTO 1", hhmmss, ext1)
+                val existingFileId1 = GoogleDriveUploadHelper.extractDriveFileId(
+                    input.foto1.ifBlank { input.existing?.foto1.orEmpty() }
+                )
+                val replacePrefix1 = if (savedRecordId > 0L) {
+                    GoogleDriveUploadHelper.buildRebusanPhotoPrefix(savedRecordId, "FOTO 1")
+                } else {
+                    null
+                }
+                findExactCol(cachedColumns, "gbr1", "gambar1", "gambar_1")?.let { photoUpdates[it.name] = fileName1 }
+                val uploadRes = GoogleDriveUploadHelper.uploadImageToRebusanFolder(
+                    context = ctx,
+                    imageUri = uri1,
+                    fileName = fileName1,
+                    mimeType = mime1,
+                    existingFileId = existingFileId1,
+                    replacePrefix = replacePrefix1
+                )
+                if (uploadRes.isSuccess) {
+                    val driveUrl = uploadRes.getOrThrow()
+                    findExactCol(cachedColumns, "photo1", "photo_1", "foto1", "foto_1")?.let { photoUpdates[it.name] = driveUrl }
+                } else {
+                    uploadWarnings.add("Foto 1 ($fileName1): ${uploadRes.exceptionOrNull()?.message ?: "gagal upload"}")
+                }
+            }
+
+            if (input.foto2Uri.isNotBlank()) {
+                val uri2 = Uri.parse(input.foto2Uri)
+                val (ext2, mime2) = GoogleDriveUploadHelper.resolveImageExtensionAndMime(ctx, uri2)
+                val fileName2 = GoogleDriveUploadHelper.buildRebusanPhotoFileName(savedRecordId, "FOTO 2", hhmmss, ext2)
+                val existingFileId2 = GoogleDriveUploadHelper.extractDriveFileId(
+                    input.foto2.ifBlank { input.existing?.foto2.orEmpty() }
+                )
+                val replacePrefix2 = if (savedRecordId > 0L) {
+                    GoogleDriveUploadHelper.buildRebusanPhotoPrefix(savedRecordId, "FOTO 2")
+                } else {
+                    null
+                }
+                findExactCol(cachedColumns, "gbr2", "gambar2", "gambar_2")?.let { photoUpdates[it.name] = fileName2 }
+                val uploadRes = GoogleDriveUploadHelper.uploadImageToRebusanFolder(
+                    context = ctx,
+                    imageUri = uri2,
+                    fileName = fileName2,
+                    mimeType = mime2,
+                    existingFileId = existingFileId2,
+                    replacePrefix = replacePrefix2
+                )
+                if (uploadRes.isSuccess) {
+                    val driveUrl = uploadRes.getOrThrow()
+                    findExactCol(cachedColumns, "photo2", "photo_2", "foto2", "foto_2")?.let { photoUpdates[it.name] = driveUrl }
+                } else {
+                    uploadWarnings.add("Foto 2 ($fileName2): ${uploadRes.exceptionOrNull()?.message ?: "gagal upload"}")
+                }
+            }
+
+            if (photoUpdates.isNotEmpty() && savedKeyCol.isNotBlank() && savedIdRaw.isNotBlank()) {
+                val updatePhotoRes = DatabaseHelpers.execTransaction(ctx, sessionDao, "produksi") { conn ->
+                    executeDynamicUpdate(conn, "produksi", "rebusan", savedKeyCol, savedIdRaw, photoUpdates)
+                }
+                if (updatePhotoRes.isFailure) {
+                    uploadWarnings.add("Gagal update kolom foto di database: ${updatePhotoRes.exceptionOrNull()?.message}")
+                }
+            }
+
+            val baseStatus = if (input.existing != null) {
+                "Input Harian Sawmill berhasil diperbarui."
+            } else {
+                "Input Harian Sawmill berhasil ditambahkan."
+            }
+            _uiState.update {
+                it.copy(
+                    isSaving = false,
+                    statusMessage = baseStatus,
+                    errorMessage = if (uploadWarnings.isNotEmpty()) uploadWarnings.joinToString("\n") else null
+                )
+            }
+            loadPeriodsAndData(preferSelected = _uiState.value.selectedPeriod)
         }
     }
 
@@ -703,6 +846,13 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
         return list
     }
 
+    private fun findExactCol(cols: List<RebusanColumnMeta>, vararg candidates: String): RebusanColumnMeta? {
+        for (c in candidates) {
+            cols.firstOrNull { it.name.equals(c, ignoreCase = true) }?.let { return it }
+        }
+        return null
+    }
+
     private fun findCol(cols: List<RebusanColumnMeta>, vararg candidates: String): RebusanColumnMeta? {
         for (c in candidates) {
             cols.firstOrNull { it.name.equals(c, ignoreCase = true) }?.let { return it }
@@ -738,14 +888,35 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
         table: String,
         values: Map<String, Any?>
     ) {
+        executeDynamicInsertReturningId(conn, schema, table, values)
+    }
+
+    private fun executeDynamicInsertReturningId(
+        conn: Connection,
+        schema: String,
+        table: String,
+        values: Map<String, Any?>
+    ): Long {
         require(values.isNotEmpty()) { "Tidak ada kolom yang dapat disimpan ke $schema.$table." }
         val colsSql = values.keys.joinToString(", ") { quoteIdent(it) }
         val placeholders = values.keys.joinToString(", ") { "?" }
         val sql = "insert into ${quoteIdent(schema)}.${quoteIdent(table)} ($colsSql) values ($placeholders)"
-        conn.prepareStatement(sql).use { stmt ->
+        conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS).use { stmt ->
             values.values.forEachIndexed { idx, value -> bindVal(stmt, idx + 1, value) }
             stmt.executeUpdate()
+            stmt.generatedKeys.use { rs ->
+                if (rs.next()) {
+                    val key = rs.getLong(1)
+                    if (key > 0L) return key
+                }
+            }
         }
+        conn.createStatement().use { stmt ->
+            stmt.executeQuery("SELECT LAST_INSERT_ID()").use { rs ->
+                if (rs.next()) return rs.getLong(1)
+            }
+        }
+        return 0L
     }
 
     private fun executeDynamicUpdate(
@@ -902,18 +1073,20 @@ fun mapRebusanHarianRow(raw: Map<String, String>): RebusanHarianRow {
     val adaFoto = pickValue(raw, listOf("ada_foto", "kategori", "status_foto", "tipe", "has_foto"))
     val jenisPekerjaan = pickValue(raw, listOf("kegiatan", "jenis_pekerjaan", "pekerjaan", "jenis", "aktivitas", "nama_tugas"))
     val waktuMulaiRaw = pickValue(raw, listOf("jam_mulai", "waktu_mulai", "mulai", "start_time", "start"))
-    val waktuSelesaiRaw = pickValue(raw, listOf("jam_selesai", "waktu_selesai", "selesai", "end_time", "end"))
+    val waktuSelesaiRaw = pickValue(raw, listOf("jam_selesai", "jam_selesei", "waktu_selesai", "selesai", "selesei", "end_time", "end"))
     val tglRaw = pickValue(raw, listOf("tgl", "tanggal", "date", "tgl_rebus", "tgl_input", "created_at"))
     val cbmRaw = pickValue(raw, listOf("cbm", "volume", "vol"))
     val orang = pickValue(raw, listOf("orang", "jml_orang", "jumlah_orang", "pekerja", "personil", "qty_orang"))
     val keterangan = pickValue(raw, listOf("ket", "keterangan", "catatan", "note"))
     val durasiRaw = pickValue(raw, listOf("durasi", "durasi_detik"))
-    val foto1 = pickValue(raw, listOf("photo1", "photo_1", "foto1", "foto_1", "gambar_1", "gambar1", "gbr1"))
-    val foto2 = pickValue(raw, listOf("photo2", "photo_2", "foto2", "foto_2", "gambar_2", "gambar2", "gbr2"))
+    val foto1 = pickValue(raw, listOf("photo1", "photo_1", "foto1", "foto_1"))
+    val foto2 = pickValue(raw, listOf("photo2", "photo_2", "foto2", "foto_2"))
+    val gbr1 = pickValue(raw, listOf("gbr1", "gambar1", "gambar_1"))
+    val gbr2 = pickValue(raw, listOf("gbr2", "gambar2", "gambar_2"))
 
     val fotoAdaFlag: Int? = if (fotoAdaCol.isNotBlank()) {
         if (isTruthyRebusanStatus(fotoAdaVal)) 1 else 0
-    } else if (foto1.isNotBlank() || foto2.isNotBlank()) {
+    } else if (foto1.isNotBlank() || foto2.isNotBlank() || gbr1.isNotBlank() || gbr2.isNotBlank()) {
         1
     } else {
         0
@@ -940,6 +1113,8 @@ fun mapRebusanHarianRow(raw: Map<String, String>): RebusanHarianRow {
         durasiDetik = durasiDetik,
         foto1 = foto1,
         foto2 = foto2,
+        gbr1 = gbr1,
+        gbr2 = gbr2,
         rawColumns = raw
     )
 }
@@ -1047,11 +1222,24 @@ internal fun extractIsoDate(vararg candidates: String): String {
     return ""
 }
 
+internal fun extractTimePartPublic(raw: String): String? = extractTimePart(raw)
+
+internal fun currentTimeHhMmSs(): String {
+    return SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+}
+
+internal fun normalizeTimeHhMmSs(raw: String, fallback: String): String {
+    val clean = raw.trim().replace(".", ":")
+    if (clean.isBlank()) return fallback
+    val extracted = extractTimePart(clean)
+    return extracted ?: fallback
+}
+
 private fun extractTimePart(raw: String): String? {
     val match = Regex("""(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?""").find(raw) ?: return null
-    val hh = match.groupValues[1].padStart(2, '0')
-    val mm = match.groupValues[2].padStart(2, '0')
-    val ss = match.groupValues[3].ifBlank { "00" }.padStart(2, '0')
+    val hh = match.groupValues[1].toIntOrNull()?.coerceIn(0, 23)?.toString()?.padStart(2, '0') ?: return null
+    val mm = match.groupValues[2].toIntOrNull()?.coerceIn(0, 59)?.toString()?.padStart(2, '0') ?: return null
+    val ss = match.groupValues[3].ifBlank { "00" }.toIntOrNull()?.coerceIn(0, 59)?.toString()?.padStart(2, '0') ?: "00"
     return "$hh:$mm:$ss"
 }
 

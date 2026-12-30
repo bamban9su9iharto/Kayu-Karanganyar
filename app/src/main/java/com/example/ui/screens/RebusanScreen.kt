@@ -1,8 +1,17 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.app.TimePickerDialog
+import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +21,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,7 +39,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessTime
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Checklist
@@ -39,6 +52,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Photo
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -68,6 +82,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -76,13 +91,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.SepekanPeriodEntity
 import com.example.data.repository.ActiveUserSession
 import com.example.helpers.AppHelpers
 import com.example.helpers.DatabaseHelpers
+import com.example.helpers.GoogleDriveUploadHelper
 import com.example.ui.components.KayuTopBar
 import com.example.ui.components.SepekanPeriodComboBox
 import com.example.ui.theme.KayuKaranganyarTheme
@@ -91,16 +109,21 @@ import com.example.ui.theme.TabularNumberStyle
 import com.example.ui.viewmodel.HarianFormInput
 import com.example.ui.viewmodel.PlanningChecklistTab
 import com.example.ui.viewmodel.PlanningFormInput
+import com.example.ui.viewmodel.REBUSAN_JENIS_PEKERJAAN_OPTIONS
 import com.example.ui.viewmodel.RebusPlanningRow
 import com.example.ui.viewmodel.RebusanHarianRow
 import com.example.ui.viewmodel.RebusanTab
 import com.example.ui.viewmodel.RebusanUiState
 import com.example.ui.viewmodel.RebusanViewModel
+import com.example.ui.viewmodel.currentTimeHhMmSs
+import com.example.ui.viewmodel.extractTimePartPublic
 import com.example.ui.viewmodel.formatDurationSeconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Calendar
+import java.util.Locale
 
 /**
  * Layar Aktivitas Rebusan terhubung ke [RebusanViewModel] dengan 2 tab:
@@ -1206,12 +1229,13 @@ private fun RebusanPhotoThumb(
     size: Dp
 ) {
     val ext = LocalKayuColors.current
+    val context = LocalContext.current
     val clean = source.trim()
     if (clean.isBlank()) return
 
     val bitmap by produceState<ImageBitmap?>(initialValue = null, clean) {
         value = withContext(Dispatchers.IO) {
-            decodeRebusanImage(clean)
+            decodeRebusanImage(context, clean)
         }
     }
 
@@ -1246,9 +1270,16 @@ private fun RebusanPhotoThumb(
     }
 }
 
-private fun decodeRebusanImage(source: String): ImageBitmap? {
+private fun decodeRebusanImage(context: Context, source: String): ImageBitmap? {
     return runCatching {
         when {
+            source.startsWith("content://", ignoreCase = true) || source.startsWith("file://", ignoreCase = true) -> {
+                val uri = Uri.parse(source)
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, opts)?.asImageBitmap()
+                }
+            }
             source.startsWith("data:image", ignoreCase = true) && source.contains(",") -> {
                 val b64 = source.substringAfter(",")
                 val bytes = Base64.decode(b64, Base64.DEFAULT)
@@ -1445,16 +1476,28 @@ private fun HarianDetailDialog(
                 DetailField("Waktu Selesai", row.waktuSelesai.ifBlank { "-" })
                 if (row.hasFoto) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (row.foto1.isNotBlank()) {
+                        if (row.foto1.isNotBlank() || row.gbr1.isNotBlank()) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                RebusanPhotoThumb(row.foto1, size = 84.dp)
-                                Text("Foto 1", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                                RebusanPhotoThumb(row.foto1.ifBlank { row.gbr1 }, size = 84.dp)
+                                Text(
+                                    row.gbr1.ifBlank { "Foto 1" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
-                        if (row.foto2.isNotBlank()) {
+                        if (row.foto2.isNotBlank() || row.gbr2.isNotBlank()) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                RebusanPhotoThumb(row.foto2, size = 84.dp)
-                                Text("Foto 2", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                                RebusanPhotoThumb(row.foto2.ifBlank { row.gbr2 }, size = 84.dp)
+                                Text(
+                                    row.gbr2.ifBlank { "Foto 2" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -1650,11 +1693,33 @@ private fun HarianFormDialog(
     onSave: (HarianFormInput) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var tanggal by remember(existing) { mutableStateOf(existing?.tanggal?.ifBlank { AppHelpers.todayIsoDate() } ?: AppHelpers.todayIsoDate()) }
-    var adaFoto by remember(existing) { mutableStateOf(existing?.adaFoto?.ifBlank { "FOTO" } ?: "FOTO") }
+    val context = LocalContext.current
+    val ext = LocalKayuColors.current
+
+    var tanggal by remember(existing) {
+        mutableStateOf(existing?.tanggal?.ifBlank { AppHelpers.todayIsoDate() } ?: AppHelpers.todayIsoDate())
+    }
     var jenisPekerjaan by remember(existing) { mutableStateOf(existing?.jenisPekerjaan.orEmpty()) }
-    var waktuMulai by remember(existing) { mutableStateOf(existing?.waktuMulai.orEmpty()) }
-    var waktuSelesai by remember(existing) { mutableStateOf(existing?.waktuSelesai.orEmpty()) }
+    var showJenisPicker by remember { mutableStateOf(false) }
+
+    var waktuMulai by remember(existing) {
+        mutableStateOf(
+            if (existing != null) {
+                extractTimePartPublic(existing.waktuMulai).orEmpty()
+            } else {
+                currentTimeHhMmSs()
+            }
+        )
+    }
+    var waktuSelesai by remember(existing) {
+        mutableStateOf(
+            if (existing != null) {
+                extractTimePartPublic(existing.waktuSelesai).orEmpty()
+            } else {
+                ""
+            }
+        )
+    }
     var cbm by remember(existing) {
         mutableStateOf(
             if (existing != null && existing.cbm > 0.0) existing.cbmDisplay else ""
@@ -1662,8 +1727,116 @@ private fun HarianFormDialog(
     }
     var orang by remember(existing) { mutableStateOf(existing?.orang?.ifBlank { "1" } ?: "1") }
     var keterangan by remember(existing) { mutableStateOf(existing?.keterangan.orEmpty()) }
-    var foto1 by remember(existing) { mutableStateOf(existing?.foto1.orEmpty()) }
-    var foto2 by remember(existing) { mutableStateOf(existing?.foto2.orEmpty()) }
+
+    var foto1Url by remember(existing) { mutableStateOf(existing?.foto1.orEmpty()) }
+    var foto2Url by remember(existing) { mutableStateOf(existing?.foto2.orEmpty()) }
+    var gbr1Name by remember(existing) { mutableStateOf(existing?.gbr1.orEmpty()) }
+    var gbr2Name by remember(existing) { mutableStateOf(existing?.gbr2.orEmpty()) }
+    var foto1Uri by remember(existing) { mutableStateOf("") }
+    var foto2Uri by remember(existing) { mutableStateOf("") }
+
+    var pendingPhotoSlot by remember { mutableStateOf<Int?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var photoNotice by remember { mutableStateOf<String?>(null) }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val slot = pendingPhotoSlot
+        val uri = pendingCameraUri
+        if (success && uri != null && slot != null) {
+            photoNotice = null
+            if (slot == 1) {
+                foto1Uri = uri.toString()
+            } else {
+                foto2Uri = uri.toString()
+            }
+        }
+        pendingPhotoSlot = null
+        pendingCameraUri = null
+    }
+
+    fun startCameraForSlot(slot: Int) {
+        runCatching {
+            val prefix = if (slot == 1) "foto1" else "foto2"
+            val uri = GoogleDriveUploadHelper.createCameraPhotoUri(context, prefix)
+            pendingPhotoSlot = slot
+            pendingCameraUri = uri
+            takePictureLauncher.launch(uri)
+        }.onFailure { err ->
+            pendingPhotoSlot = null
+            pendingCameraUri = null
+            photoNotice = "Gagal membuka kamera: ${err.message ?: "tidak tersedia"}"
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val slot = pendingPhotoSlot
+        if (granted && slot != null) {
+            startCameraForSlot(slot)
+        } else {
+            pendingPhotoSlot = null
+            photoNotice = "Izin kamera ditolak. Gunakan Galeri untuk memilih foto."
+        }
+    }
+
+    val pickMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val slot = pendingPhotoSlot
+        if (uri != null && slot != null) {
+            photoNotice = null
+            if (slot == 1) {
+                foto1Uri = uri.toString()
+            } else {
+                foto2Uri = uri.toString()
+            }
+        }
+        pendingPhotoSlot = null
+    }
+
+    fun requestCameraForSlot(slot: Int) {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            startCameraForSlot(slot)
+        } else {
+            pendingPhotoSlot = slot
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    fun requestGalleryForSlot(slot: Int) {
+        pendingPhotoSlot = slot
+        pickMediaLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+
+    fun openTimePicker(currentValue: String, defaultSeconds: String, onPicked: (String) -> Unit) {
+        val now = Calendar.getInstance()
+        val parsed = extractTimePartPublic(currentValue)
+        val parts = parsed?.split(":") ?: emptyList()
+        val initHour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: now.get(Calendar.HOUR_OF_DAY)
+        val initMinute = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: now.get(Calendar.MINUTE)
+        val keepSeconds = parts.getOrNull(2)?.filter { it.isDigit() }?.padStart(2, '0')?.take(2)
+            ?: defaultSeconds
+        TimePickerDialog(
+            context,
+            { _, hourOfDay, minute ->
+                onPicked(String.format(Locale.ROOT, "%02d:%02d:%s", hourOfDay, minute, keepSeconds))
+            },
+            initHour,
+            initMinute,
+            true
+        ).show()
+    }
+
+    val isDriveConfigured = remember { GoogleDriveUploadHelper.isConfigured() }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1689,24 +1862,61 @@ private fun HarianFormDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = adaFoto,
-                    onValueChange = { adaFoto = it },
-                    label = { Text("Ada Foto / Kategori") },
-                    placeholder = { Text("FOTO / KEGIATAN LAINNYA") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = jenisPekerjaan,
-                    onValueChange = { jenisPekerjaan = it },
-                    label = { Text("Jenis Pekerjaan *") },
-                    placeholder = { Text("OBAT PAPAN / OBAT LOG") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("rebusan_harian_jenis_input")
-                )
+
+                // Jenis Pekerjaan multi-select checkbox picker
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Jenis Pekerjaan *",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (jenisPekerjaan.isNotBlank()) MaterialTheme.colorScheme.primary else ext.textSecondary,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (jenisPekerjaan.isNotBlank()) {
+                                MaterialTheme.colorScheme.outline
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .testTag("rebusan_harian_jenis_input")
+                            .clickable { showJenisPicker = true }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = jenisPekerjaan.ifBlank { "Pilih Jenis Pekerjaan" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (jenisPekerjaan.isNotBlank()) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    ext.textSecondary
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDropDown,
+                                contentDescription = "Pilih Jenis Pekerjaan",
+                                tint = ext.textSecondary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Waktu Mulai & Waktu Selesai (time-only input, saved as datetime & time)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = waktuMulai,
@@ -1714,7 +1924,28 @@ private fun HarianFormDialog(
                         label = { Text("Waktu Mulai") },
                         placeholder = { Text("HH:MM:SS") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    val sec = String.format(
+                                        Locale.ROOT,
+                                        "%02d",
+                                        Calendar.getInstance().get(Calendar.SECOND)
+                                    )
+                                    openTimePicker(waktuMulai, sec) { waktuMulai = it }
+                                },
+                                modifier = Modifier.testTag("rebusan_harian_mulai_picker")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccessTime,
+                                    contentDescription = "Pilih waktu mulai",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("rebusan_harian_mulai_input")
                     )
                     OutlinedTextField(
                         value = waktuSelesai,
@@ -1722,9 +1953,31 @@ private fun HarianFormDialog(
                         label = { Text("Waktu Selesai") },
                         placeholder = { Text("HH:MM:SS") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    openTimePicker(waktuSelesai, "00") { waktuSelesai = it }
+                                },
+                                modifier = Modifier.testTag("rebusan_harian_selesai_picker")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccessTime,
+                                    contentDescription = "Pilih waktu selesai",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("rebusan_harian_selesai_input")
                     )
                 }
+                Text(
+                    text = "Disimpan otomatis ke jam_mulai/jam_selesai (datetime) & mulai/selesai (time).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.textSecondary
+                )
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = cbm,
@@ -1749,20 +2002,84 @@ private fun HarianFormDialog(
                     label = { Text("Keterangan") },
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                // Foto 1 & Foto 2 pickers (Kamera / Galeri -> Google Drive + gbr1/gbr2)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = foto1,
-                        onValueChange = { foto1 = it },
-                        label = { Text("Foto 1 (URL/Path)") },
-                        singleLine = true,
+                    RebusanPhotoPickerCard(
+                        label = "Foto 1",
+                        previewSource = foto1Uri.ifBlank { foto1Url },
+                        fileNameHint = when {
+                            foto1Uri.isNotBlank() -> {
+                                val idHint = existing?.id?.takeIf { it > 0L }?.toString() ?: "ID"
+                                "$idHint.FOTO 1.HHMMSS.jpg"
+                            }
+                            gbr1Name.isNotBlank() -> gbr1Name
+                            foto1Url.isNotBlank() -> "Foto tersimpan"
+                            else -> "ID.FOTO 1.HHMMSS.jpg"
+                        },
+                        cardTestTag = "rebusan_harian_foto1_card",
+                        cameraTestTag = "rebusan_harian_foto1_camera",
+                        galleryTestTag = "rebusan_harian_foto1_gallery",
+                        onCameraClick = { requestCameraForSlot(1) },
+                        onGalleryClick = { requestGalleryForSlot(1) },
+                        onClearClick = if (foto1Uri.isNotBlank() || foto1Url.isNotBlank() || gbr1Name.isNotBlank()) {
+                            {
+                                foto1Uri = ""
+                                foto1Url = ""
+                                gbr1Name = ""
+                            }
+                        } else {
+                            null
+                        },
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedTextField(
-                        value = foto2,
-                        onValueChange = { foto2 = it },
-                        label = { Text("Foto 2 (URL/Path)") },
-                        singleLine = true,
+                    RebusanPhotoPickerCard(
+                        label = "Foto 2",
+                        previewSource = foto2Uri.ifBlank { foto2Url },
+                        fileNameHint = when {
+                            foto2Uri.isNotBlank() -> {
+                                val idHint = existing?.id?.takeIf { it > 0L }?.toString() ?: "ID"
+                                "$idHint.FOTO 2.HHMMSS.jpg"
+                            }
+                            gbr2Name.isNotBlank() -> gbr2Name
+                            foto2Url.isNotBlank() -> "Foto tersimpan"
+                            else -> "ID.FOTO 2.HHMMSS.jpg"
+                        },
+                        cardTestTag = "rebusan_harian_foto2_card",
+                        cameraTestTag = "rebusan_harian_foto2_camera",
+                        galleryTestTag = "rebusan_harian_foto2_gallery",
+                        onCameraClick = { requestCameraForSlot(2) },
+                        onGalleryClick = { requestGalleryForSlot(2) },
+                        onClearClick = if (foto2Uri.isNotBlank() || foto2Url.isNotBlank() || gbr2Name.isNotBlank()) {
+                            {
+                                foto2Uri = ""
+                                foto2Url = ""
+                                gbr2Name = ""
+                            }
+                        } else {
+                            null
+                        },
                         modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (photoNotice != null) {
+                    Text(
+                        text = photoNotice.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.systemRed
+                    )
+                } else if (!isDriveConfigured) {
+                    Text(
+                        text = "Upload otomatis ke Google Drive memerlukan GDRIVE_UPLOAD_WEBHOOK_URL atau GDRIVE_ACCESS_TOKEN di panel Secrets. Nama file tetap disimpan ke gbr1/gbr2.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.textSecondary
+                    )
+                } else {
+                    Text(
+                        text = "Foto otomatis diupload ke Google Drive (photo1/photo2) dan nama file ke gbr1/gbr2.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.textSecondary
                     )
                 }
             }
@@ -1774,15 +2091,18 @@ private fun HarianFormDialog(
                         HarianFormInput(
                             existing = existing,
                             tanggal = tanggal,
-                            adaFoto = adaFoto,
                             jenisPekerjaan = jenisPekerjaan,
                             waktuMulai = waktuMulai,
                             waktuSelesai = waktuSelesai,
                             cbm = cbm,
                             orang = orang,
                             keterangan = keterangan,
-                            foto1 = foto1,
-                            foto2 = foto2
+                            foto1 = foto1Url,
+                            foto2 = foto2Url,
+                            gbr1 = gbr1Name,
+                            gbr2 = gbr2Name,
+                            foto1Uri = foto1Uri,
+                            foto2Uri = foto2Uri
                         )
                     )
                 },
@@ -1794,6 +2114,276 @@ private fun HarianFormDialog(
             TextButton(onClick = onDismiss) { Text("Batal") }
         }
     )
+
+    if (showJenisPicker) {
+        JenisPekerjaanPickerDialog(
+            initialSelection = jenisPekerjaan,
+            onDone = { pickedCsv ->
+                jenisPekerjaan = pickedCsv
+                showJenisPicker = false
+            },
+            onDismiss = { showJenisPicker = false }
+        )
+    }
+}
+
+@Composable
+private fun JenisPekerjaanPickerDialog(
+    initialSelection: String,
+    onDone: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val ext = LocalKayuColors.current
+    val initialTokens = remember(initialSelection) {
+        initialSelection
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+    }
+    var selectedSet by remember(initialSelection) {
+        mutableStateOf(
+            REBUSAN_JENIS_PEKERJAAN_OPTIONS
+                .filter { opt -> initialTokens.any { it.equals(opt, ignoreCase = true) } }
+                .toSet()
+        )
+    }
+    val allSelected = selectedSet.size == REBUSAN_JENIS_PEKERJAAN_OPTIONS.size
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            border = BorderStroke(1.dp, ext.hairlineDivider),
+            modifier = Modifier
+                .fillMaxWidth(0.9f)
+                .testTag("jenis_pekerjaan_picker_dialog")
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "JENIS PEKERJAAN",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)
+                )
+                HorizontalDivider(color = ext.hairlineDivider)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                ) {
+                    REBUSAN_JENIS_PEKERJAAN_OPTIONS.forEach { option ->
+                        val checked = option in selectedSet
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable {
+                                    selectedSet = if (checked) {
+                                        selectedSet - option
+                                    } else {
+                                        selectedSet + option
+                                    }
+                                }
+                                .padding(horizontal = 12.dp)
+                                .testTag("jenis_pekerjaan_option_${option.lowercase(Locale.ROOT).replace(' ', '_')}")
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    selectedSet = if (isChecked) {
+                                        selectedSet + option
+                                    } else {
+                                        selectedSet - option
+                                    }
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = option,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = ext.hairlineDivider)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = {
+                            selectedSet = if (allSelected) {
+                                emptySet()
+                            } else {
+                                REBUSAN_JENIS_PEKERJAAN_OPTIONS.toSet()
+                            }
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("jenis_pekerjaan_select_all")
+                    ) {
+                        Text(
+                            text = "Select All",
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            val ordered = REBUSAN_JENIS_PEKERJAAN_OPTIONS.filter { it in selectedSet }
+                            onDone(ordered.joinToString(", "))
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("jenis_pekerjaan_done")
+                    ) {
+                        Text(
+                            text = "Done",
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RebusanPhotoPickerCard(
+    label: String,
+    previewSource: String,
+    fileNameHint: String,
+    cardTestTag: String,
+    cameraTestTag: String,
+    galleryTestTag: String,
+    onCameraClick: () -> Unit,
+    onGalleryClick: () -> Unit,
+    onClearClick: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    val ext = LocalKayuColors.current
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, ext.hairlineDivider),
+        modifier = modifier.testTag(cardTestTag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (onClearClick != null) {
+                    IconButton(
+                        onClick = onClearClick,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Hapus $label",
+                            tint = ext.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(76.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                if (previewSource.isNotBlank()) {
+                    RebusanPhotoThumb(source = previewSource, size = 76.dp)
+                } else {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Rounded.CameraAlt,
+                            contentDescription = "Belum ada $label",
+                            tint = ext.textSecondary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            text = "Belum ada",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.textSecondary
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = fileNameHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = ext.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onCameraClick,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag(cameraTestTag)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CameraAlt,
+                        contentDescription = "Ambil $label dari kamera",
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                OutlinedButton(
+                    onClick = onGalleryClick,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag(galleryTestTag)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PhotoLibrary,
+                        contentDescription = "Pilih $label dari galeri",
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Preview(name = "Rebusan - Planning Sawmill", showBackground = true, widthDp = 412, heightDp = 820)

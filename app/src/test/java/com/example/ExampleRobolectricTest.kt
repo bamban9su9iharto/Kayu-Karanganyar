@@ -5645,6 +5645,57 @@ class ExampleRobolectricTest {
         val searched = stateChecklist.copy(searchQuery = "selesai")
         assertTrue(searched.filteredPlanningRows.isEmpty())
         assertEquals(listOf(harianDec), searched.filteredHarianRows)
+
+        // Verify jam_selesei + gbr1/gbr2 mapping, time normalization, and Drive helper naming
+        val harianGbr = com.example.ui.viewmodel.mapRebusanHarianRow(
+            mapOf(
+                "id" to "1",
+                "kegiatan" to "OBAT LOG",
+                "tgl" to "2026-12-29",
+                "jam_mulai" to "2026-12-29 08:37:44",
+                "jam_selesei" to "2026-12-29 09:07:44",
+                "mulai" to "08:37:44",
+                "selesei" to "09:07:44",
+                "gbr1" to "1.FOTO 1.083744.jpg",
+                "gbr2" to "1.FOTO 2.083744.jpg",
+                "photo1" to "https://drive.google.com/file/d/1J1mzoH_RPTmJz80-Ldk8-VAfSURx-PZP/view?usp=drivesdk",
+                "photo2" to ""
+            )
+        )
+        assertTrue(harianGbr.hasFoto)
+        assertEquals("1.FOTO 1.083744.jpg", harianGbr.gbr1)
+        assertEquals("1.FOTO 2.083744.jpg", harianGbr.gbr2)
+        assertEquals("00:30:00", harianGbr.durasiDisplay)
+        assertEquals("08:37:44", com.example.ui.viewmodel.normalizeTimeHhMmSs("08.37.44", "00:00:00"))
+        assertEquals("08:37:00", com.example.ui.viewmodel.normalizeTimeHhMmSs("08:37", "00:00:00"))
+        assertEquals(
+            "1.FOTO 1.083744.jpg",
+            com.example.helpers.GoogleDriveUploadHelper.buildRebusanPhotoFileName(1L, "FOTO 1", "08:37:44", "jpg")
+        )
+        assertEquals(
+            "https://drive.google.com/file/d/abc123/view?usp=drivesdk",
+            com.example.helpers.GoogleDriveUploadHelper.buildDriveViewUrl("abc123")
+        )
+        assertEquals(
+            "1.FOTO 1.",
+            com.example.helpers.GoogleDriveUploadHelper.buildRebusanPhotoPrefix(1L, "FOTO 1")
+        )
+        assertEquals(
+            "1J1mzoH_RPTmJz80-Ldk8-VAfSURx-PZP",
+            com.example.helpers.GoogleDriveUploadHelper.extractDriveFileId(
+                "https://drive.google.com/file/d/1J1mzoH_RPTmJz80-Ldk8-VAfSURx-PZP/view?usp=drivesdk"
+            )
+        )
+        assertEquals(
+            "xyz_987",
+            com.example.helpers.GoogleDriveUploadHelper.extractDriveFileId(
+                "https://drive.google.com/open?id=xyz_987"
+            )
+        )
+        assertEquals(
+            null,
+            com.example.helpers.GoogleDriveUploadHelper.extractDriveFileId("not-a-drive-url")
+        )
     }
 
     @Test
@@ -5796,5 +5847,32 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("rebusan_add_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("rebusan_harian_form_dialog").assertIsDisplayed()
+
+        // Ada Foto / Kategori field removed; time pickers & camera/gallery photo pickers exist
+        composeTestRule.onNodeWithText("Ada Foto / Kategori", useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Foto 1 (URL/Path)", useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Foto 2 (URL/Path)", useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("rebusan_harian_mulai_picker").assertExists()
+        composeTestRule.onNodeWithTag("rebusan_harian_selesai_picker").assertExists()
+        composeTestRule.onNodeWithTag("rebusan_harian_foto1_camera").assertExists()
+        composeTestRule.onNodeWithTag("rebusan_harian_foto1_gallery").assertExists()
+        composeTestRule.onNodeWithTag("rebusan_harian_foto2_camera").assertExists()
+        composeTestRule.onNodeWithTag("rebusan_harian_foto2_gallery").assertExists()
+
+        // Open Jenis Pekerjaan multi-select checkbox dialog
+        composeTestRule.onNodeWithTag("rebusan_harian_jenis_input").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("jenis_pekerjaan_picker_dialog").assertIsDisplayed()
+        listOf("OBAT LOG", "OBAT PAPAN", "OVEN", "KEGIATAN LAINNYA", "MASALAH")
+            .forEach { option ->
+                composeTestRule.onNodeWithText(option, useUnmergedTree = true).assertIsDisplayed()
+            }
+        composeTestRule.onNodeWithTag("jenis_pekerjaan_select_all").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("jenis_pekerjaan_done").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText(
+            "OBAT LOG, OBAT PAPAN, OVEN, KEGIATAN LAINNYA, MASALAH",
+            useUnmergedTree = true
+        ).assertIsDisplayed()
     }
 }
