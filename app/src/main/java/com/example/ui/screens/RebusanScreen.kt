@@ -2089,15 +2089,15 @@ private fun HarianFormDialog(
                     )
                 } else if (!isDriveConfigured) {
                     Text(
-                        text = "Upload otomatis ke Google Drive memerlukan GDRIVE_UPLOAD_WEBHOOK_URL atau GDRIVE_ACCESS_TOKEN di panel Secrets. Nama file tetap disimpan ke gbr1/gbr2.",
+                        text = "Upload Google Drive belum aktif pada APK ini. Tambahkan GDRIVE_UPLOAD_WEBHOOK_URL di panel Secrets lalu rebuild/install ulang APK.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = ext.textSecondary
+                        color = ext.systemRed
                     )
                 } else {
                     Text(
-                        text = "Foto otomatis diupload ke Google Drive (photo1/photo2) dan nama file ke gbr1/gbr2.",
+                        text = "Google Drive Webhook aktif: foto otomatis diupload (photo1/photo2) & nama file ke gbr1/gbr2.",
                         style = MaterialTheme.typography.labelSmall,
-                        color = ext.textSecondary
+                        color = ext.systemGreen
                     )
                 }
             }
