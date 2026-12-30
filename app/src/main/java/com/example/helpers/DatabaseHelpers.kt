@@ -3,6 +3,7 @@ package com.example.helpers
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.util.Base64
 import android.util.Log
 import com.example.data.local.SessionDao
 import kotlinx.coroutines.CancellationException
@@ -28,6 +29,7 @@ import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.PreparedStatement
 import java.sql.Statement
+import java.sql.Types
 
 /**
  * ============================================================================
@@ -851,7 +853,28 @@ object DatabaseHelpers {
                             val row = LinkedHashMap<String, String>(colCount)
                             for (i in 1..colCount) {
                                 val label = meta.getColumnLabel(i)
-                                row[label] = runCatching { rs.getString(i) ?: "" }.getOrDefault("")
+                                val colType = runCatching { meta.getColumnType(i) }.getOrDefault(Types.VARCHAR)
+                                val isBinary = colType == Types.BLOB ||
+                                    colType == Types.BINARY ||
+                                    colType == Types.VARBINARY ||
+                                    colType == Types.LONGVARBINARY
+                                row[label] = if (isBinary) {
+                                    runCatching {
+                                        val bytes = rs.getBytes(i)
+                                        if (bytes == null || bytes.isEmpty()) {
+                                            ""
+                                        } else {
+                                            val mime = detectImageMimeType(bytes)
+                                            if (mime != null) {
+                                                "data:$mime;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+                                            } else {
+                                                String(bytes, Charsets.UTF_8)
+                                            }
+                                        }
+                                    }.getOrDefault("")
+                                } else {
+                                    runCatching { rs.getString(i) ?: "" }.getOrDefault("")
+                                }
                             }
                             rows.add(row)
                         }
@@ -865,6 +888,41 @@ object DatabaseHelpers {
             Log.e(TAG, "selQry error: ${e.message}", e)
             Result.failure(e)
         }
+    }
+
+    private fun detectImageMimeType(bytes: ByteArray): String? {
+        if (bytes.size >= 3 &&
+            (bytes[0].toInt() and 0xFF) == 0xFF &&
+            (bytes[1].toInt() and 0xFF) == 0xD8 &&
+            (bytes[2].toInt() and 0xFF) == 0xFF
+        ) {
+            return "image/jpeg"
+        }
+        if (bytes.size >= 4 &&
+            (bytes[0].toInt() and 0xFF) == 0x89 &&
+            bytes[1].toInt() == 0x50 &&
+            bytes[2].toInt() == 0x4E &&
+            bytes[3].toInt() == 0x47
+        ) {
+            return "image/png"
+        }
+        if (bytes.size >= 4 &&
+            bytes[0].toInt() == 0x47 &&
+            bytes[1].toInt() == 0x49 &&
+            bytes[2].toInt() == 0x46 &&
+            bytes[3].toInt() == 0x38
+        ) {
+            return "image/gif"
+        }
+        if (bytes.size >= 12 &&
+            bytes[0].toInt() == 0x52 && bytes[1].toInt() == 0x49 &&
+            bytes[2].toInt() == 0x46 && bytes[3].toInt() == 0x46 &&
+            bytes[8].toInt() == 0x57 && bytes[9].toInt() == 0x45 &&
+            bytes[10].toInt() == 0x42 && bytes[11].toInt() == 0x50
+        ) {
+            return "image/webp"
+        }
+        return null
     }
 
     /**

@@ -5696,6 +5696,16 @@ class ExampleRobolectricTest {
             null,
             com.example.helpers.GoogleDriveUploadHelper.extractDriveFileId("not-a-drive-url")
         )
+        assertEquals(
+            listOf(
+                "https://drive.google.com/thumbnail?id=abc123&sz=w800",
+                "https://lh3.googleusercontent.com/d/abc123=w800",
+                "https://drive.google.com/uc?export=view&id=abc123"
+            ),
+            com.example.helpers.GoogleDriveUploadHelper.buildDriveImageCandidateUrls(
+                "https://drive.google.com/file/d/abc123/view?usp=drivesdk"
+            )
+        )
     }
 
     @Test

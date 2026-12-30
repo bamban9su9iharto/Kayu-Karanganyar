@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.Manifest
 import android.app.TimePickerDialog
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -121,8 +122,6 @@ import com.example.ui.viewmodel.extractTimePartPublic
 import com.example.ui.viewmodel.formatDurationSeconds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.Calendar
 import java.util.Locale
 
@@ -1287,19 +1286,15 @@ private fun decodeRebusanImage(context: Context, source: String): ImageBitmap? {
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
             }
             source.startsWith("http://", ignoreCase = true) || source.startsWith("https://", ignoreCase = true) -> {
-                val conn = (URL(source).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 3000
-                    readTimeout = 4000
-                    doInput = true
+                val bytes = GoogleDriveUploadHelper.downloadImageBytes(source) ?: return@runCatching null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 800) {
+                    sample *= 2
                 }
-                try {
-                    conn.inputStream.use { stream ->
-                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                        BitmapFactory.decodeStream(stream, null, opts)?.asImageBitmap()
-                    }
-                } finally {
-                    conn.disconnect()
-                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
             }
             else -> null
         }
@@ -1476,31 +1471,94 @@ private fun HarianDetailDialog(
                 DetailField("Waktu Mulai", row.waktuMulai.ifBlank { "-" })
                 DetailField("Waktu Selesai", row.waktuSelesai.ifBlank { "-" })
                 if (row.hasFoto) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val context = LocalContext.current
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (row.foto1.isNotBlank() || row.gbr1.isNotBlank()) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                RebusanPhotoThumb(row.foto1.ifBlank { row.gbr1 }, size = 84.dp)
+                            val isLink = row.foto1.startsWith("http", ignoreCase = true)
+                            val thumbSource1 = if (row.gbr1.startsWith("data:image", ignoreCase = true)) {
+                                row.gbr1
+                            } else {
+                                row.foto1.ifBlank { row.gbr1 }
+                            }
+                            val label1 = when {
+                                row.gbr1.startsWith("data:image", ignoreCase = true) -> "Foto 1 (DB)"
+                                row.gbr1.isNotBlank() -> row.gbr1
+                                else -> "Foto 1"
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(enabled = isLink) {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(row.foto1)))
+                                        }
+                                    }
+                            ) {
+                                RebusanPhotoThumb(thumbSource1, size = 96.dp)
+                                Spacer(Modifier.height(4.dp))
                                 Text(
-                                    row.gbr1.ifBlank { "Foto 1" },
+                                    label1,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = ext.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (isLink) {
+                                    Text(
+                                        "Buka Drive",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                         if (row.foto2.isNotBlank() || row.gbr2.isNotBlank()) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                RebusanPhotoThumb(row.foto2.ifBlank { row.gbr2 }, size = 84.dp)
+                            val isLink = row.foto2.startsWith("http", ignoreCase = true)
+                            val thumbSource2 = if (row.gbr2.startsWith("data:image", ignoreCase = true)) {
+                                row.gbr2
+                            } else {
+                                row.foto2.ifBlank { row.gbr2 }
+                            }
+                            val label2 = when {
+                                row.gbr2.startsWith("data:image", ignoreCase = true) -> "Foto 2 (DB)"
+                                row.gbr2.isNotBlank() -> row.gbr2
+                                else -> "Foto 2"
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(enabled = isLink) {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(row.foto2)))
+                                        }
+                                    }
+                            ) {
+                                RebusanPhotoThumb(thumbSource2, size = 96.dp)
+                                Spacer(Modifier.height(4.dp))
                                 Text(
-                                    row.gbr2.ifBlank { "Foto 2" },
+                                    label2,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = ext.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (isLink) {
+                                    Text(
+                                        "Buka Drive",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
+                    }
+                    if (row.foto1.isNotBlank()) {
+                        DetailField("Link Foto 1 (photo1)", row.foto1)
+                    }
+                    if (row.foto2.isNotBlank()) {
+                        DetailField("Link Foto 2 (photo2)", row.foto2)
                     }
                 }
             }
@@ -2025,12 +2083,15 @@ private fun HarianFormDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     RebusanPhotoPickerCard(
                         label = "Foto 1",
-                        previewSource = foto1Uri.ifBlank { foto1Url },
+                        previewSource = foto1Uri.ifBlank {
+                            if (gbr1Name.startsWith("data:image", ignoreCase = true)) gbr1Name else foto1Url
+                        },
                         fileNameHint = when {
                             foto1Uri.isNotBlank() -> {
                                 val idHint = existing?.id?.takeIf { it > 0L }?.toString() ?: "ID"
                                 "$idHint.FOTO 1.HHMMSS.jpg"
                             }
+                            gbr1Name.startsWith("data:image", ignoreCase = true) -> "Tersimpan di DB"
                             gbr1Name.isNotBlank() -> gbr1Name
                             foto1Url.isNotBlank() -> "Foto tersimpan"
                             else -> "ID.FOTO 1.HHMMSS.jpg"
@@ -2053,12 +2114,15 @@ private fun HarianFormDialog(
                     )
                     RebusanPhotoPickerCard(
                         label = "Foto 2",
-                        previewSource = foto2Uri.ifBlank { foto2Url },
+                        previewSource = foto2Uri.ifBlank {
+                            if (gbr2Name.startsWith("data:image", ignoreCase = true)) gbr2Name else foto2Url
+                        },
                         fileNameHint = when {
                             foto2Uri.isNotBlank() -> {
                                 val idHint = existing?.id?.takeIf { it > 0L }?.toString() ?: "ID"
                                 "$idHint.FOTO 2.HHMMSS.jpg"
                             }
+                            gbr2Name.startsWith("data:image", ignoreCase = true) -> "Tersimpan di DB"
                             gbr2Name.isNotBlank() -> gbr2Name
                             foto2Url.isNotBlank() -> "Foto tersimpan"
                             else -> "ID.FOTO 2.HHMMSS.jpg"

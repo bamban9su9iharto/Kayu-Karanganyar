@@ -95,6 +95,52 @@ object GoogleDriveUploadHelper {
         return "https://drive.google.com/file/d/${fileId.trim()}/view?usp=drivesdk"
     }
 
+    /**
+     * Mengubah tautan viewer Google Drive (`/file/d/<id>/view`) menjadi daftar URL
+     * gambar langsung agar bisa dirender sebagai thumbnail oleh `BitmapFactory`.
+     */
+    fun buildDriveImageCandidateUrls(source: String): List<String> {
+        val clean = source.trim()
+        if (clean.isBlank()) return emptyList()
+        val driveId = extractDriveFileId(clean)
+        return when {
+            driveId != null -> listOf(
+                "https://drive.google.com/thumbnail?id=$driveId&sz=w800",
+                "https://lh3.googleusercontent.com/d/$driveId=w800",
+                "https://drive.google.com/uc?export=view&id=$driveId"
+            )
+            clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true) -> {
+                listOf(clean)
+            }
+            else -> emptyList()
+        }
+    }
+
+    /**
+     * Mengunduh byte gambar dari URL (mendukung redirect lintas domain Google Drive).
+     */
+    fun downloadImageBytes(source: String): ByteArray? {
+        val candidates = buildDriveImageCandidateUrls(source)
+        for (url in candidates) {
+            val bytes = runCatching {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "Mozilla/5.0")
+                    .get()
+                    .build()
+                httpClient.newCall(request).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val contentType = resp.header("Content-Type").orEmpty()
+                    if (contentType.contains("text/html", ignoreCase = true)) return@use null
+                    val data = resp.body?.bytes() ?: return@use null
+                    data.takeIf { it.isNotEmpty() }
+                }
+            }.getOrNull()
+            if (bytes != null) return bytes
+        }
+        return null
+    }
+
     fun isConfigured(): Boolean {
         return getWebhookUrl().isNotBlank() || getAccessToken().isNotBlank()
     }
@@ -227,6 +273,81 @@ object GoogleDriveUploadHelper {
                 rawBytes to mimeType
             }
         }.getOrDefault(rawBytes to mimeType)
+    }
+
+    /**
+     * Mengompres gambar menjadi JPEG berukuran <= [maxBytes] agar muat ke kolom MySQL BLOB
+     * (batas maksimum tipe `BLOB` adalah 65.535 byte; default aman: 60.000 byte).
+     */
+    fun compressImageForMysqlBlob(
+        context: Context,
+        imageUri: Uri,
+        maxBytes: Int = 60_000
+    ): ByteArray? {
+        val rawBytes = runCatching {
+            context.contentResolver.openInputStream(imageUri)?.use { it.readBytes() }
+        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+
+        return compressBytesToMaxJpeg(rawBytes, maxBytes)
+    }
+
+    internal fun compressBytesToMaxJpeg(rawBytes: ByteArray, maxBytes: Int): ByteArray? {
+        if (rawBytes.isEmpty() || maxBytes <= 0) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return if (rawBytes.size <= maxBytes) rawBytes else null
+            }
+
+            var targetMaxDim = if (maxBytes >= 200_000) 1024 else 640
+            val qualities = listOf(78, 65, 52, 40, 30, 22)
+            var smallest: ByteArray? = null
+
+            repeat(4) {
+                val maxOrig = maxOf(bounds.outWidth, bounds.outHeight)
+                var sample = 1
+                while (maxOrig / sample > targetMaxDim * 2) {
+                    sample *= 2
+                }
+                val decoded = BitmapFactory.decodeByteArray(
+                    rawBytes,
+                    0,
+                    rawBytes.size,
+                    BitmapFactory.Options().apply { inSampleSize = sample }
+                ) ?: return@repeat
+
+                val scale = minOf(1f, targetMaxDim.toFloat() / maxOf(decoded.width, decoded.height).coerceAtLeast(1))
+                val scaled = if (scale < 0.99f) {
+                    val w = (decoded.width * scale).toInt().coerceAtLeast(1)
+                    val h = (decoded.height * scale).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                        if (it !== decoded) decoded.recycle()
+                    }
+                } else {
+                    decoded
+                }
+
+                try {
+                    for (q in qualities) {
+                        val out = ByteArrayOutputStream()
+                        scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
+                        val candidate = out.toByteArray()
+                        if (candidate.isNotEmpty() && (smallest == null || candidate.size < smallest.size)) {
+                            smallest = candidate
+                        }
+                        if (candidate.isNotEmpty() && candidate.size <= maxBytes) {
+                            return candidate
+                        }
+                    }
+                } finally {
+                    scaled.recycle()
+                }
+                targetMaxDim = (targetMaxDim * 0.7f).toInt().coerceAtLeast(120)
+            }
+
+            smallest?.takeIf { it.size <= maxBytes }
+        }.getOrNull()
     }
 
     private fun uploadViaWebhook(

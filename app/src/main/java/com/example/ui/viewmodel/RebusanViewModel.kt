@@ -671,13 +671,21 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 findExactCol(writable, "ket", "keterangan", "catatan", "note")?.let { col ->
                     values[col.name] = input.keterangan.trim()
                 }
-                // Pertahankan nilai foto/gambar lama jika user tidak mengganti
+                // Pertahankan nilai foto/gambar lama jika user tidak mengganti.
+                // Untuk kolom BLOB (gbr1/gbr2), jangan timpa binary image dengan String!
                 if (input.foto1Uri.isBlank()) {
                     findExactCol(writable, "photo1", "photo_1", "foto1", "foto_1")?.let { col ->
                         values[col.name] = input.foto1.trim()
                     }
                     findExactCol(writable, "gbr1", "gambar1", "gambar_1")?.let { col ->
-                        values[col.name] = input.gbr1.trim()
+                        if (col.dataType in BLOB_TYPES) {
+                            val wasCleared = input.existing?.gbr1?.isNotBlank() == true && input.gbr1.isBlank()
+                            if (wasCleared) {
+                                values[col.name] = if (col.isNullable) null else ByteArray(0)
+                            }
+                        } else {
+                            values[col.name] = input.gbr1.trim()
+                        }
                     }
                 }
                 if (input.foto2Uri.isBlank()) {
@@ -685,7 +693,14 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                         values[col.name] = input.foto2.trim()
                     }
                     findExactCol(writable, "gbr2", "gambar2", "gambar_2")?.let { col ->
-                        values[col.name] = input.gbr2.trim()
+                        if (col.dataType in BLOB_TYPES) {
+                            val wasCleared = input.existing?.gbr2?.isNotBlank() == true && input.gbr2.isBlank()
+                            if (wasCleared) {
+                                values[col.name] = if (col.isNullable) null else ByteArray(0)
+                            }
+                        } else {
+                            values[col.name] = input.gbr2.trim()
+                        }
                     }
                 }
 
@@ -732,6 +747,16 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 } else {
                     null
                 }
+                val gbr1Col = findExactCol(cachedColumns, "gbr1", "gambar1", "gambar_1")
+                if (gbr1Col != null && gbr1Col.dataType in BLOB_TYPES) {
+                    val maxBlobBytes = maxBlobBytesForType(gbr1Col.dataType)
+                    val blobBytes = GoogleDriveUploadHelper.compressImageForMysqlBlob(ctx, uri1, maxBlobBytes)
+                    if (blobBytes != null && blobBytes.isNotEmpty()) {
+                        photoUpdates[gbr1Col.name] = blobBytes
+                    } else {
+                        uploadWarnings.add("Foto 1 gagal dikompres ke kolom BLOB gbr1.")
+                    }
+                }
                 val uploadRes = GoogleDriveUploadHelper.uploadImageToRebusanFolder(
                     context = ctx,
                     imageUri = uri1,
@@ -742,7 +767,9 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 )
                 if (uploadRes.isSuccess) {
                     val driveUrl = uploadRes.getOrThrow()
-                    findExactCol(cachedColumns, "gbr1", "gambar1", "gambar_1")?.let { photoUpdates[it.name] = fileName1 }
+                    if (gbr1Col != null && gbr1Col.dataType !in BLOB_TYPES) {
+                        photoUpdates[gbr1Col.name] = fileName1
+                    }
                     findExactCol(cachedColumns, "photo1", "photo_1", "foto1", "foto_1")?.let { photoUpdates[it.name] = driveUrl }
                 } else {
                     uploadWarnings.add("Foto 1 ($fileName1): ${uploadRes.exceptionOrNull()?.message ?: "gagal upload"}")
@@ -761,6 +788,16 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 } else {
                     null
                 }
+                val gbr2Col = findExactCol(cachedColumns, "gbr2", "gambar2", "gambar_2")
+                if (gbr2Col != null && gbr2Col.dataType in BLOB_TYPES) {
+                    val maxBlobBytes = maxBlobBytesForType(gbr2Col.dataType)
+                    val blobBytes = GoogleDriveUploadHelper.compressImageForMysqlBlob(ctx, uri2, maxBlobBytes)
+                    if (blobBytes != null && blobBytes.isNotEmpty()) {
+                        photoUpdates[gbr2Col.name] = blobBytes
+                    } else {
+                        uploadWarnings.add("Foto 2 gagal dikompres ke kolom BLOB gbr2.")
+                    }
+                }
                 val uploadRes = GoogleDriveUploadHelper.uploadImageToRebusanFolder(
                     context = ctx,
                     imageUri = uri2,
@@ -771,7 +808,9 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 )
                 if (uploadRes.isSuccess) {
                     val driveUrl = uploadRes.getOrThrow()
-                    findExactCol(cachedColumns, "gbr2", "gambar2", "gambar_2")?.let { photoUpdates[it.name] = fileName2 }
+                    if (gbr2Col != null && gbr2Col.dataType !in BLOB_TYPES) {
+                        photoUpdates[gbr2Col.name] = fileName2
+                    }
                     findExactCol(cachedColumns, "photo2", "photo_2", "foto2", "foto_2")?.let { photoUpdates[it.name] = driveUrl }
                 } else {
                     uploadWarnings.add("Foto 2 ($fileName2): ${uploadRes.exceptionOrNull()?.message ?: "gagal upload"}")
@@ -873,6 +912,7 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 values[col.name] = when (col.dataType) {
                     in INT_TYPES -> 0
                     in FLOAT_TYPES -> 0.0
+                    in BLOB_TYPES -> ByteArray(0)
                     "date" -> todayIso
                     "datetime", "timestamp" -> "$todayIso 00:00:00"
                     "time" -> "00:00:00"
@@ -941,11 +981,20 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
     private fun bindVal(stmt: PreparedStatement, index: Int, value: Any?) {
         when (value) {
             null -> stmt.setNull(index, Types.NULL)
+            is ByteArray -> stmt.setBytes(index, value)
             is Int -> stmt.setInt(index, value)
             is Long -> stmt.setLong(index, value)
             is Double -> stmt.setDouble(index, value)
             is Boolean -> stmt.setInt(index, if (value) 1 else 0)
             else -> stmt.setString(index, value.toString())
+        }
+    }
+
+    private fun maxBlobBytesForType(dataType: String): Int {
+        return when (dataType.lowercase(Locale.ROOT)) {
+            "tinyblob" -> 240
+            "mediumblob", "longblob" -> 240_000
+            else -> 60_000 // MySQL BLOB limit is 65,535 bytes
         }
     }
 
@@ -997,6 +1046,7 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
     companion object {
         private val INT_TYPES = setOf("tinyint", "smallint", "mediumint", "int", "integer", "bigint", "bit", "bool", "boolean")
         private val FLOAT_TYPES = setOf("decimal", "numeric", "float", "double", "real")
+        private val BLOB_TYPES = setOf("blob", "tinyblob", "mediumblob", "longblob", "binary", "varbinary")
     }
 }
 
