@@ -82,13 +82,9 @@ data class RebusPlanningRow(
     val rawColumns: Map<String, String> = emptyMap()
 ) {
     val hasFoto: Boolean
-        get() = when (fotoAdaFlag) {
-            1 -> true
-            0 -> false
-            else -> foto1.isNotBlank() || foto2.isNotBlank() || gbr1.isNotBlank() || gbr2.isNotBlank()
-        }
+        get() = foto1.isNotBlank() || foto2.isNotBlank() || gbr1.isNotBlank() || gbr2.isNotBlank() || fotoAdaFlag == 1
     val adaFotoDisplay: String
-        get() = adaFoto.ifBlank { if (hasFoto) "ADA" else "" }
+        get() = if (hasFoto) "ADA" else ""
     val durasiDisplay: String
         get() = formatDurationSeconds(durasiDetik)
 }
@@ -147,8 +143,7 @@ data class PlanningFormInput(
     val gbr1: String = "",
     val gbr2: String = "",
     val foto1Uri: String = "",
-    val foto2Uri: String = "",
-    val adaFoto: String = ""
+    val foto2Uri: String = ""
 )
 
 /**
@@ -374,7 +369,7 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 select
                     a.*,
                     time_to_sec(timediff(a.selesei, a.mulai)) as durasi,
-                    if(coalesce(a.foto1, '') <> '' or coalesce(a.foto2, '') <> '', 1, 0) as fotoada
+                    if(coalesce(a.foto1, '') <> '' or coalesce(a.foto2, '') <> '', 1, 0) as foto_ada
                 from produksi.rebus_planning a
                 where date(a.tgl) between ? and ?
                 order by a.tgl desc
@@ -486,10 +481,6 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(isSaving = true, errorMessage = null, statusMessage = null) }
             val ctx = getApplication<Application>()
             val todayIso = input.tanggal.trim().ifBlank { AppHelpers.todayIsoDate() }
-            val hasAnyPhoto = input.foto1.isNotBlank() || input.foto2.isNotBlank() ||
-                input.gbr1.isNotBlank() || input.gbr2.isNotBlank() ||
-                input.foto1Uri.isNotBlank() || input.foto2Uri.isNotBlank()
-            val autoAdaFoto = if (hasAnyPhoto) "ADA" else ""
 
             var savedKeyCol = input.existing?.idKeyColumn.orEmpty()
             var savedIdRaw = input.existing?.idRawValue.orEmpty()
@@ -525,9 +516,6 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                     } else {
                         formatDateTimeValueForColumn(col, todayIso, input.waktuSelesai)
                     }
-                }
-                findCol(writable, "fotoada", "ada_foto", "has_foto", "status_foto")?.let { col ->
-                    values[col.name] = autoAdaFoto
                 }
 
                 // Pertahankan nilai foto/gambar lama jika user tidak mengganti.
@@ -1219,7 +1207,8 @@ fun mapRebusPlanningRow(raw: Map<String, String>): RebusPlanningRow {
     val waktuSelesaiRaw = pickValue(raw, listOf("selesei", "selesai", "waktu_selesai", "jam_selesai", "end_time", "end"))
     val tglRaw = pickValue(raw, listOf("tgl", "tanggal", "date", "tgl_planning", "tgl_tugas", "created_at"))
     val durasiRaw = pickValue(raw, listOf("durasi", "durasi_detik"))
-    val (fotoAdaCol, fotoAdaVal) = pickExactColumnAndValue(raw, "fotoada")
+    val (fotoAdaComputedCol, fotoAdaComputedVal) = pickExactColumnAndValue(raw, "foto_ada")
+    val (fotoAdaLegacyCol, fotoAdaLegacyVal) = pickExactColumnAndValue(raw, "fotoada")
     val foto1 = pickValue(raw, listOf("foto1", "foto_1", "photo1", "photo_1"))
     val foto2 = pickValue(raw, listOf("foto2", "foto_2", "photo2", "photo_2"))
     val gbr1 = pickValue(raw, listOf("gbr1", "gambar1", "gambar_1"))
@@ -1227,12 +1216,11 @@ fun mapRebusPlanningRow(raw: Map<String, String>): RebusPlanningRow {
     val adaFoto = pickValue(raw, listOf("ada_foto", "has_foto", "status_foto"))
 
     val hasAnyPhoto = foto1.isNotBlank() || foto2.isNotBlank() || gbr1.isNotBlank() || gbr2.isNotBlank()
-    val fotoAdaFlag: Int? = if (hasAnyPhoto) {
-        1
-    } else if (fotoAdaCol.isNotBlank()) {
-        if (isTruthyRebusanStatus(fotoAdaVal)) 1 else 0
-    } else {
-        0
+    val fotoAdaFlag: Int? = when {
+        hasAnyPhoto -> 1
+        fotoAdaComputedCol.isNotBlank() -> if (isTruthyRebusanStatus(fotoAdaComputedVal)) 1 else 0
+        fotoAdaLegacyCol.isNotBlank() -> if (isTruthyRebusanStatus(fotoAdaLegacyVal)) 1 else 0
+        else -> 0
     }
 
     val durasiDetik = parseDurationSeconds(durasiRaw)
