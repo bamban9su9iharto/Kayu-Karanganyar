@@ -732,7 +732,6 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 } else {
                     null
                 }
-                findExactCol(cachedColumns, "gbr1", "gambar1", "gambar_1")?.let { photoUpdates[it.name] = fileName1 }
                 val uploadRes = GoogleDriveUploadHelper.uploadImageToRebusanFolder(
                     context = ctx,
                     imageUri = uri1,
@@ -743,6 +742,7 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 )
                 if (uploadRes.isSuccess) {
                     val driveUrl = uploadRes.getOrThrow()
+                    findExactCol(cachedColumns, "gbr1", "gambar1", "gambar_1")?.let { photoUpdates[it.name] = fileName1 }
                     findExactCol(cachedColumns, "photo1", "photo_1", "foto1", "foto_1")?.let { photoUpdates[it.name] = driveUrl }
                 } else {
                     uploadWarnings.add("Foto 1 ($fileName1): ${uploadRes.exceptionOrNull()?.message ?: "gagal upload"}")
@@ -761,7 +761,6 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 } else {
                     null
                 }
-                findExactCol(cachedColumns, "gbr2", "gambar2", "gambar_2")?.let { photoUpdates[it.name] = fileName2 }
                 val uploadRes = GoogleDriveUploadHelper.uploadImageToRebusanFolder(
                     context = ctx,
                     imageUri = uri2,
@@ -772,6 +771,7 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 )
                 if (uploadRes.isSuccess) {
                     val driveUrl = uploadRes.getOrThrow()
+                    findExactCol(cachedColumns, "gbr2", "gambar2", "gambar_2")?.let { photoUpdates[it.name] = fileName2 }
                     findExactCol(cachedColumns, "photo2", "photo_2", "foto2", "foto_2")?.let { photoUpdates[it.name] = driveUrl }
                 } else {
                     uploadWarnings.add("Foto 2 ($fileName2): ${uploadRes.exceptionOrNull()?.message ?: "gagal upload"}")

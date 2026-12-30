@@ -36,6 +36,8 @@ object GoogleDriveUploadHelper {
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .followRedirects(true)
+            .followSslRedirects(true)
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(45, TimeUnit.SECONDS)
@@ -222,11 +224,21 @@ object GoogleDriveUploadHelper {
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         httpClient.newCall(request).execute().use { resp ->
-            val bodyText = resp.body?.string().orEmpty()
+            val bodyText = resp.body?.string().orEmpty().trim()
             if (!resp.isSuccessful) {
                 throw IllegalStateException("Upload Drive webhook gagal (${resp.code}): ${bodyText.take(180)}")
             }
+            if (bodyText.startsWith("<") || !bodyText.startsWith("{")) {
+                throw IllegalStateException(
+                    "Webhook mengembalikan halaman HTML, bukan JSON. Pastikan Google Apps Script di-deploy sebagai Web App dengan akses 'Anyone'."
+                )
+            }
             val json = JSONObject(bodyText)
+            val status = json.optString("status")
+            if (status.equals("error", ignoreCase = true) || (json.has("ok") && !json.optBoolean("ok", true))) {
+                val errMsg = json.optString("message").ifBlank { json.optString("error") }.ifBlank { "terjadi kesalahan di webhook" }
+                throw IllegalStateException("Webhook Google Drive error: $errMsg")
+            }
             val id = json.optString("id").ifBlank { json.optString("fileId") }
             val url = json.optString("url")
                 .ifBlank { json.optString("webViewLink") }
