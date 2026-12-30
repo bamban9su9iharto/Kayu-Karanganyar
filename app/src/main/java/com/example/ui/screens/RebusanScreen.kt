@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -1739,24 +1740,31 @@ private fun HarianFormDialog(
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var photoNotice by remember { mutableStateOf<String?>(null) }
 
-    val takePictureLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.TakePicture()
-    ) { success ->
-        val slot = pendingPhotoSlot
-        val uri = pendingCameraUri
-        if (success && uri != null && slot != null) {
-            photoNotice = null
-            if (slot == 1) {
-                foto1Uri = uri.toString()
-            } else {
-                foto2Uri = uri.toString()
+    val isPreview = LocalInspectionMode.current
+
+    val takePictureLauncher = if (!isPreview) {
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.TakePicture()
+        ) { success ->
+            val slot = pendingPhotoSlot
+            val uri = pendingCameraUri
+            if (success && uri != null && slot != null) {
+                photoNotice = null
+                if (slot == 1) {
+                    foto1Uri = uri.toString()
+                } else {
+                    foto2Uri = uri.toString()
+                }
             }
+            pendingPhotoSlot = null
+            pendingCameraUri = null
         }
-        pendingPhotoSlot = null
-        pendingCameraUri = null
+    } else {
+        null
     }
 
     fun startCameraForSlot(slot: Int) {
+        if (isPreview || takePictureLauncher == null) return
         runCatching {
             val prefix = if (slot == 1) "foto1" else "foto2"
             val uri = GoogleDriveUploadHelper.createCameraPhotoUri(context, prefix)
@@ -1770,34 +1778,43 @@ private fun HarianFormDialog(
         }
     }
 
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        val slot = pendingPhotoSlot
-        if (granted && slot != null) {
-            startCameraForSlot(slot)
-        } else {
-            pendingPhotoSlot = null
-            photoNotice = "Izin kamera ditolak. Gunakan Galeri untuk memilih foto."
-        }
-    }
-
-    val pickMediaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        val slot = pendingPhotoSlot
-        if (uri != null && slot != null) {
-            photoNotice = null
-            if (slot == 1) {
-                foto1Uri = uri.toString()
+    val cameraPermissionLauncher = if (!isPreview) {
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            val slot = pendingPhotoSlot
+            if (granted && slot != null) {
+                startCameraForSlot(slot)
             } else {
-                foto2Uri = uri.toString()
+                pendingPhotoSlot = null
+                photoNotice = "Izin kamera ditolak. Gunakan Galeri untuk memilih foto."
             }
         }
-        pendingPhotoSlot = null
+    } else {
+        null
+    }
+
+    val pickMediaLauncher = if (!isPreview) {
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickVisualMedia()
+        ) { uri ->
+            val slot = pendingPhotoSlot
+            if (uri != null && slot != null) {
+                photoNotice = null
+                if (slot == 1) {
+                    foto1Uri = uri.toString()
+                } else {
+                    foto2Uri = uri.toString()
+                }
+            }
+            pendingPhotoSlot = null
+        }
+    } else {
+        null
     }
 
     fun requestCameraForSlot(slot: Int) {
+        if (isPreview || cameraPermissionLauncher == null) return
         val hasPerm = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.CAMERA
@@ -1811,6 +1828,7 @@ private fun HarianFormDialog(
     }
 
     fun requestGalleryForSlot(slot: Int) {
+        if (isPreview || pickMediaLauncher == null) return
         pendingPhotoSlot = slot
         pickMediaLauncher.launch(
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -2386,13 +2404,14 @@ private fun RebusanPhotoPickerCard(
     }
 }
 
-@Preview(name = "Rebusan - Planning Sawmill", showBackground = true, widthDp = 412, heightDp = 820)
+@Preview(name = "Rebusan - Planning Belum Checklist", showBackground = true, showSystemUi = true)
 @Composable
 private fun RebusanPlanningPreview() {
     KayuKaranganyarTheme {
         RebusanContent(
             uiState = RebusanUiState(
                 selectedTab = RebusanTab.PLANNING_SAWMILL,
+                selectedPlanningTab = PlanningChecklistTab.BELUM_CHECKLIST,
                 periods = listOf(SepekanPeriodEntity("Desember 2026", "2026-12-01", "2026-12-31", 0)),
                 selectedPeriod = SepekanPeriodEntity("Desember 2026", "2026-12-01", "2026-12-31", 0),
                 planningRows = listOf(
@@ -2400,23 +2419,28 @@ private fun RebusanPlanningPreview() {
                         id = 1L,
                         tanggal = "2026-12-21",
                         tanggalDisplay = "21/12/2026",
-                        statusDone = true,
-                        namaTugas = "Sawmill",
-                        waktuMulai = "10.18.46",
-                        waktuSelesai = "10.17.31"
+                        statusDone = false,
+                        stt = 0,
+                        namaTugas = "Ripsaw",
+                        catatan = "Menunggu shift",
+                        waktuMulai = "08:00:00",
+                        waktuSelesai = "09:15:00",
+                        durasiDetik = 4500L,
+                        fotoAdaFlag = 0
                     ),
                     RebusPlanningRow(
                         id = 2L,
                         tanggal = "2026-12-21",
                         tanggalDisplay = "21/12/2026",
                         statusDone = true,
+                        stt = 1,
                         namaTugas = "Obat papan dan log",
                         catatan = "Area gudang 2",
-                        waktuMulai = "10.19.46",
-                        waktuSelesai = "10.17.10",
+                        waktuMulai = "10:19:46",
+                        waktuSelesai = "12:19:46",
+                        durasiDetik = 7200L,
                         foto1 = "foto1.jpg",
-                        foto2 = "foto2.jpg",
-                        adaFoto = "ADA"
+                        fotoAdaFlag = 1
                     )
                 )
             ),
@@ -2426,6 +2450,7 @@ private fun RebusanPlanningPreview() {
                 detailMessage = "Terhubung"
             ),
             onSelectTab = {},
+            onSelectPlanningTab = {},
             onSelectPeriod = {},
             onSearchQueryChange = {},
             onRefresh = {},
@@ -2441,7 +2466,69 @@ private fun RebusanPlanningPreview() {
     }
 }
 
-@Preview(name = "Rebusan - Input Harian Sawmill", showBackground = true, widthDp = 412, heightDp = 820)
+@Preview(name = "Rebusan - Planning Checklist", showBackground = true, showSystemUi = true)
+@Composable
+private fun RebusanPlanningChecklistPreview() {
+    KayuKaranganyarTheme {
+        RebusanContent(
+            uiState = RebusanUiState(
+                selectedTab = RebusanTab.PLANNING_SAWMILL,
+                selectedPlanningTab = PlanningChecklistTab.CHECKLIST,
+                periods = listOf(SepekanPeriodEntity("Desember 2026", "2026-12-01", "2026-12-31", 0)),
+                selectedPeriod = SepekanPeriodEntity("Desember 2026", "2026-12-01", "2026-12-31", 0),
+                planningRows = listOf(
+                    RebusPlanningRow(
+                        id = 1L,
+                        tanggal = "2026-12-21",
+                        tanggalDisplay = "21/12/2026",
+                        statusDone = true,
+                        stt = 1,
+                        namaTugas = "Sawmill",
+                        catatan = "Shift pagi",
+                        waktuMulai = "08:00:00",
+                        waktuSelesai = "10:15:30",
+                        durasiDetik = 8130L,
+                        fotoAdaFlag = 0
+                    ),
+                    RebusPlanningRow(
+                        id = 2L,
+                        tanggal = "2026-12-21",
+                        tanggalDisplay = "21/12/2026",
+                        statusDone = true,
+                        stt = 1,
+                        namaTugas = "Obat papan dan log",
+                        catatan = "Area gudang 2",
+                        waktuMulai = "10:19:46",
+                        waktuSelesai = "12:19:46",
+                        durasiDetik = 7200L,
+                        foto1 = "foto1.jpg",
+                        fotoAdaFlag = 1
+                    )
+                )
+            ),
+            session = ActiveUserSession(isLoggedIn = true, nama = "Afid", nik = "001", permPenerimaan = true),
+            connectionState = DatabaseHelpers.ConnectionProbeResult(
+                routeMode = DatabaseHelpers.NetworkRouteMode.LAN_DIRECT,
+                detailMessage = "Terhubung"
+            ),
+            onSelectTab = {},
+            onSelectPlanningTab = {},
+            onSelectPeriod = {},
+            onSearchQueryChange = {},
+            onRefresh = {},
+            onSavePlanning = {},
+            onTogglePlanningStatus = {},
+            onDeletePlanning = {},
+            onSaveHarian = {},
+            onDeleteHarian = {},
+            onDismissMessage = {},
+            onHomeClick = {},
+            onLogoutClick = {}
+        )
+    }
+}
+
+@Preview(name = "Rebusan - Input Harian Sawmill", showBackground = true, showSystemUi = true)
 @Composable
 private fun RebusanHarianPreview() {
     KayuKaranganyarTheme {
@@ -2456,12 +2543,16 @@ private fun RebusanHarianPreview() {
                         tanggal = "2026-01-21",
                         tanggalDisplay = "21/01/2026",
                         adaFoto = "FOTO",
+                        fotoAdaFlag = 1,
                         jenisPekerjaan = "OBAT PAPAN",
-                        waktuMulai = "21/01/2026 15.50.00",
-                        waktuSelesai = "",
-                        orang = "1",
+                        waktuMulai = "21/01/2026 08:37:44",
+                        waktuSelesai = "21/01/2026 09:43:14",
+                        cbm = 2.35,
+                        orang = "2",
                         keterangan = "Bayur afkir",
-                        foto1 = "obat1.jpg"
+                        durasiDetik = 3930L,
+                        foto1 = "obat1.jpg",
+                        gbr1 = "1.FOTO 1.083744.jpg"
                     )
                 )
             ),
@@ -2471,6 +2562,7 @@ private fun RebusanHarianPreview() {
                 detailMessage = "Terhubung"
             ),
             onSelectTab = {},
+            onSelectPlanningTab = {},
             onSelectPeriod = {},
             onSearchQueryChange = {},
             onRefresh = {},
@@ -2482,6 +2574,96 @@ private fun RebusanHarianPreview() {
             onDismissMessage = {},
             onHomeClick = {},
             onLogoutClick = {}
+        )
+    }
+}
+
+@Preview(name = "Rebusan - Dialog Tambah Input Harian", showBackground = true, widthDp = 412, heightDp = 820)
+@Composable
+private fun HarianFormDialogPreview() {
+    KayuKaranganyarTheme {
+        HarianFormDialog(
+            existing = null,
+            onSave = {},
+            onDismiss = {}
+        )
+    }
+}
+
+@Preview(name = "Rebusan - Dialog Jenis Pekerjaan", showBackground = true, widthDp = 412, heightDp = 520)
+@Composable
+private fun JenisPekerjaanPickerDialogPreview() {
+    KayuKaranganyarTheme {
+        JenisPekerjaanPickerDialog(
+            initialSelection = "OBAT LOG, OBAT PAPAN",
+            onDone = {},
+            onDismiss = {}
+        )
+    }
+}
+
+@Preview(name = "Rebusan - Dialog Tambah Planning", showBackground = true, widthDp = 412, heightDp = 760)
+@Composable
+private fun PlanningFormDialogPreview() {
+    KayuKaranganyarTheme {
+        PlanningFormDialog(
+            existing = null,
+            onSave = {},
+            onDismiss = {}
+        )
+    }
+}
+
+@Preview(name = "Rebusan - Dialog Detail Planning", showBackground = true, widthDp = 412, heightDp = 640)
+@Composable
+private fun PlanningDetailDialogPreview() {
+    KayuKaranganyarTheme {
+        PlanningDetailDialog(
+            row = RebusPlanningRow(
+                id = 2L,
+                tanggal = "2026-12-21",
+                tanggalDisplay = "21/12/2026",
+                statusDone = true,
+                stt = 1,
+                namaTugas = "Obat papan dan log",
+                catatan = "Area gudang 2",
+                waktuMulai = "10:19:46",
+                waktuSelesai = "12:19:46",
+                durasiDetik = 7200L,
+                foto1 = "foto1.jpg",
+                fotoAdaFlag = 1
+            ),
+            onToggleStatus = {},
+            onEdit = {},
+            onDelete = {},
+            onDismiss = {}
+        )
+    }
+}
+
+@Preview(name = "Rebusan - Dialog Detail Input Harian", showBackground = true, widthDp = 412, heightDp = 640)
+@Composable
+private fun HarianDetailDialogPreview() {
+    KayuKaranganyarTheme {
+        HarianDetailDialog(
+            row = RebusanHarianRow(
+                id = 1L,
+                tanggal = "2026-12-29",
+                tanggalDisplay = "29/12/2026",
+                adaFoto = "FOTO",
+                fotoAdaFlag = 1,
+                jenisPekerjaan = "OBAT LOG, OBAT PAPAN",
+                waktuMulai = "29/12/2026 08:37:44",
+                waktuSelesai = "29/12/2026 09:43:14",
+                cbm = 2.35,
+                orang = "2",
+                keterangan = "Area rebusan 1",
+                durasiDetik = 3930L,
+                gbr1 = "1.FOTO 1.083744.jpg"
+            ),
+            onEdit = {},
+            onDelete = {},
+            onDismiss = {}
         )
     }
 }
