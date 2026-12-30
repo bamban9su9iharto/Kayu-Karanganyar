@@ -31,6 +31,26 @@ import java.util.concurrent.TimeUnit
 object GoogleDriveUploadHelper {
 
     const val REBUSAN_DRIVE_FOLDER_ID = "1kKVm2t4SCaDk8-8up2QUaRN04x6bhWEJ"
+
+    /**
+     * Target folder/webhook Google Drive untuk masing-masing modul.
+     * - [INPUT_HARIAN]: `1.INPUT HARIAN_Images` (`GDRIVE_UPLOAD_WEBHOOK_URL`)
+     * - [PLANNING_SAWMILL]: `3.PLANNING SAWMILL_Images` (`GDRIVE_PLANNING_WEBHOOK_URL`)
+     */
+    enum class DriveUploadTarget(
+        val defaultFolderId: String,
+        val secretName: String
+    ) {
+        INPUT_HARIAN(
+            defaultFolderId = REBUSAN_DRIVE_FOLDER_ID,
+            secretName = "GDRIVE_UPLOAD_WEBHOOK_URL"
+        ),
+        PLANNING_SAWMILL(
+            defaultFolderId = "",
+            secretName = "GDRIVE_PLANNING_WEBHOOK_URL"
+        )
+    }
+
     private const val DRIVE_FILES_API = "https://www.googleapis.com/drive/v3/files"
     private const val DRIVE_UPLOAD_ENDPOINT =
         "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink"
@@ -141,13 +161,35 @@ object GoogleDriveUploadHelper {
         return null
     }
 
-    fun isConfigured(): Boolean {
-        return getWebhookUrl().isNotBlank() || getAccessToken().isNotBlank()
+    fun isConfigured(target: DriveUploadTarget = DriveUploadTarget.INPUT_HARIAN): Boolean {
+        val webhookOk = getWebhookUrl(target).isNotBlank()
+        val tokenOk = target.defaultFolderId.isNotBlank() && getAccessToken().isNotBlank()
+        return webhookOk || tokenOk
     }
 
-    private fun getWebhookUrl(): String {
-        val raw = runCatching { BuildConfig.GDRIVE_UPLOAD_WEBHOOK_URL }.getOrDefault("").trim()
-        return if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+    fun isPlanningWebhookConfigured(): Boolean {
+        return getPlanningWebhookUrl().isNotBlank()
+    }
+
+    private fun getWebhookUrl(target: DriveUploadTarget = DriveUploadTarget.INPUT_HARIAN): String {
+        val raw = when (target) {
+            DriveUploadTarget.INPUT_HARIAN ->
+                runCatching { BuildConfig.GDRIVE_UPLOAD_WEBHOOK_URL }.getOrDefault("")
+            DriveUploadTarget.PLANNING_SAWMILL ->
+                runCatching { BuildConfig.GDRIVE_PLANNING_WEBHOOK_URL }.getOrDefault("")
+        }.trim()
+        return normalizeWebhookUrl(raw)
+    }
+
+    private fun getPlanningWebhookUrl(): String {
+        return getWebhookUrl(DriveUploadTarget.PLANNING_SAWMILL)
+    }
+
+    private fun normalizeWebhookUrl(raw: String): String {
+        return if (
+            !raw.endsWith("_DEFAULT_VALUE") &&
+            (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true))
+        ) {
             raw
         } else {
             ""
@@ -203,14 +245,57 @@ object GoogleDriveUploadHelper {
         mimeType: String = "image/jpeg",
         existingFileId: String? = null,
         replacePrefix: String? = null
+    ): Result<String> = uploadImageToFolder(
+        context = context,
+        imageUri = imageUri,
+        fileName = fileName,
+        target = DriveUploadTarget.INPUT_HARIAN,
+        mimeType = mimeType,
+        existingFileId = existingFileId,
+        replacePrefix = replacePrefix
+    )
+
+    suspend fun uploadImageToPlanningFolder(
+        context: Context,
+        imageUri: Uri,
+        fileName: String,
+        mimeType: String = "image/jpeg",
+        existingFileId: String? = null,
+        replacePrefix: String? = null,
+        folderIdOverride: String? = null
+    ): Result<String> = uploadImageToFolder(
+        context = context,
+        imageUri = imageUri,
+        fileName = fileName,
+        target = DriveUploadTarget.PLANNING_SAWMILL,
+        mimeType = mimeType,
+        existingFileId = existingFileId,
+        replacePrefix = replacePrefix,
+        folderIdOverride = folderIdOverride
+    )
+
+    suspend fun uploadImageToFolder(
+        context: Context,
+        imageUri: Uri,
+        fileName: String,
+        target: DriveUploadTarget = DriveUploadTarget.INPUT_HARIAN,
+        mimeType: String = "image/jpeg",
+        existingFileId: String? = null,
+        replacePrefix: String? = null,
+        folderIdOverride: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
-        val webhookUrl = getWebhookUrl()
-        val accessToken = getAccessToken()
+        val webhookUrl = getWebhookUrl(target)
+        val effectiveFolderId = folderIdOverride?.trim().takeUnless { it.isNullOrBlank() }
+            ?: target.defaultFolderId
+        val accessToken = if (effectiveFolderId.isNotBlank()) getAccessToken() else ""
         if (webhookUrl.isBlank() && accessToken.isBlank()) {
+            val hint = if (target == DriveUploadTarget.PLANNING_SAWMILL) {
+                "Tambahkan ${target.secretName} di Secrets panel AI Studio untuk folder PLANNING SAWMILL_Images."
+            } else {
+                "Tambahkan ${target.secretName} atau GDRIVE_ACCESS_TOKEN di Secrets panel AI Studio."
+            }
             return@withContext Result.failure(
-                IllegalStateException(
-                    "Kredensial upload Google Drive belum diatur. Tambahkan GDRIVE_UPLOAD_WEBHOOK_URL atau GDRIVE_ACCESS_TOKEN di Secrets panel AI Studio."
-                )
+                IllegalStateException("Kredensial upload Google Drive belum diatur. $hint")
             )
         }
 
@@ -230,6 +315,7 @@ object GoogleDriveUploadHelper {
             if (webhookUrl.isNotBlank()) {
                 uploadViaWebhook(
                     webhookUrl = webhookUrl,
+                    folderId = effectiveFolderId,
                     fileName = fileName,
                     mimeType = uploadMime,
                     bytes = uploadBytes,
@@ -239,6 +325,7 @@ object GoogleDriveUploadHelper {
             } else {
                 uploadViaDriveApiV3(
                     accessToken = accessToken,
+                    folderId = effectiveFolderId,
                     fileName = fileName,
                     mimeType = uploadMime,
                     bytes = uploadBytes,
@@ -352,6 +439,7 @@ object GoogleDriveUploadHelper {
 
     private fun uploadViaWebhook(
         webhookUrl: String,
+        folderId: String,
         fileName: String,
         mimeType: String,
         bytes: ByteArray,
@@ -359,7 +447,9 @@ object GoogleDriveUploadHelper {
         replacePrefix: String?
     ): String {
         val payload = JSONObject().apply {
-            put("folderId", REBUSAN_DRIVE_FOLDER_ID)
+            if (folderId.isNotBlank()) {
+                put("folderId", folderId)
+            }
             put("fileName", fileName)
             put("mimeType", mimeType)
             put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
@@ -409,6 +499,7 @@ object GoogleDriveUploadHelper {
 
     private fun uploadViaDriveApiV3(
         accessToken: String,
+        folderId: String,
         fileName: String,
         mimeType: String,
         bytes: ByteArray,
@@ -416,7 +507,7 @@ object GoogleDriveUploadHelper {
         replacePrefix: String?
     ): String {
         val prefixMatches = if (!replacePrefix.isNullOrBlank()) {
-            findDriveFilesByPrefix(accessToken, REBUSAN_DRIVE_FOLDER_ID, replacePrefix)
+            findDriveFilesByPrefix(accessToken, folderId, replacePrefix)
         } else {
             emptyList()
         }
@@ -442,7 +533,7 @@ object GoogleDriveUploadHelper {
         }
 
         // Fallback create baru jika belum ada file lama atau file lama sudah terhapus (404)
-        val createdUrl = createDriveFile(accessToken, fileName, mimeType, bytes)
+        val createdUrl = createDriveFile(accessToken, folderId, fileName, mimeType, bytes)
         prefixMatches.forEach { dupId ->
             if (dupId != extractDriveFileId(createdUrl)) {
                 trashDriveFileQuietly(accessToken, dupId)
@@ -527,13 +618,14 @@ object GoogleDriveUploadHelper {
 
     private fun createDriveFile(
         accessToken: String,
+        folderId: String,
         fileName: String,
         mimeType: String,
         bytes: ByteArray
     ): String {
         val metadata = JSONObject().apply {
             put("name", fileName)
-            put("parents", JSONArray().put(REBUSAN_DRIVE_FOLDER_ID))
+            put("parents", JSONArray().put(folderId))
         }
         val multipartBody = MultipartBody.Builder()
             .setType("multipart/related".toMediaType())

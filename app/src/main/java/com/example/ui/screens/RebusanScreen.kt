@@ -1379,17 +1379,86 @@ private fun PlanningDetailDialog(
                 DetailField("Waktu Selesai", row.waktuSelesai.ifBlank { "-" })
                 DetailField("Foto", if (row.hasFoto) "Ada Foto" else "Tidak Ada Foto")
                 if (row.hasFoto) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (row.foto1.isNotBlank()) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                RebusanPhotoThumb(row.foto1, size = 84.dp)
-                                Text("Foto 1", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                    val context = LocalContext.current
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (row.foto1.isNotBlank() || row.gbr1.isNotBlank()) {
+                            val isLink = row.foto1.startsWith("http", ignoreCase = true)
+                            val thumbSource1 = if (row.gbr1.startsWith("data:image", ignoreCase = true)) {
+                                row.gbr1
+                            } else {
+                                row.foto1.ifBlank { row.gbr1 }
+                            }
+                            val label1 = when {
+                                row.gbr1.startsWith("data:image", ignoreCase = true) -> "Foto 1 (DB)"
+                                row.gbr1.isNotBlank() -> row.gbr1
+                                else -> "Foto 1"
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(enabled = isLink) {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(row.foto1)))
+                                        }
+                                    }
+                            ) {
+                                RebusanPhotoThumb(thumbSource1, size = 96.dp)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    label1,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (isLink) {
+                                    Text(
+                                        "Buka Drive",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
-                        if (row.foto2.isNotBlank()) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                RebusanPhotoThumb(row.foto2, size = 84.dp)
-                                Text("Foto 2", style = MaterialTheme.typography.labelSmall, color = ext.textSecondary)
+                        if (row.foto2.isNotBlank() || row.gbr2.isNotBlank()) {
+                            val isLink = row.foto2.startsWith("http", ignoreCase = true)
+                            val thumbSource2 = if (row.gbr2.startsWith("data:image", ignoreCase = true)) {
+                                row.gbr2
+                            } else {
+                                row.foto2.ifBlank { row.gbr2 }
+                            }
+                            val label2 = when {
+                                row.gbr2.startsWith("data:image", ignoreCase = true) -> "Foto 2 (DB)"
+                                row.gbr2.isNotBlank() -> row.gbr2
+                                else -> "Foto 2"
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(enabled = isLink) {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(row.foto2)))
+                                        }
+                                    }
+                            ) {
+                                RebusanPhotoThumb(thumbSource2, size = 96.dp)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    label2,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ext.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (isLink) {
+                                    Text(
+                                        "Buka Drive",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                     }
@@ -1619,15 +1688,161 @@ private fun PlanningFormDialog(
     onSave: (PlanningFormInput) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var tanggal by remember(existing) { mutableStateOf(existing?.tanggal?.ifBlank { AppHelpers.todayIsoDate() } ?: AppHelpers.todayIsoDate()) }
+    val context = LocalContext.current
+    val ext = LocalKayuColors.current
+
+    var tanggal by remember(existing) {
+        mutableStateOf(existing?.tanggal?.ifBlank { AppHelpers.todayIsoDate() } ?: AppHelpers.todayIsoDate())
+    }
     var namaTugas by remember(existing) { mutableStateOf(existing?.namaTugas.orEmpty()) }
     var catatan by remember(existing) { mutableStateOf(existing?.catatan.orEmpty()) }
-    var waktuMulai by remember(existing) { mutableStateOf(existing?.waktuMulai.orEmpty()) }
-    var waktuSelesai by remember(existing) { mutableStateOf(existing?.waktuSelesai.orEmpty()) }
-    var foto1 by remember(existing) { mutableStateOf(existing?.foto1.orEmpty()) }
-    var foto2 by remember(existing) { mutableStateOf(existing?.foto2.orEmpty()) }
-    var adaFoto by remember(existing) { mutableStateOf(existing?.adaFoto.orEmpty()) }
+    var waktuMulai by remember(existing) {
+        mutableStateOf(
+            if (existing != null) {
+                extractTimePartPublic(existing.waktuMulai).orEmpty()
+            } else {
+                currentTimeHhMmSs()
+            }
+        )
+    }
+    var waktuSelesai by remember(existing) {
+        mutableStateOf(
+            if (existing != null) {
+                extractTimePartPublic(existing.waktuSelesai).orEmpty()
+            } else {
+                ""
+            }
+        )
+    }
+    var foto1Url by remember(existing) { mutableStateOf(existing?.foto1.orEmpty()) }
+    var foto2Url by remember(existing) { mutableStateOf(existing?.foto2.orEmpty()) }
+    var gbr1Name by remember(existing) { mutableStateOf(existing?.gbr1.orEmpty()) }
+    var gbr2Name by remember(existing) { mutableStateOf(existing?.gbr2.orEmpty()) }
+    var foto1Uri by remember(existing) { mutableStateOf("") }
+    var foto2Uri by remember(existing) { mutableStateOf("") }
     var statusDone by remember(existing) { mutableStateOf(existing?.statusDone ?: false) }
+
+    var pendingPhotoSlot by remember { mutableStateOf<Int?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var photoNotice by remember { mutableStateOf<String?>(null) }
+
+    val isPreview = LocalInspectionMode.current
+
+    val takePictureLauncher = if (!isPreview) {
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.TakePicture()
+        ) { success ->
+            val slot = pendingPhotoSlot
+            val uri = pendingCameraUri
+            if (success && uri != null && slot != null) {
+                photoNotice = null
+                if (slot == 1) {
+                    foto1Uri = uri.toString()
+                } else {
+                    foto2Uri = uri.toString()
+                }
+            }
+            pendingPhotoSlot = null
+            pendingCameraUri = null
+        }
+    } else {
+        null
+    }
+
+    fun startCameraForSlot(slot: Int) {
+        if (isPreview || takePictureLauncher == null) return
+        runCatching {
+            val prefix = if (slot == 1) "planning_foto1" else "planning_foto2"
+            val uri = GoogleDriveUploadHelper.createCameraPhotoUri(context, prefix)
+            pendingPhotoSlot = slot
+            pendingCameraUri = uri
+            takePictureLauncher.launch(uri)
+        }.onFailure { err ->
+            pendingPhotoSlot = null
+            pendingCameraUri = null
+            photoNotice = "Gagal membuka kamera: ${err.message ?: "tidak tersedia"}"
+        }
+    }
+
+    val cameraPermissionLauncher = if (!isPreview) {
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            val slot = pendingPhotoSlot
+            if (granted && slot != null) {
+                startCameraForSlot(slot)
+            } else {
+                pendingPhotoSlot = null
+                photoNotice = "Izin kamera ditolak. Gunakan Galeri untuk memilih foto."
+            }
+        }
+    } else {
+        null
+    }
+
+    val pickMediaLauncher = if (!isPreview) {
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.PickVisualMedia()
+        ) { uri ->
+            val slot = pendingPhotoSlot
+            if (uri != null && slot != null) {
+                photoNotice = null
+                if (slot == 1) {
+                    foto1Uri = uri.toString()
+                } else {
+                    foto2Uri = uri.toString()
+                }
+            }
+            pendingPhotoSlot = null
+        }
+    } else {
+        null
+    }
+
+    fun requestCameraForSlot(slot: Int) {
+        if (isPreview || cameraPermissionLauncher == null) return
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            startCameraForSlot(slot)
+        } else {
+            pendingPhotoSlot = slot
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    fun requestGalleryForSlot(slot: Int) {
+        if (isPreview || pickMediaLauncher == null) return
+        pendingPhotoSlot = slot
+        pickMediaLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+
+    fun openTimePicker(currentValue: String, defaultSeconds: String, onPicked: (String) -> Unit) {
+        val now = Calendar.getInstance()
+        val parsed = extractTimePartPublic(currentValue)
+        val parts = parsed?.split(":") ?: emptyList()
+        val initHour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: now.get(Calendar.HOUR_OF_DAY)
+        val initMinute = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: now.get(Calendar.MINUTE)
+        val keepSeconds = parts.getOrNull(2)?.filter { it.isDigit() }?.padStart(2, '0')?.take(2)
+            ?: defaultSeconds
+        TimePickerDialog(
+            context,
+            { _, hourOfDay, minute ->
+                onPicked(String.format(Locale.ROOT, "%02d:%02d:%s", hourOfDay, minute, keepSeconds))
+            },
+            initHour,
+            initMinute,
+            true
+        ).show()
+    }
+
+    val isDriveConfigured = remember {
+        !isPreview && GoogleDriveUploadHelper.isPlanningWebhookConfigured()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1675,7 +1890,28 @@ private fun PlanningFormDialog(
                         label = { Text("Waktu Mulai") },
                         placeholder = { Text("HH:MM:SS") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    val sec = String.format(
+                                        Locale.ROOT,
+                                        "%02d",
+                                        Calendar.getInstance().get(Calendar.SECOND)
+                                    )
+                                    openTimePicker(waktuMulai, sec) { waktuMulai = it }
+                                },
+                                modifier = Modifier.testTag("rebusan_planning_mulai_picker")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccessTime,
+                                    contentDescription = "Pilih waktu mulai",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("rebusan_planning_mulai_input")
                     )
                     OutlinedTextField(
                         value = waktuSelesai,
@@ -1683,32 +1919,112 @@ private fun PlanningFormDialog(
                         label = { Text("Waktu Selesai") },
                         placeholder = { Text("HH:MM:SS") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f)
+                        trailingIcon = {
+                            IconButton(
+                                onClick = {
+                                    openTimePicker(waktuSelesai, "00") { waktuSelesai = it }
+                                },
+                                modifier = Modifier.testTag("rebusan_planning_selesai_picker")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AccessTime,
+                                    contentDescription = "Pilih waktu selesai",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("rebusan_planning_selesai_input")
                     )
                 }
+
+                // Foto 1 & Foto 2 pickers (Kamera / Galeri -> Google Drive GDRIVE_PLANNING_WEBHOOK_URL + gbr1/gbr2)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = foto1,
-                        onValueChange = { foto1 = it },
-                        label = { Text("Foto 1 (URL/Path)") },
-                        singleLine = true,
+                    RebusanPhotoPickerCard(
+                        label = "Foto 1",
+                        previewSource = foto1Uri.ifBlank {
+                            if (gbr1Name.startsWith("data:image", ignoreCase = true)) gbr1Name else foto1Url
+                        },
+                        fileNameHint = when {
+                            foto1Uri.isNotBlank() -> {
+                                val idHint = existing?.id?.takeIf { it > 0L }?.toString() ?: "ID"
+                                "$idHint.FOTO 1.HHMMSS.jpg"
+                            }
+                            gbr1Name.startsWith("data:image", ignoreCase = true) -> "Tersimpan di DB"
+                            gbr1Name.isNotBlank() -> gbr1Name
+                            foto1Url.isNotBlank() -> "Foto tersimpan"
+                            else -> "ID.FOTO 1.HHMMSS.jpg"
+                        },
+                        cardTestTag = "rebusan_planning_foto1_card",
+                        cameraTestTag = "rebusan_planning_foto1_camera",
+                        galleryTestTag = "rebusan_planning_foto1_gallery",
+                        onCameraClick = { requestCameraForSlot(1) },
+                        onGalleryClick = { requestGalleryForSlot(1) },
+                        onClearClick = if (foto1Uri.isNotBlank() || foto1Url.isNotBlank() || gbr1Name.isNotBlank()) {
+                            {
+                                foto1Uri = ""
+                                foto1Url = ""
+                                gbr1Name = ""
+                            }
+                        } else {
+                            null
+                        },
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedTextField(
-                        value = foto2,
-                        onValueChange = { foto2 = it },
-                        label = { Text("Foto 2 (URL/Path)") },
-                        singleLine = true,
+                    RebusanPhotoPickerCard(
+                        label = "Foto 2",
+                        previewSource = foto2Uri.ifBlank {
+                            if (gbr2Name.startsWith("data:image", ignoreCase = true)) gbr2Name else foto2Url
+                        },
+                        fileNameHint = when {
+                            foto2Uri.isNotBlank() -> {
+                                val idHint = existing?.id?.takeIf { it > 0L }?.toString() ?: "ID"
+                                "$idHint.FOTO 2.HHMMSS.jpg"
+                            }
+                            gbr2Name.startsWith("data:image", ignoreCase = true) -> "Tersimpan di DB"
+                            gbr2Name.isNotBlank() -> gbr2Name
+                            foto2Url.isNotBlank() -> "Foto tersimpan"
+                            else -> "ID.FOTO 2.HHMMSS.jpg"
+                        },
+                        cardTestTag = "rebusan_planning_foto2_card",
+                        cameraTestTag = "rebusan_planning_foto2_camera",
+                        galleryTestTag = "rebusan_planning_foto2_gallery",
+                        onCameraClick = { requestCameraForSlot(2) },
+                        onGalleryClick = { requestGalleryForSlot(2) },
+                        onClearClick = if (foto2Uri.isNotBlank() || foto2Url.isNotBlank() || gbr2Name.isNotBlank()) {
+                            {
+                                foto2Uri = ""
+                                foto2Url = ""
+                                gbr2Name = ""
+                            }
+                        } else {
+                            null
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
-                OutlinedTextField(
-                    value = adaFoto,
-                    onValueChange = { adaFoto = it },
-                    label = { Text("Ada Foto") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+
+                if (photoNotice != null) {
+                    Text(
+                        text = photoNotice.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.systemRed
+                    )
+                } else if (!isDriveConfigured) {
+                    Text(
+                        text = "Upload Google Drive Planning belum aktif pada APK ini. Tambahkan GDRIVE_PLANNING_WEBHOOK_URL di panel Secrets lalu rebuild/install ulang APK.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.systemRed
+                    )
+                } else {
+                    Text(
+                        text = "Google Drive Planning Webhook aktif: foto otomatis diupload (foto1/foto2) & disimpan ke gbr1/gbr2.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.systemGreen
+                    )
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.clickable { statusDone = !statusDone }
@@ -1730,9 +2046,12 @@ private fun PlanningFormDialog(
                             catatan = catatan,
                             waktuMulai = waktuMulai,
                             waktuSelesai = waktuSelesai,
-                            foto1 = foto1,
-                            foto2 = foto2,
-                            adaFoto = adaFoto
+                            foto1 = foto1Url,
+                            foto2 = foto2Url,
+                            gbr1 = gbr1Name,
+                            gbr2 = gbr2Name,
+                            foto1Uri = foto1Uri,
+                            foto2Uri = foto2Uri
                         )
                     )
                 },
