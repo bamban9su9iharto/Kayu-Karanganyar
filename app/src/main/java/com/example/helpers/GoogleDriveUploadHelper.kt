@@ -1,6 +1,8 @@
 package com.example.helpers
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import android.webkit.MimeTypeMap
@@ -15,6 +17,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URLEncoder
 import java.util.Locale
@@ -165,23 +168,25 @@ object GoogleDriveUploadHelper {
             )
         }
 
-        val bytes = runCatching {
+        val rawBytes = runCatching {
             context.contentResolver.openInputStream(imageUri)?.use { it.readBytes() }
         }.getOrNull() ?: return@withContext Result.failure(
             IllegalStateException("Tidak dapat membaca file gambar yang dipilih.")
         )
 
-        if (bytes.isEmpty()) {
+        if (rawBytes.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("File gambar kosong."))
         }
+
+        val (uploadBytes, uploadMime) = compressImageForUploadIfNeeded(rawBytes, mimeType)
 
         runCatching {
             if (webhookUrl.isNotBlank()) {
                 uploadViaWebhook(
                     webhookUrl = webhookUrl,
                     fileName = fileName,
-                    mimeType = mimeType,
-                    bytes = bytes,
+                    mimeType = uploadMime,
+                    bytes = uploadBytes,
                     existingFileId = existingFileId,
                     replacePrefix = replacePrefix
                 )
@@ -189,13 +194,39 @@ object GoogleDriveUploadHelper {
                 uploadViaDriveApiV3(
                     accessToken = accessToken,
                     fileName = fileName,
-                    mimeType = mimeType,
-                    bytes = bytes,
+                    mimeType = uploadMime,
+                    bytes = uploadBytes,
                     existingFileId = existingFileId,
                     replacePrefix = replacePrefix
                 )
             }
         }
+    }
+
+    private fun compressImageForUploadIfNeeded(rawBytes: ByteArray, mimeType: String): Pair<ByteArray, String> {
+        // Kompres hanya file besar (> 900 KB) agar upload base64 ke Google Apps Script cepat dan stabil
+        if (rawBytes.size <= 900 * 1024) return rawBytes to mimeType
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            var sampleSize = 1
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            while (maxDim / sampleSize > 1600) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                ?: return rawBytes to mimeType
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            bmp.recycle()
+            val compressed = out.toByteArray()
+            if (compressed.isNotEmpty() && compressed.size < rawBytes.size) {
+                compressed to "image/jpeg"
+            } else {
+                rawBytes to mimeType
+            }
+        }.getOrDefault(rawBytes to mimeType)
     }
 
     private fun uploadViaWebhook(
@@ -235,12 +266,16 @@ object GoogleDriveUploadHelper {
             }
             val json = JSONObject(bodyText)
             val status = json.optString("status")
-            if (status.equals("error", ignoreCase = true) || (json.has("ok") && !json.optBoolean("ok", true))) {
+            val isError = status.equals("error", ignoreCase = true) ||
+                (json.has("ok") && !json.optBoolean("ok", true)) ||
+                (json.has("success") && !json.optBoolean("success", true))
+            if (isError) {
                 val errMsg = json.optString("message").ifBlank { json.optString("error") }.ifBlank { "terjadi kesalahan di webhook" }
                 throw IllegalStateException("Webhook Google Drive error: $errMsg")
             }
             val id = json.optString("id").ifBlank { json.optString("fileId") }
-            val url = json.optString("url")
+            val url = json.optString("viewUrl")
+                .ifBlank { json.optString("url") }
                 .ifBlank { json.optString("webViewLink") }
                 .ifBlank { json.optString("fileUrl") }
             return when {
