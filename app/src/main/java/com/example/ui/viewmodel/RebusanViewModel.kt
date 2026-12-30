@@ -79,10 +79,13 @@ data class RebusPlanningRow(
     val gbr2: String = "",
     val adaFoto: String = "",
     val fotoAdaFlag: Int? = null,
+    val uploadStatus: Int = 0,
     val rawColumns: Map<String, String> = emptyMap()
 ) {
     val hasFoto: Boolean
         get() = foto1.isNotBlank() || foto2.isNotBlank() || gbr1.isNotBlank() || gbr2.isNotBlank() || fotoAdaFlag == 1
+    val isUploaded: Boolean
+        get() = uploadStatus == 1
     val adaFotoDisplay: String
         get() = if (hasFoto) "ADA" else ""
     val durasiDisplay: String
@@ -111,14 +114,13 @@ data class RebusanHarianRow(
     val foto2: String = "",
     val gbr1: String = "",
     val gbr2: String = "",
+    val uploadStatus: Int = 0,
     val rawColumns: Map<String, String> = emptyMap()
 ) {
     val hasFoto: Boolean
-        get() = when (fotoAdaFlag) {
-            1 -> true
-            0 -> false
-            else -> foto1.isNotBlank() || foto2.isNotBlank() || gbr1.isNotBlank() || gbr2.isNotBlank()
-        }
+        get() = foto1.isNotBlank() || foto2.isNotBlank() || gbr1.isNotBlank() || gbr2.isNotBlank() || fotoAdaFlag == 1
+    val isUploaded: Boolean
+        get() = uploadStatus == 1
     val adaFotoDisplay: String
         get() = adaFoto.ifBlank { if (hasFoto) "FOTO" else "" }
     val cbmDisplay: String
@@ -143,7 +145,8 @@ data class PlanningFormInput(
     val gbr1: String = "",
     val gbr2: String = "",
     val foto1Uri: String = "",
-    val foto2Uri: String = ""
+    val foto2Uri: String = "",
+    val uploadToDrive: Boolean = false
 )
 
 /**
@@ -163,7 +166,8 @@ data class HarianFormInput(
     val gbr1: String = "",
     val gbr2: String = "",
     val foto1Uri: String = "",
-    val foto2Uri: String = ""
+    val foto2Uri: String = "",
+    val uploadToDrive: Boolean = false
 )
 
 /**
@@ -365,30 +369,33 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun fetchPlanningRows(period: SepekanPeriodEntity?): Result<List<RebusPlanningRow>> {
         val ctx = getApplication<Application>()
         if (period != null && period.tglAwal.isNotBlank() && period.tglAkhir.isNotBlank()) {
-            val exactSql = """
-                select
-                    a.*,
-                    time_to_sec(timediff(a.selesei, a.mulai)) as durasi,
-                    if(coalesce(a.foto1, '') <> '' or coalesce(a.foto2, '') <> '', 1, 0) as foto_ada
-                from produksi.rebus_planning a
-                where date(a.tgl) between ? and ?
-                order by a.tgl desc
-            """.trimIndent()
-            val exactRes = DatabaseHelpers.selQry(
-                ctx,
-                sessionDao,
-                "produksi",
-                exactSql,
-                listOf(period.tglAwal, period.tglAkhir)
-            )
-            if (exactRes.isSuccess) {
-                return exactRes.map { rows -> rows.map(::mapRebusPlanningRow) }
-            }
-            val errMsg = exactRes.exceptionOrNull()?.message.orEmpty()
-            if (!errMsg.contains("Unknown column", ignoreCase = true)) {
-                return Result.failure(
-                    exactRes.exceptionOrNull() ?: IllegalStateException("Gagal memuat planning sawmill")
+            val endColCandidates = listOf("selesai", "selesei")
+            for (endCol in endColCandidates) {
+                val exactSql = """
+                    select
+                        a.*,
+                        time_to_sec(timediff(a.$endCol, a.mulai)) as durasi,
+                        if(coalesce(a.foto1, '') <> '' or coalesce(a.foto2, '') <> '', 1, 0) as foto_ada
+                    from produksi.rebus_planning a
+                    where date(a.tgl) between ? and ?
+                    order by a.tgl desc
+                """.trimIndent()
+                val exactRes = DatabaseHelpers.selQry(
+                    ctx,
+                    sessionDao,
+                    "produksi",
+                    exactSql,
+                    listOf(period.tglAwal, period.tglAkhir)
                 )
+                if (exactRes.isSuccess) {
+                    return exactRes.map { rows -> rows.map(::mapRebusPlanningRow) }
+                }
+                val errMsg = exactRes.exceptionOrNull()?.message.orEmpty()
+                if (!errMsg.contains("Unknown column", ignoreCase = true)) {
+                    return Result.failure(
+                        exactRes.exceptionOrNull() ?: IllegalStateException("Gagal memuat planning sawmill")
+                    )
+                }
             }
         }
         val fallbackSql = "select a.* from produksi.rebus_planning a"
@@ -510,7 +517,7 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 findCol(writable, "mulai", "waktu_mulai", "jam_mulai", "start")?.let { col ->
                     values[col.name] = formatDateTimeValueForColumn(col, todayIso, input.waktuMulai)
                 }
-                findCol(writable, "selesei", "selesai", "waktu_selesai", "jam_selesai", "end")?.let { col ->
+                findCol(writable, "selesai", "selesei", "waktu_selesai", "jam_selesai", "end")?.let { col ->
                     values[col.name] = if (input.waktuSelesai.isBlank()) {
                         if (col.isNullable) null else ""
                     } else {
@@ -551,6 +558,17 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
 
+                val hasNewLocalPhoto = input.foto1Uri.isNotBlank() || input.foto2Uri.isNotBlank()
+                val hasRemainingDriveLink = input.foto1.startsWith("http", ignoreCase = true) ||
+                    input.foto2.startsWith("http", ignoreCase = true)
+                findExactCol(writable, "upload")?.let { col ->
+                    when {
+                        hasNewLocalPhoto -> values[col.name] = formatStatusForColumn(col, false)
+                        !hasRemainingDriveLink && input.existing != null -> values[col.name] = formatStatusForColumn(col, false)
+                        input.existing == null -> values[col.name] = formatStatusForColumn(col, false)
+                    }
+                }
+
                 val existing = input.existing
                 if (existing != null && existing.idKeyColumn.isNotBlank() && existing.idRawValue.isNotBlank()) {
                     executeDynamicUpdate(conn, "produksi", "rebus_planning", existing.idKeyColumn, existing.idRawValue, values)
@@ -577,90 +595,57 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
 
-            // 2. Upload foto baru ke Google Drive (GDRIVE_PLANNING_WEBHOOK_URL) & simpan BLOB ke gbr1/gbr2
+            // 2. Simpan BLOB gbr1/gbr2 ke DB (selalu saat ada foto baru) & upload ke Google Drive hanya jika uploadToDrive = true
             val hhmmss = currentTimeHhMmSs().replace(":", "")
             val photoUpdates = LinkedHashMap<String, Any?>()
             val uploadWarnings = mutableListOf<String>()
+            var uploadedCount = 0
+            var alreadyDriveCount = 0
 
-            if (input.foto1Uri.isNotBlank()) {
-                val uri1 = Uri.parse(input.foto1Uri)
-                val (ext1, mime1) = GoogleDriveUploadHelper.resolveImageExtensionAndMime(ctx, uri1)
-                val fileName1 = GoogleDriveUploadHelper.buildRebusanPhotoFileName(savedRecordId, "FOTO 1", hhmmss, ext1)
-                val existingFileId1 = GoogleDriveUploadHelper.extractDriveFileId(
-                    input.foto1.ifBlank { input.existing?.foto1.orEmpty() }
-                )
-                val replacePrefix1 = if (savedRecordId > 0L) {
-                    GoogleDriveUploadHelper.buildRebusanPhotoPrefix(savedRecordId, "FOTO 1")
-                } else {
-                    null
-                }
-                val gbr1Col = findExactCol(cachedColumns, "gbr1", "gambar1", "gambar_1")
-                if (gbr1Col != null && gbr1Col.dataType in BLOB_TYPES) {
-                    val maxBlobBytes = maxBlobBytesForType(gbr1Col.dataType)
-                    val blobBytes = GoogleDriveUploadHelper.compressImageForMysqlBlob(ctx, uri1, maxBlobBytes)
-                    if (blobBytes != null && blobBytes.isNotEmpty()) {
-                        photoUpdates[gbr1Col.name] = blobBytes
-                    } else {
-                        uploadWarnings.add("Foto 1 gagal dikompres ke kolom BLOB gbr1.")
-                    }
-                }
-                val uploadRes = GoogleDriveUploadHelper.uploadImageToPlanningFolder(
-                    context = ctx,
-                    imageUri = uri1,
-                    fileName = fileName1,
-                    mimeType = mime1,
-                    existingFileId = existingFileId1,
-                    replacePrefix = replacePrefix1
-                )
-                if (uploadRes.isSuccess) {
-                    val driveUrl = uploadRes.getOrThrow()
-                    if (gbr1Col != null && gbr1Col.dataType !in BLOB_TYPES) {
-                        photoUpdates[gbr1Col.name] = fileName1
-                    }
-                    findExactCol(cachedColumns, "foto1", "foto_1", "photo1", "photo_1")?.let { photoUpdates[it.name] = driveUrl }
-                } else {
-                    uploadWarnings.add("Foto 1 ($fileName1): ${uploadRes.exceptionOrNull()?.message ?: "gagal upload"}")
-                }
-            }
+            val slot1Result = processRebusanPhotoSlot(
+                ctx = ctx,
+                cachedColumns = cachedColumns,
+                target = GoogleDriveUploadHelper.DriveUploadTarget.PLANNING_SAWMILL,
+                slotNumber = 1,
+                savedRecordId = savedRecordId,
+                hhmmss = hhmmss,
+                localUriRaw = input.foto1Uri,
+                existingFotoUrl = input.foto1.ifBlank { input.existing?.foto1.orEmpty() },
+                existingGbrValue = input.gbr1.ifBlank { input.existing?.gbr1.orEmpty() },
+                fotoColCandidates = arrayOf("foto1", "foto_1", "photo1", "photo_1"),
+                gbrColCandidates = arrayOf("gbr1", "gambar1", "gambar_1"),
+                uploadToDrive = input.uploadToDrive,
+                photoUpdates = photoUpdates,
+                uploadWarnings = uploadWarnings
+            )
+            if (slot1Result == PhotoSlotUploadOutcome.UPLOADED) uploadedCount++
+            if (slot1Result == PhotoSlotUploadOutcome.ALREADY_ON_DRIVE) alreadyDriveCount++
 
-            if (input.foto2Uri.isNotBlank()) {
-                val uri2 = Uri.parse(input.foto2Uri)
-                val (ext2, mime2) = GoogleDriveUploadHelper.resolveImageExtensionAndMime(ctx, uri2)
-                val fileName2 = GoogleDriveUploadHelper.buildRebusanPhotoFileName(savedRecordId, "FOTO 2", hhmmss, ext2)
-                val existingFileId2 = GoogleDriveUploadHelper.extractDriveFileId(
-                    input.foto2.ifBlank { input.existing?.foto2.orEmpty() }
-                )
-                val replacePrefix2 = if (savedRecordId > 0L) {
-                    GoogleDriveUploadHelper.buildRebusanPhotoPrefix(savedRecordId, "FOTO 2")
-                } else {
-                    null
-                }
-                val gbr2Col = findExactCol(cachedColumns, "gbr2", "gambar2", "gambar_2")
-                if (gbr2Col != null && gbr2Col.dataType in BLOB_TYPES) {
-                    val maxBlobBytes = maxBlobBytesForType(gbr2Col.dataType)
-                    val blobBytes = GoogleDriveUploadHelper.compressImageForMysqlBlob(ctx, uri2, maxBlobBytes)
-                    if (blobBytes != null && blobBytes.isNotEmpty()) {
-                        photoUpdates[gbr2Col.name] = blobBytes
-                    } else {
-                        uploadWarnings.add("Foto 2 gagal dikompres ke kolom BLOB gbr2.")
-                    }
-                }
-                val uploadRes = GoogleDriveUploadHelper.uploadImageToPlanningFolder(
-                    context = ctx,
-                    imageUri = uri2,
-                    fileName = fileName2,
-                    mimeType = mime2,
-                    existingFileId = existingFileId2,
-                    replacePrefix = replacePrefix2
-                )
-                if (uploadRes.isSuccess) {
-                    val driveUrl = uploadRes.getOrThrow()
-                    if (gbr2Col != null && gbr2Col.dataType !in BLOB_TYPES) {
-                        photoUpdates[gbr2Col.name] = fileName2
-                    }
-                    findExactCol(cachedColumns, "foto2", "foto_2", "photo2", "photo_2")?.let { photoUpdates[it.name] = driveUrl }
-                } else {
-                    uploadWarnings.add("Foto 2 ($fileName2): ${uploadRes.exceptionOrNull()?.message ?: "gagal upload"}")
+            val slot2Result = processRebusanPhotoSlot(
+                ctx = ctx,
+                cachedColumns = cachedColumns,
+                target = GoogleDriveUploadHelper.DriveUploadTarget.PLANNING_SAWMILL,
+                slotNumber = 2,
+                savedRecordId = savedRecordId,
+                hhmmss = hhmmss,
+                localUriRaw = input.foto2Uri,
+                existingFotoUrl = input.foto2.ifBlank { input.existing?.foto2.orEmpty() },
+                existingGbrValue = input.gbr2.ifBlank { input.existing?.gbr2.orEmpty() },
+                fotoColCandidates = arrayOf("foto2", "foto_2", "photo2", "photo_2"),
+                gbrColCandidates = arrayOf("gbr2", "gambar2", "gambar_2"),
+                uploadToDrive = input.uploadToDrive,
+                photoUpdates = photoUpdates,
+                uploadWarnings = uploadWarnings
+            )
+            if (slot2Result == PhotoSlotUploadOutcome.UPLOADED) uploadedCount++
+            if (slot2Result == PhotoSlotUploadOutcome.ALREADY_ON_DRIVE) alreadyDriveCount++
+
+            if (input.uploadToDrive) {
+                val uploadCol = findExactCol(cachedColumns, "upload")
+                if (uploadWarnings.isEmpty() && (uploadedCount > 0 || alreadyDriveCount > 0)) {
+                    uploadCol?.let { photoUpdates[it.name] = formatStatusForColumn(it, true) }
+                } else if (uploadedCount == 0 && alreadyDriveCount == 0 && uploadWarnings.isEmpty()) {
+                    uploadWarnings.add("Tidak ada foto yang tersimpan di database untuk diupload.")
                 }
             }
 
@@ -669,14 +654,21 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                     executeDynamicUpdate(conn, "produksi", "rebus_planning", savedKeyCol, savedIdRaw, photoUpdates)
                 }
                 if (updatePhotoRes.isFailure) {
-                    uploadWarnings.add("Gagal update kolom foto di database: ${updatePhotoRes.exceptionOrNull()?.message}")
+                    uploadWarnings.add("Gagal update kolom foto/upload di database: ${updatePhotoRes.exceptionOrNull()?.message}")
                 }
             }
 
-            val baseStatus = if (input.existing != null) {
-                "Planning Sawmill berhasil diperbarui."
-            } else {
-                "Planning Sawmill berhasil ditambahkan."
+            val baseStatus = when {
+                input.uploadToDrive && uploadWarnings.isEmpty() && (uploadedCount > 0 || alreadyDriveCount > 0) ->
+                    "Planning Sawmill disimpan & foto berhasil diupload ke Google Drive (upload = 1)."
+                input.uploadToDrive && uploadWarnings.isNotEmpty() ->
+                    "Planning Sawmill tersimpan di database, namun upload Google Drive belum lengkap (upload = 0)."
+                input.foto1Uri.isNotBlank() || input.foto2Uri.isNotBlank() ->
+                    "Planning Sawmill & foto berhasil disimpan ke database (belum diupload)."
+                input.existing != null ->
+                    "Planning Sawmill berhasil diperbarui."
+                else ->
+                    "Planning Sawmill berhasil ditambahkan."
             }
             _uiState.update {
                 it.copy(
@@ -836,6 +828,17 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
 
+                val hasNewLocalPhoto = input.foto1Uri.isNotBlank() || input.foto2Uri.isNotBlank()
+                val hasRemainingDriveLink = input.foto1.startsWith("http", ignoreCase = true) ||
+                    input.foto2.startsWith("http", ignoreCase = true)
+                findExactCol(writable, "upload")?.let { col ->
+                    when {
+                        hasNewLocalPhoto -> values[col.name] = formatStatusForColumn(col, false)
+                        !hasRemainingDriveLink && input.existing != null -> values[col.name] = formatStatusForColumn(col, false)
+                        input.existing == null -> values[col.name] = formatStatusForColumn(col, false)
+                    }
+                }
+
                 val existing = input.existing
                 if (existing != null && existing.idKeyColumn.isNotBlank() && existing.idRawValue.isNotBlank()) {
                     executeDynamicUpdate(conn, "produksi", "rebusan", existing.idKeyColumn, existing.idRawValue, values)
@@ -862,90 +865,57 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
 
-            // 2. Upload foto baru (jika dipilih/dijepret) ke Google Drive dengan format ID.FOTO 1.HHMMSS.ext
+            // 2. Simpan BLOB gbr1/gbr2 ke DB (selalu saat ada foto baru) & upload ke Google Drive hanya jika uploadToDrive = true
             val hhmmss = currentTimeHhMmSs().replace(":", "")
             val photoUpdates = LinkedHashMap<String, Any?>()
             val uploadWarnings = mutableListOf<String>()
+            var uploadedCount = 0
+            var alreadyDriveCount = 0
 
-            if (input.foto1Uri.isNotBlank()) {
-                val uri1 = Uri.parse(input.foto1Uri)
-                val (ext1, mime1) = GoogleDriveUploadHelper.resolveImageExtensionAndMime(ctx, uri1)
-                val fileName1 = GoogleDriveUploadHelper.buildRebusanPhotoFileName(savedRecordId, "FOTO 1", hhmmss, ext1)
-                val existingFileId1 = GoogleDriveUploadHelper.extractDriveFileId(
-                    input.foto1.ifBlank { input.existing?.foto1.orEmpty() }
-                )
-                val replacePrefix1 = if (savedRecordId > 0L) {
-                    GoogleDriveUploadHelper.buildRebusanPhotoPrefix(savedRecordId, "FOTO 1")
-                } else {
-                    null
-                }
-                val gbr1Col = findExactCol(cachedColumns, "gbr1", "gambar1", "gambar_1")
-                if (gbr1Col != null && gbr1Col.dataType in BLOB_TYPES) {
-                    val maxBlobBytes = maxBlobBytesForType(gbr1Col.dataType)
-                    val blobBytes = GoogleDriveUploadHelper.compressImageForMysqlBlob(ctx, uri1, maxBlobBytes)
-                    if (blobBytes != null && blobBytes.isNotEmpty()) {
-                        photoUpdates[gbr1Col.name] = blobBytes
-                    } else {
-                        uploadWarnings.add("Foto 1 gagal dikompres ke kolom BLOB gbr1.")
-                    }
-                }
-                val uploadRes = GoogleDriveUploadHelper.uploadImageToRebusanFolder(
-                    context = ctx,
-                    imageUri = uri1,
-                    fileName = fileName1,
-                    mimeType = mime1,
-                    existingFileId = existingFileId1,
-                    replacePrefix = replacePrefix1
-                )
-                if (uploadRes.isSuccess) {
-                    val driveUrl = uploadRes.getOrThrow()
-                    if (gbr1Col != null && gbr1Col.dataType !in BLOB_TYPES) {
-                        photoUpdates[gbr1Col.name] = fileName1
-                    }
-                    findExactCol(cachedColumns, "photo1", "photo_1", "foto1", "foto_1")?.let { photoUpdates[it.name] = driveUrl }
-                } else {
-                    uploadWarnings.add("Foto 1 ($fileName1): ${uploadRes.exceptionOrNull()?.message ?: "gagal upload"}")
-                }
-            }
+            val slot1Result = processRebusanPhotoSlot(
+                ctx = ctx,
+                cachedColumns = cachedColumns,
+                target = GoogleDriveUploadHelper.DriveUploadTarget.INPUT_HARIAN,
+                slotNumber = 1,
+                savedRecordId = savedRecordId,
+                hhmmss = hhmmss,
+                localUriRaw = input.foto1Uri,
+                existingFotoUrl = input.foto1.ifBlank { input.existing?.foto1.orEmpty() },
+                existingGbrValue = input.gbr1.ifBlank { input.existing?.gbr1.orEmpty() },
+                fotoColCandidates = arrayOf("photo1", "photo_1", "foto1", "foto_1"),
+                gbrColCandidates = arrayOf("gbr1", "gambar1", "gambar_1"),
+                uploadToDrive = input.uploadToDrive,
+                photoUpdates = photoUpdates,
+                uploadWarnings = uploadWarnings
+            )
+            if (slot1Result == PhotoSlotUploadOutcome.UPLOADED) uploadedCount++
+            if (slot1Result == PhotoSlotUploadOutcome.ALREADY_ON_DRIVE) alreadyDriveCount++
 
-            if (input.foto2Uri.isNotBlank()) {
-                val uri2 = Uri.parse(input.foto2Uri)
-                val (ext2, mime2) = GoogleDriveUploadHelper.resolveImageExtensionAndMime(ctx, uri2)
-                val fileName2 = GoogleDriveUploadHelper.buildRebusanPhotoFileName(savedRecordId, "FOTO 2", hhmmss, ext2)
-                val existingFileId2 = GoogleDriveUploadHelper.extractDriveFileId(
-                    input.foto2.ifBlank { input.existing?.foto2.orEmpty() }
-                )
-                val replacePrefix2 = if (savedRecordId > 0L) {
-                    GoogleDriveUploadHelper.buildRebusanPhotoPrefix(savedRecordId, "FOTO 2")
-                } else {
-                    null
-                }
-                val gbr2Col = findExactCol(cachedColumns, "gbr2", "gambar2", "gambar_2")
-                if (gbr2Col != null && gbr2Col.dataType in BLOB_TYPES) {
-                    val maxBlobBytes = maxBlobBytesForType(gbr2Col.dataType)
-                    val blobBytes = GoogleDriveUploadHelper.compressImageForMysqlBlob(ctx, uri2, maxBlobBytes)
-                    if (blobBytes != null && blobBytes.isNotEmpty()) {
-                        photoUpdates[gbr2Col.name] = blobBytes
-                    } else {
-                        uploadWarnings.add("Foto 2 gagal dikompres ke kolom BLOB gbr2.")
-                    }
-                }
-                val uploadRes = GoogleDriveUploadHelper.uploadImageToRebusanFolder(
-                    context = ctx,
-                    imageUri = uri2,
-                    fileName = fileName2,
-                    mimeType = mime2,
-                    existingFileId = existingFileId2,
-                    replacePrefix = replacePrefix2
-                )
-                if (uploadRes.isSuccess) {
-                    val driveUrl = uploadRes.getOrThrow()
-                    if (gbr2Col != null && gbr2Col.dataType !in BLOB_TYPES) {
-                        photoUpdates[gbr2Col.name] = fileName2
-                    }
-                    findExactCol(cachedColumns, "photo2", "photo_2", "foto2", "foto_2")?.let { photoUpdates[it.name] = driveUrl }
-                } else {
-                    uploadWarnings.add("Foto 2 ($fileName2): ${uploadRes.exceptionOrNull()?.message ?: "gagal upload"}")
+            val slot2Result = processRebusanPhotoSlot(
+                ctx = ctx,
+                cachedColumns = cachedColumns,
+                target = GoogleDriveUploadHelper.DriveUploadTarget.INPUT_HARIAN,
+                slotNumber = 2,
+                savedRecordId = savedRecordId,
+                hhmmss = hhmmss,
+                localUriRaw = input.foto2Uri,
+                existingFotoUrl = input.foto2.ifBlank { input.existing?.foto2.orEmpty() },
+                existingGbrValue = input.gbr2.ifBlank { input.existing?.gbr2.orEmpty() },
+                fotoColCandidates = arrayOf("photo2", "photo_2", "foto2", "foto_2"),
+                gbrColCandidates = arrayOf("gbr2", "gambar2", "gambar_2"),
+                uploadToDrive = input.uploadToDrive,
+                photoUpdates = photoUpdates,
+                uploadWarnings = uploadWarnings
+            )
+            if (slot2Result == PhotoSlotUploadOutcome.UPLOADED) uploadedCount++
+            if (slot2Result == PhotoSlotUploadOutcome.ALREADY_ON_DRIVE) alreadyDriveCount++
+
+            if (input.uploadToDrive) {
+                val uploadCol = findExactCol(cachedColumns, "upload")
+                if (uploadWarnings.isEmpty() && (uploadedCount > 0 || alreadyDriveCount > 0)) {
+                    uploadCol?.let { photoUpdates[it.name] = formatStatusForColumn(it, true) }
+                } else if (uploadedCount == 0 && alreadyDriveCount == 0 && uploadWarnings.isEmpty()) {
+                    uploadWarnings.add("Tidak ada foto yang tersimpan di database untuk diupload.")
                 }
             }
 
@@ -954,14 +924,21 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                     executeDynamicUpdate(conn, "produksi", "rebusan", savedKeyCol, savedIdRaw, photoUpdates)
                 }
                 if (updatePhotoRes.isFailure) {
-                    uploadWarnings.add("Gagal update kolom foto di database: ${updatePhotoRes.exceptionOrNull()?.message}")
+                    uploadWarnings.add("Gagal update kolom foto/upload di database: ${updatePhotoRes.exceptionOrNull()?.message}")
                 }
             }
 
-            val baseStatus = if (input.existing != null) {
-                "Input Harian Sawmill berhasil diperbarui."
-            } else {
-                "Input Harian Sawmill berhasil ditambahkan."
+            val baseStatus = when {
+                input.uploadToDrive && uploadWarnings.isEmpty() && (uploadedCount > 0 || alreadyDriveCount > 0) ->
+                    "Input Harian Sawmill disimpan & foto berhasil diupload ke Google Drive (upload = 1)."
+                input.uploadToDrive && uploadWarnings.isNotEmpty() ->
+                    "Input Harian Sawmill tersimpan di database, namun upload Google Drive belum lengkap (upload = 0)."
+                input.foto1Uri.isNotBlank() || input.foto2Uri.isNotBlank() ->
+                    "Input Harian Sawmill & foto berhasil disimpan ke database (belum diupload)."
+                input.existing != null ->
+                    "Input Harian Sawmill berhasil diperbarui."
+                else ->
+                    "Input Harian Sawmill berhasil ditambahkan."
             }
             _uiState.update {
                 it.copy(
@@ -971,6 +948,109 @@ class RebusanViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             loadPeriodsAndData(preferSelected = _uiState.value.selectedPeriod)
+        }
+    }
+
+    private enum class PhotoSlotUploadOutcome {
+        NONE,
+        SAVED_LOCAL_ONLY,
+        UPLOADED,
+        ALREADY_ON_DRIVE,
+        FAILED
+    }
+
+    private suspend fun processRebusanPhotoSlot(
+        ctx: Application,
+        cachedColumns: List<RebusanColumnMeta>,
+        target: GoogleDriveUploadHelper.DriveUploadTarget,
+        slotNumber: Int,
+        savedRecordId: Long,
+        hhmmss: String,
+        localUriRaw: String,
+        existingFotoUrl: String,
+        existingGbrValue: String,
+        fotoColCandidates: Array<String>,
+        gbrColCandidates: Array<String>,
+        uploadToDrive: Boolean,
+        photoUpdates: LinkedHashMap<String, Any?>,
+        uploadWarnings: MutableList<String>
+    ): PhotoSlotUploadOutcome {
+        val photoLabel = "FOTO $slotNumber"
+        val gbrCol = findExactCol(cachedColumns, *gbrColCandidates)
+        val fotoCol = findExactCol(cachedColumns, *fotoColCandidates)
+        val existingFileId = GoogleDriveUploadHelper.extractDriveFileId(existingFotoUrl)
+        val replacePrefix = if (savedRecordId > 0L) {
+            GoogleDriveUploadHelper.buildRebusanPhotoPrefix(savedRecordId, photoLabel)
+        } else {
+            null
+        }
+
+        if (localUriRaw.isNotBlank()) {
+            val uri = Uri.parse(localUriRaw)
+            val (ext, mime) = GoogleDriveUploadHelper.resolveImageExtensionAndMime(ctx, uri)
+            val fileName = GoogleDriveUploadHelper.buildRebusanPhotoFileName(savedRecordId, photoLabel, hhmmss, ext)
+
+            // Selalu simpan gambar terkompresi ke kolom BLOB gbr1/gbr2 di database saat Simpan maupun Simpan + Upload
+            if (gbrCol != null && gbrCol.dataType in BLOB_TYPES) {
+                val maxBlobBytes = maxBlobBytesForType(gbrCol.dataType)
+                val blobBytes = GoogleDriveUploadHelper.compressImageForMysqlBlob(ctx, uri, maxBlobBytes)
+                if (blobBytes != null && blobBytes.isNotEmpty()) {
+                    photoUpdates[gbrCol.name] = blobBytes
+                } else {
+                    uploadWarnings.add("Foto $slotNumber gagal dikompres ke kolom BLOB ${gbrCol.name}.")
+                }
+            } else if (gbrCol != null) {
+                photoUpdates[gbrCol.name] = fileName
+            }
+
+            if (!uploadToDrive) {
+                return PhotoSlotUploadOutcome.SAVED_LOCAL_ONLY
+            }
+
+            val uploadRes = GoogleDriveUploadHelper.uploadImageToFolder(
+                context = ctx,
+                imageUri = uri,
+                fileName = fileName,
+                target = target,
+                mimeType = mime,
+                existingFileId = existingFileId,
+                replacePrefix = replacePrefix
+            )
+            return if (uploadRes.isSuccess) {
+                val driveUrl = uploadRes.getOrThrow()
+                fotoCol?.let { photoUpdates[it.name] = driveUrl }
+                PhotoSlotUploadOutcome.UPLOADED
+            } else {
+                uploadWarnings.add("Foto $slotNumber ($fileName): ${uploadRes.exceptionOrNull()?.message ?: "gagal upload"}")
+                PhotoSlotUploadOutcome.FAILED
+            }
+        }
+
+        if (!uploadToDrive) return PhotoSlotUploadOutcome.NONE
+
+        // Tidak ada URI lokal baru -> upload dari foto BLOB yang sudah tersimpan di DB
+        if (existingFotoUrl.startsWith("http", ignoreCase = true)) {
+            return PhotoSlotUploadOutcome.ALREADY_ON_DRIVE
+        }
+        val decodedBlob = GoogleDriveUploadHelper.decodeDataUriBytes(existingGbrValue) ?: return PhotoSlotUploadOutcome.NONE
+        val (blobBytes, blobMime) = decodedBlob
+        val ext = GoogleDriveUploadHelper.extensionForMime(blobMime)
+        val fileName = GoogleDriveUploadHelper.buildRebusanPhotoFileName(savedRecordId, photoLabel, hhmmss, ext)
+        val uploadRes = GoogleDriveUploadHelper.uploadBytesToFolder(
+            bytes = blobBytes,
+            fileName = fileName,
+            target = target,
+            mimeType = blobMime,
+            existingFileId = existingFileId,
+            replacePrefix = replacePrefix
+        )
+        return if (uploadRes.isSuccess) {
+            val driveUrl = uploadRes.getOrThrow()
+            fotoCol?.let { photoUpdates[it.name] = driveUrl }
+            PhotoSlotUploadOutcome.UPLOADED
+        } else {
+            uploadWarnings.add("Foto $slotNumber ($fileName): ${uploadRes.exceptionOrNull()?.message ?: "gagal upload"}")
+            PhotoSlotUploadOutcome.FAILED
         }
     }
 
@@ -1204,7 +1284,7 @@ fun mapRebusPlanningRow(raw: Map<String, String>): RebusPlanningRow {
     val namaTugas = pickValue(raw, listOf("tugas", "nama_tugas", "task", "nama_pekerjaan", "pekerjaan", "kegiatan", "nama"))
     val catatan = pickValue(raw, listOf("catatan", "note", "keterangan", "ket"))
     val waktuMulaiRaw = pickValue(raw, listOf("mulai", "waktu_mulai", "jam_mulai", "start_time", "start"))
-    val waktuSelesaiRaw = pickValue(raw, listOf("selesei", "selesai", "waktu_selesai", "jam_selesai", "end_time", "end"))
+    val waktuSelesaiRaw = pickValue(raw, listOf("selesai", "selesei", "waktu_selesai", "jam_selesai", "end_time", "end"))
     val tglRaw = pickValue(raw, listOf("tgl", "tanggal", "date", "tgl_planning", "tgl_tugas", "created_at"))
     val durasiRaw = pickValue(raw, listOf("durasi", "durasi_detik"))
     val (fotoAdaComputedCol, fotoAdaComputedVal) = pickExactColumnAndValue(raw, "foto_ada")
@@ -1221,6 +1301,16 @@ fun mapRebusPlanningRow(raw: Map<String, String>): RebusPlanningRow {
         fotoAdaComputedCol.isNotBlank() -> if (isTruthyRebusanStatus(fotoAdaComputedVal)) 1 else 0
         fotoAdaLegacyCol.isNotBlank() -> if (isTruthyRebusanStatus(fotoAdaLegacyVal)) 1 else 0
         else -> 0
+    }
+
+    val (uploadCol, uploadVal) = pickExactColumnAndValue(raw, "upload")
+    val hasDriveUrl = foto1.startsWith("http", ignoreCase = true) || foto2.startsWith("http", ignoreCase = true)
+    val uploadStatus = if (uploadCol.isNotBlank()) {
+        if (isTruthyRebusanStatus(uploadVal)) 1 else 0
+    } else if (hasDriveUrl) {
+        1
+    } else {
+        0
     }
 
     val durasiDetik = parseDurationSeconds(durasiRaw)
@@ -1247,6 +1337,7 @@ fun mapRebusPlanningRow(raw: Map<String, String>): RebusPlanningRow {
         gbr2 = gbr2,
         adaFoto = adaFoto,
         fotoAdaFlag = fotoAdaFlag,
+        uploadStatus = uploadStatus,
         rawColumns = raw
     )
 }
@@ -1271,9 +1362,19 @@ fun mapRebusanHarianRow(raw: Map<String, String>): RebusanHarianRow {
     val gbr1 = pickValue(raw, listOf("gbr1", "gambar1", "gambar_1"))
     val gbr2 = pickValue(raw, listOf("gbr2", "gambar2", "gambar_2"))
 
-    val fotoAdaFlag: Int? = if (fotoAdaCol.isNotBlank()) {
+    val hasAnyPhoto = foto1.isNotBlank() || foto2.isNotBlank() || gbr1.isNotBlank() || gbr2.isNotBlank()
+    val fotoAdaFlag: Int? = if (hasAnyPhoto) {
+        1
+    } else if (fotoAdaCol.isNotBlank()) {
         if (isTruthyRebusanStatus(fotoAdaVal)) 1 else 0
-    } else if (foto1.isNotBlank() || foto2.isNotBlank() || gbr1.isNotBlank() || gbr2.isNotBlank()) {
+    } else {
+        0
+    }
+    val (uploadCol, uploadVal) = pickExactColumnAndValue(raw, "upload")
+    val hasDriveUrl = foto1.startsWith("http", ignoreCase = true) || foto2.startsWith("http", ignoreCase = true)
+    val uploadStatus = if (uploadCol.isNotBlank()) {
+        if (isTruthyRebusanStatus(uploadVal)) 1 else 0
+    } else if (hasDriveUrl) {
         1
     } else {
         0
@@ -1302,6 +1403,7 @@ fun mapRebusanHarianRow(raw: Map<String, String>): RebusanHarianRow {
         foto2 = foto2,
         gbr1 = gbr1,
         gbr2 = gbr2,
+        uploadStatus = uploadStatus,
         rawColumns = raw
     )
 }

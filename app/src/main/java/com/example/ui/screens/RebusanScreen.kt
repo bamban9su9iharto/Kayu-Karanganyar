@@ -1379,6 +1379,9 @@ private fun PlanningDetailDialog(
                 DetailField("Waktu Selesai", row.waktuSelesai.ifBlank { "-" })
                 DetailField("Foto", if (row.hasFoto) "Ada Foto" else "Tidak Ada Foto")
                 if (row.hasFoto) {
+                    DetailField("Status Upload Drive", if (row.isUploaded) "Sudah Upload (1)" else "Belum Upload (0)")
+                }
+                if (row.hasFoto) {
                     val context = LocalContext.current
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (row.foto1.isNotBlank() || row.gbr1.isNotBlank()) {
@@ -1532,6 +1535,9 @@ private fun HarianDetailDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 DetailField("Foto", if (row.hasFoto) "Ada Foto" else "Tidak Ada Foto")
+                if (row.hasFoto) {
+                    DetailField("Status Upload Drive", if (row.isUploaded) "Sudah Upload (1)" else "Belum Upload (0)")
+                }
                 DetailField("Tugas", row.jenisPekerjaan.ifBlank { "-" })
                 DetailField("Keterangan", row.keterangan.ifBlank { "-" })
                 DetailField("CBM", row.cbmDisplay)
@@ -2005,6 +2011,9 @@ private fun PlanningFormDialog(
                     )
                 }
 
+                val hasNewLocalPhoto = foto1Uri.isNotBlank() || foto2Uri.isNotBlank()
+                val hasSavedDbPhoto = gbr1Name.startsWith("data:image", ignoreCase = true) ||
+                    gbr2Name.startsWith("data:image", ignoreCase = true)
                 if (photoNotice != null) {
                     Text(
                         text = photoNotice.orEmpty(),
@@ -2013,13 +2022,25 @@ private fun PlanningFormDialog(
                     )
                 } else if (!isDriveConfigured) {
                     Text(
-                        text = "Upload Google Drive Planning belum aktif pada APK ini. Tambahkan GDRIVE_PLANNING_WEBHOOK_URL di panel Secrets lalu rebuild/install ulang APK.",
+                        text = "Upload Google Drive Planning belum aktif (GDRIVE_PLANNING_WEBHOOK_URL belum diset). Tombol Simpan tetap menyimpan foto ke database.",
                         style = MaterialTheme.typography.labelSmall,
                         color = ext.systemRed
                     )
+                } else if (existing != null && existing.isUploaded && !hasNewLocalPhoto) {
+                    Text(
+                        text = "Foto sudah diupload ke Google Drive (upload = 1).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.systemGreen
+                    )
+                } else if (existing != null && !existing.isUploaded && hasSavedDbPhoto && !hasNewLocalPhoto) {
+                    Text(
+                        text = "Foto tersimpan di database (upload = 0). Tekan Upload untuk mengirim ke Google Drive.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 } else {
                     Text(
-                        text = "Google Drive Planning Webhook aktif: foto otomatis diupload (foto1/foto2) & disimpan ke gbr1/gbr2.",
+                        text = "Simpan: ke database dulu (upload = 0). Simpan + Upload: ke database & Google Drive (upload = 1).",
                         style = MaterialTheme.typography.labelSmall,
                         color = ext.systemGreen
                     )
@@ -2035,29 +2056,57 @@ private fun PlanningFormDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    onSave(
-                        PlanningFormInput(
-                            existing = existing,
-                            tanggal = tanggal,
-                            statusDone = statusDone,
-                            namaTugas = namaTugas,
-                            catatan = catatan,
-                            waktuMulai = waktuMulai,
-                            waktuSelesai = waktuSelesai,
-                            foto1 = foto1Url,
-                            foto2 = foto2Url,
-                            gbr1 = gbr1Name,
-                            gbr2 = gbr2Name,
-                            foto1Uri = foto1Uri,
-                            foto2Uri = foto2Uri
-                        )
+            val hasNewLocalPhoto = foto1Uri.isNotBlank() || foto2Uri.isNotBlank()
+            val hasSavedDbPhoto = gbr1Name.startsWith("data:image", ignoreCase = true) ||
+                gbr2Name.startsWith("data:image", ignoreCase = true)
+            val isSavedNotUploaded = existing != null && !existing.isUploaded && (hasSavedDbPhoto || hasNewLocalPhoto)
+            val showSecondButton = existing == null || isSavedNotUploaded || hasNewLocalPhoto
+            val secondButtonLabel = if (isSavedNotUploaded) "Upload" else "Simpan + Upload"
+            val isFormValid = namaTugas.isNotBlank()
+            val canUpload = isFormValid && (hasNewLocalPhoto || hasSavedDbPhoto)
+
+            fun emitSave(uploadToDrive: Boolean) {
+                onSave(
+                    PlanningFormInput(
+                        existing = existing,
+                        tanggal = tanggal,
+                        statusDone = statusDone,
+                        namaTugas = namaTugas,
+                        catatan = catatan,
+                        waktuMulai = waktuMulai,
+                        waktuSelesai = waktuSelesai,
+                        foto1 = foto1Url,
+                        foto2 = foto2Url,
+                        gbr1 = gbr1Name,
+                        gbr2 = gbr2Name,
+                        foto1Uri = foto1Uri,
+                        foto2Uri = foto2Uri,
+                        uploadToDrive = uploadToDrive
                     )
-                },
-                enabled = namaTugas.isNotBlank(),
-                modifier = Modifier.testTag("rebusan_planning_save_button")
-            ) { Text("Simpan") }
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { emitSave(uploadToDrive = false) },
+                    enabled = isFormValid,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("rebusan_planning_save_button")
+                ) { Text("Simpan", maxLines = 1) }
+
+                if (showSecondButton) {
+                    Button(
+                        onClick = { emitSave(uploadToDrive = true) },
+                        enabled = canUpload,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("rebusan_planning_save_upload_button")
+                    ) { Text(secondButtonLabel, maxLines = 1) }
+                }
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Batal") }
@@ -2464,6 +2513,9 @@ private fun HarianFormDialog(
                     )
                 }
 
+                val hasNewLocalPhoto = foto1Uri.isNotBlank() || foto2Uri.isNotBlank()
+                val hasSavedDbPhoto = gbr1Name.startsWith("data:image", ignoreCase = true) ||
+                    gbr2Name.startsWith("data:image", ignoreCase = true)
                 if (photoNotice != null) {
                     Text(
                         text = photoNotice.orEmpty(),
@@ -2472,13 +2524,25 @@ private fun HarianFormDialog(
                     )
                 } else if (!isDriveConfigured) {
                     Text(
-                        text = "Upload Google Drive belum aktif pada APK ini. Tambahkan GDRIVE_UPLOAD_WEBHOOK_URL di panel Secrets lalu rebuild/install ulang APK.",
+                        text = "Upload Google Drive belum aktif (GDRIVE_UPLOAD_WEBHOOK_URL belum diset). Tombol Simpan tetap menyimpan foto ke database.",
                         style = MaterialTheme.typography.labelSmall,
                         color = ext.systemRed
                     )
+                } else if (existing != null && existing.isUploaded && !hasNewLocalPhoto) {
+                    Text(
+                        text = "Foto sudah diupload ke Google Drive (upload = 1).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.systemGreen
+                    )
+                } else if (existing != null && !existing.isUploaded && hasSavedDbPhoto && !hasNewLocalPhoto) {
+                    Text(
+                        text = "Foto tersimpan di database (upload = 0). Tekan Upload untuk mengirim ke Google Drive.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 } else {
                     Text(
-                        text = "Google Drive Webhook aktif: foto otomatis diupload (photo1/photo2) & nama file ke gbr1/gbr2.",
+                        text = "Simpan: ke database dulu (upload = 0). Simpan + Upload: ke database & Google Drive (upload = 1).",
                         style = MaterialTheme.typography.labelSmall,
                         color = ext.systemGreen
                     )
@@ -2486,30 +2550,58 @@ private fun HarianFormDialog(
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    onSave(
-                        HarianFormInput(
-                            existing = existing,
-                            tanggal = tanggal,
-                            jenisPekerjaan = jenisPekerjaan,
-                            waktuMulai = waktuMulai,
-                            waktuSelesai = waktuSelesai,
-                            cbm = cbm,
-                            orang = orang,
-                            keterangan = keterangan,
-                            foto1 = foto1Url,
-                            foto2 = foto2Url,
-                            gbr1 = gbr1Name,
-                            gbr2 = gbr2Name,
-                            foto1Uri = foto1Uri,
-                            foto2Uri = foto2Uri
-                        )
+            val hasNewLocalPhoto = foto1Uri.isNotBlank() || foto2Uri.isNotBlank()
+            val hasSavedDbPhoto = gbr1Name.startsWith("data:image", ignoreCase = true) ||
+                gbr2Name.startsWith("data:image", ignoreCase = true)
+            val isSavedNotUploaded = existing != null && !existing.isUploaded && (hasSavedDbPhoto || hasNewLocalPhoto)
+            val showSecondButton = existing == null || isSavedNotUploaded || hasNewLocalPhoto
+            val secondButtonLabel = if (isSavedNotUploaded) "Upload" else "Simpan + Upload"
+            val isFormValid = jenisPekerjaan.isNotBlank()
+            val canUpload = isFormValid && (hasNewLocalPhoto || hasSavedDbPhoto)
+
+            fun emitSave(uploadToDrive: Boolean) {
+                onSave(
+                    HarianFormInput(
+                        existing = existing,
+                        tanggal = tanggal,
+                        jenisPekerjaan = jenisPekerjaan,
+                        waktuMulai = waktuMulai,
+                        waktuSelesai = waktuSelesai,
+                        cbm = cbm,
+                        orang = orang,
+                        keterangan = keterangan,
+                        foto1 = foto1Url,
+                        foto2 = foto2Url,
+                        gbr1 = gbr1Name,
+                        gbr2 = gbr2Name,
+                        foto1Uri = foto1Uri,
+                        foto2Uri = foto2Uri,
+                        uploadToDrive = uploadToDrive
                     )
-                },
-                enabled = jenisPekerjaan.isNotBlank(),
-                modifier = Modifier.testTag("rebusan_harian_save_button")
-            ) { Text("Simpan") }
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { emitSave(uploadToDrive = false) },
+                    enabled = isFormValid,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("rebusan_harian_save_button")
+                ) { Text("Simpan", maxLines = 1) }
+
+                if (showSecondButton) {
+                    Button(
+                        onClick = { emitSave(uploadToDrive = true) },
+                        enabled = canUpload,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("rebusan_harian_save_upload_button")
+                    ) { Text(secondButtonLabel, maxLines = 1) }
+                }
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Batal") }

@@ -229,13 +229,38 @@ object GoogleDriveUploadHelper {
     }
 
     /**
+     * Mendekode data URI base64 (mis. `data:image/jpeg;base64,...`) hasil pembacaan BLOB MySQL
+     * menjadi pasangan `(bytes, mimeType)`. Mengembalikan `null` jika bukan data URI valid.
+     */
+    fun decodeDataUriBytes(dataUri: String): Pair<ByteArray, String>? {
+        val clean = dataUri.trim()
+        if (!clean.startsWith("data:", ignoreCase = true)) return null
+        val commaIdx = clean.indexOf(',')
+        if (commaIdx <= 5 || commaIdx >= clean.lastIndex) return null
+        val header = clean.substring(5, commaIdx)
+        if (!header.contains(";base64", ignoreCase = true)) return null
+        val mime = header.substringBefore(';').trim().ifBlank { "image/jpeg" }
+        val payload = clean.substring(commaIdx + 1)
+        return runCatching {
+            val bytes = Base64.decode(payload, Base64.DEFAULT)
+            if (bytes.isNotEmpty()) bytes to mime else null
+        }.getOrNull()
+    }
+
+    fun extensionForMime(mimeType: String): String {
+        val extFromMime = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType.trim())
+        return (extFromMime ?: "jpg")
+            .lowercase(Locale.ROOT)
+            .let { if (it == "jpeg") "jpg" else it }
+    }
+
+    /**
      * Mengunggah file gambar ke folder Google Drive tujuan.
      * Jika `existingFileId` atau file dengan `replacePrefix` (mis. `1.FOTO 1.`) sudah ada,
      * file lama akan di-replace/diperbarui isinya (tanpa membuat duplikat baru untuk ID yang sama).
-     * - Jika `GDRIVE_UPLOAD_WEBHOOK_URL` diset (Google Apps Script Web App): kirim JSON base64
-     *   beserta `existingFileId`, `replacePrefix`, dan `replaceExisting: true`.
-     * - Jika `GDRIVE_ACCESS_TOKEN` diset: gunakan Google Drive REST API v3 (PATCH replace jika ada,
-     *   atau POST create jika belum ada; bersihkan duplikat lama jika ditemukan lebih dari 1).
+     * - Jika `GDRIVE_UPLOAD_WEBHOOK_URL` / `GDRIVE_PLANNING_WEBHOOK_URL` diset (Google Apps Script Web App):
+     *   kirim JSON base64 beserta `existingFileId`, `replacePrefix`, dan `replaceExisting: true`.
+     * - Jika `GDRIVE_ACCESS_TOKEN` diset (untuk folder default yang diketahui): gunakan Google Drive REST API v3.
      * - Jika belum dikonfigurasi: kembalikan error informatif tanpa membuat URL palsu.
      */
     suspend fun uploadImageToRebusanFolder(
@@ -274,9 +299,71 @@ object GoogleDriveUploadHelper {
         folderIdOverride = folderIdOverride
     )
 
+    suspend fun uploadBytesToRebusanFolder(
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String = "image/jpeg",
+        existingFileId: String? = null,
+        replacePrefix: String? = null
+    ): Result<String> = uploadBytesToFolder(
+        bytes = bytes,
+        fileName = fileName,
+        target = DriveUploadTarget.INPUT_HARIAN,
+        mimeType = mimeType,
+        existingFileId = existingFileId,
+        replacePrefix = replacePrefix
+    )
+
+    suspend fun uploadBytesToPlanningFolder(
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String = "image/jpeg",
+        existingFileId: String? = null,
+        replacePrefix: String? = null,
+        folderIdOverride: String? = null
+    ): Result<String> = uploadBytesToFolder(
+        bytes = bytes,
+        fileName = fileName,
+        target = DriveUploadTarget.PLANNING_SAWMILL,
+        mimeType = mimeType,
+        existingFileId = existingFileId,
+        replacePrefix = replacePrefix,
+        folderIdOverride = folderIdOverride
+    )
+
     suspend fun uploadImageToFolder(
         context: Context,
         imageUri: Uri,
+        fileName: String,
+        target: DriveUploadTarget = DriveUploadTarget.INPUT_HARIAN,
+        mimeType: String = "image/jpeg",
+        existingFileId: String? = null,
+        replacePrefix: String? = null,
+        folderIdOverride: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val rawBytes = runCatching {
+            context.contentResolver.openInputStream(imageUri)?.use { it.readBytes() }
+        }.getOrNull() ?: return@withContext Result.failure(
+            IllegalStateException("Tidak dapat membaca file gambar yang dipilih.")
+        )
+
+        if (rawBytes.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("File gambar kosong."))
+        }
+
+        uploadBytesToFolder(
+            bytes = rawBytes,
+            fileName = fileName,
+            target = target,
+            mimeType = mimeType,
+            existingFileId = existingFileId,
+            replacePrefix = replacePrefix,
+            folderIdOverride = folderIdOverride
+        )
+    }
+
+    suspend fun uploadBytesToFolder(
+        bytes: ByteArray,
         fileName: String,
         target: DriveUploadTarget = DriveUploadTarget.INPUT_HARIAN,
         mimeType: String = "image/jpeg",
@@ -299,17 +386,11 @@ object GoogleDriveUploadHelper {
             )
         }
 
-        val rawBytes = runCatching {
-            context.contentResolver.openInputStream(imageUri)?.use { it.readBytes() }
-        }.getOrNull() ?: return@withContext Result.failure(
-            IllegalStateException("Tidak dapat membaca file gambar yang dipilih.")
-        )
-
-        if (rawBytes.isEmpty()) {
+        if (bytes.isEmpty()) {
             return@withContext Result.failure(IllegalStateException("File gambar kosong."))
         }
 
-        val (uploadBytes, uploadMime) = compressImageForUploadIfNeeded(rawBytes, mimeType)
+        val (uploadBytes, uploadMime) = compressImageForUploadIfNeeded(bytes, mimeType)
 
         runCatching {
             if (webhookUrl.isNotBlank()) {
