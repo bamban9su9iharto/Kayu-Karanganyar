@@ -8,7 +8,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,10 +31,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Forest
+import androidx.compose.material.icons.rounded.Park
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Refresh
@@ -43,7 +45,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,6 +65,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -214,31 +216,114 @@ fun PenerimaanListScreen(
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             val isLandscape = maxWidth >= 680.dp
+            val useInlineTabContent = maxWidth >= 520.dp
 
             Column(modifier = Modifier.fillMaxSize()) {
                 if (isKayuLog) {
-                    // Filter 1: Tipe Kayu (Bayur, Jati, Lain) seperti tap filter di menu Penerimaan Papan
+                    // Filter 1: 3 Tab Tipe Kayu simetris sama lebar & adaptif dengan ikon (gaya Penerimaan Papan)
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         TimberKayuFilter.entries.forEach { kayuType ->
+                            val selected = selectedKayuType == kayuType
                             val tag = when (kayuType) {
                                 TimberKayuFilter.BAYUR -> "kayu_filter_bayur"
                                 TimberKayuFilter.JATI -> "kayu_filter_jati"
                                 TimberKayuFilter.LAIN -> "kayu_filter_lain"
                             }
-                            FilterChip(
-                                selected = selectedKayuType == kayuType,
-                                onClick = { onSelectKayuType(kayuType) },
-                                label = { Text(kayuType.label, maxLines = 1) },
+                            val icon = when (kayuType) {
+                                TimberKayuFilter.BAYUR -> Icons.Rounded.Park
+                                TimberKayuFilter.JATI -> Icons.Rounded.Forest
+                                TimberKayuFilter.LAIN -> Icons.Rounded.Category
+                            }
+                            val contentTint = if (selected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                ext.textSecondary
+                            }
+                            val textTint = if (selected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                            Surface(
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                shape = MaterialTheme.shapes.small,
                                 modifier = Modifier
-                                    .height(48.dp)
+                                    .weight(1f)
+                                    .heightIn(min = if (useInlineTabContent) 48.dp else 56.dp)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.secondary
+                                        } else {
+                                            ext.hairlineDivider
+                                        },
+                                        shape = MaterialTheme.shapes.small
+                                    )
+                                    .clip(MaterialTheme.shapes.small)
+                                    .clickable { onSelectKayuType(kayuType) }
                                     .testTag(tag)
-                            )
+                            ) {
+                                if (useInlineTabContent) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = kayuType.label,
+                                            tint = contentTint,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = kayuType.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = textTint,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                } else {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 56.dp)
+                                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = kayuType.label,
+                                            tint = contentTint,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Text(
+                                            text = kayuType.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = textTint,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
